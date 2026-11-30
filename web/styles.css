@@ -1095,10 +1095,10 @@ body,
   grid-column: 1;
   grid-row: 1;
   justify-self: center;
-  width: 6px;
-  height: 6px;
-  border: solid #65758a;
-  border-width: 1.5px 1.5px 0 0;
+  width: 4px;
+  height: 4px;
+  border: solid #878e96;
+  border-width: 1px 1px 0 0;
   transform: rotate(45deg);
 }
 .annual-sheet button.model-name[aria-expanded="true"]::before { transform: rotate(135deg); }
