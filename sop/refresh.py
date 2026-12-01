@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import importlib
+import hashlib
+import json
 import logging
 import os
 from pathlib import Path
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -19,12 +22,26 @@ LOGGER = logging.getLogger("sop")
 SOURCE_FILES = ("鸿蒙智行锁单选配比例分析.xlsx",)
 
 
+def calculation_revision(root):
+    digest = hashlib.sha256()
+    for name in ("sop/data.py", "sop/option_mix.py", "sop/paths.py", "sop/source_rules.py", "requirements.txt"):
+        digest.update(hashlib.sha256((root / name).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def read_sales(*, output_path):
+    # Import the calculator and its helpers in a fresh process for every stable batch.
+    subprocess.run([sys.executable, "-B", "-m", "sop.data", "--output", str(output_path.resolve())],
+                   cwd=PROJECT_ROOT, check=True, stdout=subprocess.DEVNULL)
+    return json.loads(output_path.read_text(encoding="utf-8"))
+
+
 class SalesRefresh:
     def __init__(self, store, *, root=None, reader=None,
                  interval=60, stable_seconds=60, clock=time.monotonic):
         self.store = store
         self.root = Path(root or PROJECT_ROOT)
-        self.reader = reader or (lambda **kwargs: importlib.import_module("sop.data").refresh(**kwargs))
+        self.reader = reader or read_sales
         self.interval, self.stable_seconds, self.clock = interval, stable_seconds, clock
         self.lock = threading.RLock()
         self.observed = self.applied = None
@@ -49,9 +66,14 @@ class SalesRefresh:
                 result.append((str(path), None, None, None))
         return tuple(result)
 
-    def refresh(self):
+    def _snapshot(self):
+        return self.fingerprint(), calculation_revision(PROJECT_ROOT)
+
+    def refresh(self, *, expected=None):
         with self.lock:
-            before = self.fingerprint()
+            before = self._snapshot()
+            if expected is not None and before != expected:
+                raise ValidationError("来源文件或计算代码正在更新，稍后将自动重试。")
             with self.store.lock:
                 self.store.ensure_daily_snapshots()
                 pending = self.store.sales_path.with_name(f".sales-{uuid.uuid4().hex}.pending.json")
@@ -59,7 +81,7 @@ class SalesRefresh:
                 published = False
                 try:
                     candidate = self.reader(output_path=pending)
-                    if self.fingerprint() != before:
+                    if self._snapshot() != before:
                         raise ValidationError("原始文件正在更新，稍后将自动重试。")
                     self.store.validate_source_data(candidate)
                     os.replace(pending, self.store.sales_path)
@@ -74,6 +96,7 @@ class SalesRefresh:
                     raise
                 finally:
                     pending.unlink(missing_ok=True)
+                    pending.with_suffix(pending.suffix + ".tmp").unlink(missing_ok=True)
             self.applied = self.observed = before
             self.observed_at = self.clock()
             self._status = {"status": "synced", "message": "原始文件自动读取已开启", "last_refresh": datetime.now(timezone.utc).isoformat()}
@@ -86,7 +109,7 @@ class SalesRefresh:
             if not force and now < self.next_check:
                 return None
             try:
-                current = self.fingerprint()
+                current = self._snapshot()
                 if current == self.applied:
                     self.observed = current
                     self.observed_at = None
@@ -98,12 +121,12 @@ class SalesRefresh:
                     self.observed = current
                     self.observed_at = now
                     self.next_check = now + self.stable_seconds
-                    self._status = {**self._status, "status": "waiting", "message": "检测到来源文件变化，等待稳定1分钟后更新。"}
+                    self._status = {**self._status, "status": "waiting", "message": "检测到来源文件或计算代码变化，等待稳定1分钟后更新。"}
                     return {"ok": False, "status": "waiting", "message": self._status["message"]}
                 if self.observed_at is None or now - self.observed_at < self.stable_seconds:
                     self.next_check = (self.observed_at if self.observed_at is not None else now) + self.stable_seconds
                     return {"ok": False, "status": "waiting", "message": self._status["message"]}
-                result = self.refresh()
+                result = self.refresh(expected=current)
                 self.next_check = self.clock() + self.interval
                 return {**result, "status": "synced"}
             except Exception as error:

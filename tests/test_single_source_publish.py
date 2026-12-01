@@ -54,6 +54,15 @@ class SingleSourcePublishTest(unittest.TestCase):
         book.save(self.source)
         book.close()
 
+    def test_worker_reads_sources_in_a_fresh_process(self):
+        with patch.dict("os.environ", {"SOP_SOURCE_DIR": str(self.input_dir), "SOP_DATA_DIR": str(self.root)}):
+            watcher = SalesRefresh(self.store, root=self.root)
+            watcher.refresh()
+            self.assertEqual(self.store.state()["model_sales"][0]["value"], 10)
+            self.save_source(17, .2)
+            watcher.refresh()
+            self.assertEqual(self.store.state()["model_sales"][0]["value"], 17)
+
     def test_only_lock_workbook_is_required(self):
         published = json.loads(self.sales.read_text(encoding='utf-8'))
         self.assertEqual([entry['name'] for entry in published['meta']['source_files']], [SOURCE_NAME])

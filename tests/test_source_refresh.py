@@ -71,6 +71,17 @@ class SourceRefreshTest(unittest.TestCase):
         self.assertEqual(self.calls, ["read", "read"])
         self.assertEqual(self.watcher.status()["status"], "synced")
 
+    def test_calculation_change_alone_follows_the_same_stability_window(self):
+        with patch("sop.refresh.calculation_revision", return_value="first") as revision:
+            self.tick(0)
+            self.tick(60)
+            revision.return_value = "updated"
+            self.assertEqual(self.tick(120)["status"], "waiting")
+            self.assertIsNone(self.tick(179))
+            self.assertEqual(self.tick(180)["status"], "synced")
+            self.assertEqual(self.tick(240)["status"], "unchanged")
+            self.assertEqual(self.calls, ["read", "read"])
+
     def test_change_during_stability_restarts_the_minute(self):
         self.tick(0)
         self.source.write_bytes(b"intermediate")
