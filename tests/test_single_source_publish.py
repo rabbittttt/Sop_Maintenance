@@ -86,7 +86,7 @@ class SingleSourcePublishTest(unittest.TestCase):
 
     def test_http_option_and_lock_values_change_together_after_stability(self):
         self.watcher.refresh()
-        self.watcher.poll()  # no change; the next routine scan is in five minutes
+        self.watcher.poll()  # no change; the next routine scan is in one minute
         server = ThreadingHTTPServer(('127.0.0.1', 0), BaseHTTPRequestHandler)
         server.RequestHandlerClass = make_handler(self.store, self.root, server.server_port,
                                                    source_refresh=self.watcher)
@@ -114,13 +114,13 @@ class SingleSourcePublishTest(unittest.TestCase):
         try:
             self.assertEqual(visible(), (.2, 10))
             self.save_source(30, .7)
-            self.now = 300
+            self.now = 60
             self.assertEqual(self.watcher.poll()['status'], 'waiting')
             self.assertEqual(visible(), (.2, 10))
-            self.now = 359
+            self.now = 119
             self.assertIsNone(self.watcher.poll())
             self.assertEqual(visible(), (.2, 10))
-            self.now = 360
+            self.now = 120
             self.assertEqual(self.watcher.poll()['status'], 'synced')
             self.assertEqual(visible(), (.7, 30))
         finally:

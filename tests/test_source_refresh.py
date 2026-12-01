@@ -53,21 +53,21 @@ class SourceRefreshTest(unittest.TestCase):
         self.source.write_bytes(b"new sales")
         self.assertNotEqual(self.watcher.fingerprint(), before)
 
-    def test_five_minute_scan_and_one_minute_stability(self):
+    def test_one_minute_scan_and_one_minute_stability(self):
         self.assertEqual(self.tick(0)["status"], "waiting")
         self.assertEqual(self.calls, [])
         self.tick(59)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.tick(60)["status"], "synced")
         self.assertEqual(self.calls, ["read"])
-        self.tick(359)
+        self.tick(119)
         self.assertEqual(self.calls, ["read"])
         self.source.write_bytes(b"changed source")
-        self.tick(360)
+        self.tick(120)
         self.assertEqual(self.calls, ["read"])
-        self.tick(419)
+        self.tick(179)
         self.assertEqual(self.calls, ["read"])
-        self.assertEqual(self.tick(420)["status"], "synced")
+        self.assertEqual(self.tick(180)["status"], "synced")
         self.assertEqual(self.calls, ["read", "read"])
         self.assertEqual(self.watcher.status()["status"], "synced")
 
@@ -93,13 +93,13 @@ class SourceRefreshTest(unittest.TestCase):
             self.tick(0)
             self.tick(60)
             observed[0] = "temporary"
-            self.assertEqual(self.tick(360)["status"], "waiting")
+            self.assertEqual(self.tick(120)["status"], "waiting")
             observed[0] = "original"
-            self.assertEqual(self.tick(420)["status"], "unchanged")
+            self.assertEqual(self.tick(180)["status"], "unchanged")
             observed[0] = "temporary"
-            self.assertEqual(self.tick(720)["status"], "waiting")
-            self.assertEqual(self.tick(779, force=True)["status"], "waiting")
-            self.assertEqual(self.tick(780)["status"], "synced")
+            self.assertEqual(self.tick(240)["status"], "waiting")
+            self.assertEqual(self.tick(299, force=True)["status"], "waiting")
+            self.assertEqual(self.tick(300)["status"], "synced")
         self.assertEqual(self.calls, ["read", "read"])
 
     def test_invalid_refresh_retains_last_data_and_retries(self):

@@ -21,7 +21,7 @@ SOURCE_FILES = ("鸿蒙智行锁单选配比例分析.xlsx",)
 
 class SalesRefresh:
     def __init__(self, store, *, root=None, reader=None,
-                 interval=300, stable_seconds=60, clock=time.monotonic):
+                 interval=60, stable_seconds=60, clock=time.monotonic):
         self.store = store
         self.root = Path(root or PROJECT_ROOT)
         self.reader = reader or (lambda **kwargs: importlib.import_module("sop.data").refresh(**kwargs))
