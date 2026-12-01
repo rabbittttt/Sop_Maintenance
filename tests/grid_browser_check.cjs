@@ -22,6 +22,7 @@ function fixture(mode='detail') {
     meta:{quality:[],metrics:[]},workbook_sync:{status:'absent',message:'未建立维护表'},
     products:[{...product('x','智界','R7 2026款','Pro'),source_backed:true,source_present:true,
           source_ids:['x'],configuration:'原始配置',source_version:'2026款 · 原始配置'},
+      {...product('x2','智界','R7 2026款','Plus'),source_backed:true,source_present:true,configuration:'原始Plus'},
       {...product('old','享界','S9 2024款','Max'),source_backed:false,source_present:false,
           source_ids:[],source_generation:'',source_generations:[]},
       ...(mode==='summary'?[{...product('group','享界','X4 2026款','Max'),read_only:true,summary_generation:summaryGeneration,member_product_ids:['a','b']}]:members),
@@ -36,7 +37,8 @@ function fixture(mode='detail') {
       {product_id:'group',month:'2026-10',sop:300,forecast:331,revision:0}],
     sources:[r7Source],
     sales:[{product_id:'x',month:'2026-08',metric:'locked_orders',value:25,
-      source_id:r7Source.id,source_cell:'D19',source_row:19}],
+      source_id:r7Source.id,source_cell:'D19',source_row:19},
+      {product_id:'x2',month:'2026-08',metric:'locked_orders',value:45,source_id:r7Source.id,source_cell:'D20',source_row:20}],
     model_sales:[{brand:'智界',model:'R7',generation:'智界 R7 2026款',month:'2026-08',
       metric:'locked_orders',value:70,source_id:r7Source.id,source_cell:'D8'}],
     shipments:[],history_months:['2026-07','2026-08','2026-09']};
@@ -298,15 +300,25 @@ async function main() {
     await catalog.waitFor();
     assert.equal(await catalog.getByRole('table',{name:'车型与版本',exact:true}).isVisible(),true);
     assert.equal(await catalog.getByText(/刷新销量文件|7、8月补足M\+6|数据库目录|保存规则/).count(),0);
-    const r7=catalog.getByRole('row').filter({hasText:'R7 2026款'});
-    const sourceText=await r7.innerText();
-    for(const value of ['测试锁单月报.xlsx','智界 R7 2026款by月','原始配置','第8行','第19行'])
-      assert.ok(sourceText.includes(value),'The source row should identify '+value);
-    assert.match(sourceText,/交车锁单\s*[/／]\s*数量/);
-    assert.match(sourceText,/版本\s*[/／]\s*数量/);
+    function assertSalesSource(text,configuration){
+      assert.match(text,/智界 R7 2026款/);
+      assert.match(text,/交车锁单\s*[/／]\s*数量/);
+      assert.match(text,/版本\s*[/／]\s*数量/);
+      assert.ok(text.includes(configuration));
+      assert.doesNotMatch(text,/测试锁单月报|\.xlsx|by月|第\s*\d+\s*行|\bD(?:8|19|20)\b/i);
+    }
+    const r7=catalog.getByRole('row').filter({has:page.locator('[data-catalog-edit="x"]')});
+    assertSalesSource(await r7.getByRole('cell').nth(3).innerText(),'原始配置');
     const manualRow=catalog.getByRole('row').filter({hasText:'S9 2024款'});
     assert.match(await manualRow.innerText(),/尚未关联销量来源/);
-    assert.doesNotMatch(await manualRow.innerText(),/测试锁单月报/);
+    await r7.locator('[data-catalog-edit]').click();
+    const editor=page.getByRole('dialog',{name:'维护版本'});
+    assertSalesSource(await editor.locator('.form-help').innerText(),'原始配置');
+    await editor.getByRole('button',{name:'返回目录'}).click();
+    await manualRow.locator('[data-catalog-bind]').click();
+    const binding=page.getByRole('dialog',{name:'关联销量来源'});
+    assertSalesSource(await binding.locator('#bind-source option[value="x2"]').innerText(),'原始Plus');
+    await binding.getByRole('button',{name:'返回目录'}).click();
     await catalog.getByRole('button',{name:'关闭',exact:true}).click();
     console.log('PASS: vehicle settings opens the catalogue directly and identifies model and version sales sources.');
     assert.equal(await page.locator('#table-view-name').isVisible(),true);

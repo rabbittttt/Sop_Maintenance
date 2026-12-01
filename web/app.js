@@ -999,8 +999,8 @@ function planning() {
 function openDialog(html) { $('#edit-dialog').classList.toggle('catalog-dialog',html.includes('id="catalog-manager"')); $('#edit-dialog').classList.toggle('export-dialog',html.includes('id="export-plan-form"')||html.includes('id="import-plan-form"')); $('#dialog-content').innerHTML=html; const title=$('h2',$('#dialog-content'));if(title)title.id='dialog-title';applyAccessControls();$('#edit-dialog').showModal(); }
 function closeDialog() { $('#edit-dialog').close(); }
 function catalogSourceLookup() {
-  const sources=new Map((state.sources||[]).map(source=>[source.id,source]));
-  const sheets=new Map([...sources.values()].map(source=>[source.sheet,source]));
+  const sheetBySource=new Map((state.sources||[]).map(source=>[source.id,source.sheet||'']));
+  const sheets=new Set(sheetBySource.values());
   const basis=state.meta?.version_lock_basis;
   const modelGroups=new Map();
   for(const p of allProducts().filter(p=>!isModelPlan(p)&&!p.read_only&&!p.summary_generation&&p.source_backed!==false)){
@@ -1008,34 +1008,31 @@ function catalogSourceLookup() {
     if(!modelGroups.has(key))modelGroups.set(key,new Set());
     for(const generation of productGenerations(p))modelGroups.get(key).add(generation);
   }
-  function indexRows(rows,field){
+  function indexSheets(rows,field){
     const index=new Map();
     for(const row of rows){
-      if(row.metric!=='locked_orders'||!row[field]||!sources.has(row.source_id))continue;
-      const number=row.source_row||/^[A-Z]+(\d+)$/i.exec(row.source_cell||'')?.[1]||'';
-      if(!index.has(row[field]))index.set(row[field],new Map());
-      index.get(row[field]).set(JSON.stringify([row.source_id,number]),{source:sources.get(row.source_id),number});
+      if(row.metric!=='locked_orders'||!row[field]||!sheetBySource.has(row.source_id))continue;
+      if(!index.has(row[field]))index.set(row[field],new Set());
+      index.get(row[field]).add(sheetBySource.get(row.source_id));
     }
     return index;
   }
-  const versions=indexRows(allSales(),'product_id'), models=indexRows(allModelSales(),'generation');
+  const versions=indexSheets(allSales(),'product_id'), models=indexSheets(allModelSales(),'generation');
   return p=>{
     const isModel=isModelPlan(p), rawVersion=p.configuration||p.source_version;
     const rawGeneration=p.source_generation||p.generation;
     const identity=[rawGeneration,!isModel&&rawVersion].filter(Boolean).join(' · ');
     if(p.source_backed&&p.source_present===false)return ['本次来源未包含',identity].filter(Boolean);
     const blocks=new Map();
-    function add(source,label,number){
-      const location=[source.file,source.sheet].filter(Boolean).join(' · ');
-      if(!location)return;
-      if(!blocks.has(location))blocks.set(location,new Set());
-      blocks.get(location).add(number?label+' · 第'+number+'行':label);
+    function add(generation,label){
+      if(!blocks.has(generation))blocks.set(generation,new Set());
+      blocks.get(generation).add(label);
     }
     const generations=new Set(productGenerations(p));
     if(isModel)for(const name of modelGroups.get(modelGroupKey(p))||[])generations.add(name);
     if(isModel||p.source_backed!==false){
       for(const name of generations){
-        for(const ref of models.get(name)?.values()||[])add(ref.source,'交车锁单 / 数量',ref.number);
+        if(models.has(name))add(name,'交车锁单 / 数量');
       }
     }
     const lines=[];
@@ -1046,10 +1043,13 @@ function catalogSourceLookup() {
       else {
         const label=basis==='unconfirmed'?'版本 / 数量（锁单口径待确认）':'版本 / 数量';
         if(refs){
-          for(const ref of refs.values())add(ref.source,label,ref.number);
+          for(const sheet of refs){
+            const generation=sheet.endsWith('by月')?sheet.slice(0,-3).trim():rawGeneration;
+            add(generation,label);
+          }
         }else if(p.source_present&&p.source_backed&&rawGeneration&&sheets.has(rawGeneration+'by月')){
           // The source catalog also retains version rows whose monthly cells are all blank.
-          add(sheets.get(rawGeneration+'by月'),label,'');
+          add(rawGeneration,label);
         }
       }
       if(rawVersion&&p.source_backed!==false)lines.push('原表版本 '+rawVersion);
@@ -1059,7 +1059,7 @@ function catalogSourceLookup() {
       if(rawGeneration)lines.unshift('来源代际 '+rawGeneration);
       lines.push('来源位置未记录');
     }
-    return [...blocks].flatMap(([location,rows])=>[location,...rows]).concat(lines);
+    return [...blocks].map(([generation,metrics])=>[generation,...metrics].filter(Boolean).join(' · ')).concat(lines);
   };
 }
 function productManager() {
