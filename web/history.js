@@ -37,20 +37,55 @@ function renderCommitteeDecision(detail){
   }).join('')}</tbody></table></div></details>`:'';
   $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail"><div class="panel-head"><div><h2>${esc(decision.period)} · ${committeeLevels[decision.level]}</h2><p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div></div>${table}${details}</section>`;
 }
+function openSnapshotComparison() {
+  const options=selected=>snapshotList.map(s=>opt(String(s.id),`${s.label||s.business_date} · ${dateText(s.cutoff_at)}`,String(selected))).join('');
+  openDialog(`<section id="snapshot-comparison"><h2>比较快照</h2>
+    <div class="form-grid"><label class="field">比较基准<select id="snapshot-left">${options(snapshotList[1]?.id)}</select></label>
+    <label class="field">当前快照<select id="snapshot-right">${options(snapshotList[0]?.id)}</select></label></div>
+    <div class="dialog-actions">${button('查看变化','compare-snapshots','primary')}</div>
+    <div id="comparison-result" aria-live="polite"></div></section>`);
+  const refresh=()=>{
+    $('#comparison-result').innerHTML='';
+    $('[data-action="compare-snapshots"]').disabled=$('#snapshot-left').value===$('#snapshot-right').value;
+  };
+  $('#snapshot-left').onchange=refresh;
+  $('#snapshot-right').onchange=refresh;
+}
 async function historyPage() {
+  if(page!=='history')return;
+  const request=++activeRequest;
   const [archive,backups,committees]=await Promise.all([
     api('/api/snapshots'),api('/api/backups/status'),state.committee?api('/api/committee-decisions'):{items:[]},
   ]);
-  snapshotList=archive.items;
-  const recent=[...snapshotList].sort((a,b)=>String(b.cutoff_at).localeCompare(String(a.cutoff_at)));
-  const recentLeft=String(recent[1]?.id||''),recentRight=String(recent[0]?.id||'');
-  if(currentSnapshot) currentSnapshot=await api(`/api/snapshots/${encodeURIComponent(currentSnapshot.snapshot.id)}`);
-  $('#app').innerHTML=pageHeading('history')+
-    `<div class="sync-strip ${backups.failed?'warn':''}"><div><strong>Excel备份 · 已生成 ${backups.ready}/${backups.total} 份</strong>${backups.failed?'<p>备份生成失败，等待重试</p>':backups.pending?'<p>备份生成中</p>':''}<small>${esc(backups.directory)}</small>${backups.last_error?`<p>${esc(backups.last_error)}</p>`:''}</div><div class="toolbar">${button('刷新备份状态','refresh-backups','small')}</div></div>
-    <div class="two-col page-section"><section class="card"><div class="panel-head"><div><h2>快照档案</h2><p>${snapshotList.length} 份快照</p></div>${button('保存会议快照','create-snapshot','primary small')}</div>${snapshotList.length?`<div class="snapshot-list">${snapshotList.map(s=>`<button class="snapshot-item ${s.id===currentSnapshot?.snapshot?.id?'active':''}" data-snapshot="${esc(s.id)}"><div><strong>${esc(s.label||s.business_date)}</strong><span class="badge ${s.kind==='manual'?'good':'neutral'}">${s.kind==='sunday'?'周日考核':s.kind==='daily'?'每日快照':'会议快照'}</span></div><p>截点 ${dateText(s.cutoff_at)}</p><small>实际保存 ${dateText(s.created_at)} · ${s.plan_count??0} 条计划 · ${snapshotBackupLabel(s.excel_backup)}</small></button>`).join('')}</div>`:'<div class="empty-state">暂无快照</div>'}</section>
-    <section class="card"><div class="panel-head"><div><h2>两次快照比较</h2></div></div><div class="card-body"><div class="form-grid"><label class="field">比较基准<select id="snapshot-left"><option value="">选择较早快照</option>${snapshotList.map(s=>opt(String(s.id),`${s.label||s.business_date} · ${dateText(s.cutoff_at)}`,recentLeft )).join('')}</select></label><label class="field">当前快照<select id="snapshot-right"><option value="">选择较新快照</option>${snapshotList.map(s=>opt(String(s.id),`${s.label||s.business_date} · ${dateText(s.cutoff_at)}`,recentRight )).join('')}</select></label></div><div class="dialog-actions">${button('查看变化','compare-snapshots','primary',snapshotList.length<2?'disabled':'')}</div><div id="comparison-result" class="empty-state compact">暂无比较结果</div></div></section></div>${committeeHistory(committees.items)}<section id="snapshot-detail"></section>`;
-  if(currentSnapshot)renderSnapshot(currentSnapshot);
-  else if(currentCommitteeDecision)renderCommitteeDecision(currentCommitteeDecision);
+  if(page!=='history'||request!==activeRequest)return;
+  snapshotList=[...archive.items].sort((a,b)=>String(b.cutoff_at).localeCompare(String(a.cutoff_at))||b.id-a.id);
+  const snapshotId=currentCommitteeDecision?null:(currentSnapshot?.snapshot?.id??snapshotList[0]?.id);
+  const rows=snapshotList.map(s=>`<button type="button" class="snapshot-item${s.id===snapshotId?' active':''}" data-snapshot="${esc(s.id)}">
+    <div><strong>${esc(s.label||s.business_date)}</strong><span class="badge ${s.kind==='manual'?'good':'neutral'}">${s.kind==='sunday'?'周日考核':s.kind==='daily'?'每日快照':'会议快照'}</span></div>
+    <small>${esc(dateText(s.cutoff_at))} · ${s.plan_count??0} 条计划 · ${snapshotBackupLabel(s.excel_backup)}</small></button>`).join('');
+  const backupWarning=backups.failed?`<p class="history-backup-warning" role="status">${backups.failed} 份备份待重试${backups.last_error?' · '+esc(backups.last_error):''}</p>`:'';
+  $('#app').innerHTML=pageHeading('history')+`<section class="history-archive">
+    <div class="history-archive-head"><h2>快照档案</h2>
+      <span class="history-backups" title="${esc(backups.directory)}">Excel备份 ${backups.ready}/${backups.total}${backups.pending?' · 生成中':''}
+      ${button('↻','refresh-backups','small','aria-label="刷新备份状态" title="刷新备份状态"')}</span>
+      <div class="toolbar"><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled':''}>比较快照</button>
+        ${button('保存会议快照','create-snapshot','primary small')}</div></div>${backupWarning}
+    <div class="history-archive-body"><div class="history-archive-nav"><section class="card" aria-label="快照列表">
+      ${rows?`<div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
+    </section>${committeeHistory(committees.items)}</div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
+  $('#open-snapshot-comparison').onclick=openSnapshotComparison;
+  if(currentCommitteeDecision){renderCommitteeDecision(currentCommitteeDecision);return;}
+  if(snapshotId==null)return;
+  const detailHost=$('#snapshot-detail');
+  detailHost.innerHTML='<div class="empty-state compact" role="status">正在读取快照明细…</div>';
+  try{
+    const detail=await api(`/api/snapshots/${encodeURIComponent(snapshotId)}`);
+    if(page!=='history'||request!==activeRequest)return;
+    currentSnapshot=detail;
+    renderSnapshot(detail);
+  }catch(error){
+    if(page==='history'&&request===activeRequest)detailHost.innerHTML=`<div class="empty-state compact" role="alert">${esc(error.message)}</div>`;
+  }
 }
 function renderSnapshot(d) {
   const s=d.snapshot; const prods=snapshotProducts(d),list=snapshotRows(d);
@@ -72,7 +107,9 @@ function snapshotRows(d) {
 async function compareSnapshots() {
   const left=$('#snapshot-left').value,right=$('#snapshot-right').value;
   if(!left||!right||left===right)return toast('请选择两份不同的快照',true);
-  comparison=await api(`/api/compare?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`);
-  const changed=comparison.items.filter(v=>v.forecast_before!==v.forecast_after||v.sop_before!==v.sop_after);
-  $('#comparison-result').className='';$('#comparison-result').innerHTML=changed.length?`<p class="form-help">${changed.length} 项数量发生变化</p><div class="table-scroll"><table class="detail-table"><thead><tr><th>版本 / 月份</th><th>预测 前→后</th><th>SOP 前→后</th></tr></thead><tbody>${changed.map(v=>{const p=state.products.find(x=>x.id===v.product_id);return `<tr><td>${esc(p?.model||'')} ${esc(p?.version||v.product_id)}<small>${v.month}</small></td><td>${fmt(v.forecast_before)} → ${fmt(v.forecast_after)}</td><td>${fmt(v.sop_before)} → ${fmt(v.sop_after)}</td></tr>`}).join('')}</tbody></table></div>`:'<div class="empty-state compact">两份快照的计划数量没有变化。</div>';
+  const result=$('#comparison-result');
+  const response=await api(`/api/compare?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`);
+  if(!result.isConnected||!$('#edit-dialog').open||$('#snapshot-left').value!==left||$('#snapshot-right').value!==right)return;
+  const changed=response.items.filter(v=>v.forecast_before!==v.forecast_after||v.sop_before!==v.sop_after);
+  result.innerHTML=changed.length?`<p class="form-help">${changed.length} 项数量发生变化</p><div class="table-scroll"><table class="detail-table"><thead><tr><th>版本 / 月份</th><th>预测 前→后</th><th>SOP 前→后</th></tr></thead><tbody>${changed.map(v=>{const p=state.products.find(x=>x.id===v.product_id);return `<tr><td>${esc(p?.model||'')} ${esc(p?.version||v.product_id)}<small>${v.month}</small></td><td>${fmt(v.forecast_before)} → ${fmt(v.forecast_after)}</td><td>${fmt(v.sop_before)} → ${fmt(v.sop_after)}</td></tr>`}).join('')}</tbody></table></div>`:'<div class="empty-state compact">两份快照的计划数量没有变化。</div>';
 }

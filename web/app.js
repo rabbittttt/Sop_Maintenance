@@ -109,7 +109,7 @@ const statusText = v => ({official:'正式成绩',incomplete:'数据未齐全',m
 let state, page = 'planning', brand = '', model = '', query = '', target = '', metric = '', range = 'rolling';
 let historyRange = 'recent';
 let planYear = '';
-let optionMix=null, optionMixError='', optionBrand='', optionModel='', optionDimension='', optionRange='rolling', optionYear='', optionRequestId=0, optionExpanded=new Set();
+let optionMix=null, optionMixError='', optionDimension='', optionRange='rolling', optionYear='', optionRequestId=0, optionExpanded=new Set();
 // The old toggle text was ambiguous. Reset that saved choice once so the
 // corrected model and version lock rows are visible; future choices persist.
 const lockPreferenceKey = 'sop-show-locks-v2';
@@ -152,7 +152,7 @@ const expansionActions = {'expand-versions':'versions','expand-generations':'gen
 let planIndex = new Map(), salesIndex = new Map(), shipmentIndex = new Map();
 let committeeIndex = new Map(), currentCommitteeDecision = null;
 let owner = frameAccount ? '' : localStorage.getItem('sop-owner') || '';
-let matchMonth = '', matchProduct = '', comparison = null, activeRequest = 0;
+let matchMonth = '', matchProduct = '', activeRequest = 0;
 let generationSwitchPending = false, generationViewError = '', generationErrorKind = 'rules';
 let gridDraft=null, viewsRestored=false, viewNameDraft=null;
 const modelPlanLabel='车型总量（不分版本）';
@@ -637,6 +637,7 @@ function generationStatusChanged(view) {
 }
 function showGenerationError(message,kind=generationErrorKind) {
   generationViewError=message;generationErrorKind=kind;
+  syncProductScope();
   const title=kind==='connection'?'业务服务连接中断':'代际范围暂不可用';
   const guidance=kind==='connection'?'请确认计划工作台服务仍在运行，连接恢复后点击“刷新数据”；页面也会自动重试。确认当前口径前暂停编辑。':'请修正规则后点击“刷新数据”；页面也会自动重试。';
   if(page!=='history'&&page!=='operation-log')$('#app').innerHTML=`<section class="card empty-state" role="alert"><h1>${title}</h1><p>${esc(message)}</p><p>${guidance}</p></section>`;
@@ -660,7 +661,7 @@ async function changeGenerationMode(value,control) {
   if(gridDraft){control.value=generationMode();throw new Error('请先保存或取消表内修改，再切换车型口径');}
   if(!['detail','summary'].includes(value))throw new Error('请选择单代际或汇总代际');
   if(value===generationMode())return;
-  generationSwitchPending=true;control.disabled=true;
+  generationSwitchPending=true;syncProductScope();control.disabled=true;
   const app=$('#app');app.inert=true;app.setAttribute('aria-busy','true');
   try {
     const result=await api('/api/settings',{generation_mode:value});
@@ -680,7 +681,7 @@ async function changeGenerationMode(value,control) {
       toast(recoveryError.message,true);
     }
   } finally {
-    generationSwitchPending=false;control.disabled=!access.canWrite;control.value=generationMode();
+    generationSwitchPending=false;syncProductScope();control.disabled=!access.canWrite;control.value=generationMode();
     app.inert=false;app.removeAttribute('aria-busy');
     $('#generation-filter')?.focus({preventScroll:true});
   }
@@ -702,8 +703,11 @@ function visibleBrands() {
     .filter(name=>page!=='planning'||brandIncluded(name,showWenjie,showShangjie)).sort(compareBrands);
 }
 function products({includeWenjie=page!=='planning'||showWenjie,includeShangjie=page!=='planning'||showShangjie,applyFilters=true}={}) {
-  const term=query.toLowerCase(),memberMatches=new Set((memberData().products||[]).filter(p=>`${p.brand} ${p.model} ${p.version}`.toLowerCase().includes(term)).map(p=>p.parent_generation));
-  return sortedProducts(state.products.filter(p=>brandIncluded(p.brand,includeWenjie,includeShangjie)&&(!applyFilters||((!brand||p.brand===brand)&&(!model||p.model===model)&&(!query||`${p.brand} ${p.model} ${p.version}`.toLowerCase().includes(term)||memberMatches.has(p.summary_generation))))));
+  const term=applyFilters && page==='planning' ? query.trim() : '';
+  const matches=scopeSearch(term);
+  const matchesProduct=p=>matches(p.brand,p.model,p.version);
+  const memberMatches=term ? new Set((memberData().products||[]).filter(matchesProduct).map(p=>p.parent_generation)) : new Set();
+  return sortedProducts(state.products.filter(p=>brandIncluded(p.brand,includeWenjie,includeShangjie)&&(!applyFilters||((!brand||p.brand===brand)&&(!model||p.model===model)&&(!term||matchesProduct(p)||memberMatches.has(p.summary_generation))))));
 }
 
 function setOptionalBrandVisibility(name,visible) {
@@ -746,7 +750,6 @@ function metricLabel() { return (state.meta.metrics||[]).find(m=>m.id===metric)?
 function months() { return range==='rolling' ? Array.from({length:12},(_,i)=>shift(state.current_month,i-5)) : yearMonths(); }
 function historyMonths() { if(historyRange==='all') return [...new Set(state.sales.map(s=>s.month))].filter(m=>m<state.current_month).sort(); return state.history_months || [-3,-2,-1].map(n=>shift(state.current_month,n)); }
 function productGenerations(p) { return p.source_generations?.length?p.source_generations:p.generation?[p.generation]:[]; }
-function lockToggleLabel() { return '显示锁单'; }
 function sourceDates() {
   const meta = state.meta || {};
   const cutoff = meta.exact_cutoff_date || meta.data_through || meta.latest_month || '';
@@ -953,20 +956,18 @@ function planChildrenRows(ps,visibleMonths){
 function planning() {
   if(generationViewError)return showGenerationError(generationViewError);
   normalizePlanningFilters();
+  syncProductScope();
   const years=planYears();selectPlanYear(years.includes(planYear)?planYear:state.current_month.slice(0,4));
   const ps=products(),visible=months(),editable=visible.filter(isPlanMonthOpen),rolling=range==='rolling';
   if(!editable.includes(target))target=editable.find(m=>m===state.current_month)||editable[0]||'';
-  const models=[...new Set(products({applyFilters:false}).filter(p=>!brand||p.brand===brand).map(p=>p.model))];
   const committeeToggles=state.committee?`<span class="committee-toggles" role="group" aria-label="上期计委"><span class="committee-toggle-label">上期计委</span>${[1,2,3].map(level=>button(['','一级','二级','三级'][level],'toggle-committee','small lock-toggle',`data-committee-level="${level}" aria-label="显示上期${committeeLevels[level]}" aria-pressed="${showCommitteeLevels[level-1]}"`)).join('')}</span>`:'';
   const displayToggles=[
-    button(lockToggleLabel(),'toggle-locks','small lock-toggle',`aria-pressed="${showLocks}"`),
-    button('显示要货计划','toggle-demand','small lock-toggle',`aria-pressed="${showDemand}"`),
-    button('显示问界','toggle-wenjie','small lock-toggle',`aria-pressed="${showWenjie}"`),
-    button('显示尚界','toggle-shangjie','small lock-toggle',`aria-pressed="${showShangjie}"`),
-  ];
+    ['锁单','toggle-locks',showLocks],['要货计划','toggle-demand',showDemand],
+    ['问界','toggle-wenjie',showWenjie],['尚界','toggle-shangjie',showShangjie],
+  ].map(([label,action,on])=>button(label,action,'small lock-toggle',`aria-pressed="${on}" aria-label="显示${label}"`));
   const expansionButtons=[['expand-versions','版本'],['expand-generations','合并代际']].map(([action,label])=>{
     const open=bulkRowsExpanded(expansionActions[action]);
-    return button(`${planToolIcon('expand')}${open?'收起':'展开'}${label}`,action,'small text-action',`aria-expanded="${open}"${gridLocked()?' disabled':''}`);
+    return button(label,action,'small lock-toggle',`aria-pressed="${open}" aria-expanded="${open}" aria-label="${open?'收起':'展开'}${label}"${gridLocked()?' disabled':''}`);
   });
   let rows='';
   for(const b of [...new Set([...brands,...ps.map(p=>p.brand)])]) {
@@ -991,8 +992,8 @@ function planning() {
       + button(`${planToolIcon('export')}导出Excel`,'export-plan','small')
       + button('计划设置','plan-settings','small');
   $('#app').innerHTML=`${pageHeading('planning')}
-    <div class="plan-controls"><div class="annual-toolbar"><div class="annual-filters"><label class="field inline-field year-field">周期<select id="range-filter">${opt('rolling','M+6（滚动12个月）',range)}${opt('annual','全年',range)}</select></label>${rolling?'':`<label class="field inline-field year-field">年份<select id="year-filter">${years.map(y=>opt(y,`${y}年`,planYear)).join('')}</select></label>`}<label class="field inline-field">品牌<select id="brand-filter">${opt('','全部品牌',brand)}${visibleBrands().map(b=>opt(b,b,brand)).join('')}</select></label><label class="field inline-field">车型<select id="model-filter">${opt('','全部车型',model)}${models.map(m=>opt(m,m,model)).join('')}</select></label><label class="field inline-field annual-search"><span class="visually-hidden">搜索车型或版本</span>${planToolIcon('search')}<input id="version-search" placeholder="搜索车型 / 版本" value="${esc(query)}"></label></div><div class="toolbar plan-actions">${actions}</div></div>
-    <div class="sheet-tools">${viewControls()}<div class="toolbar display-toggles">${committeeToggles}<span class="plan-toggle-group">${displayToggles.join('')}</span><span class="plan-toggle-group">${expansionButtons.join('')}</span></div></div></div>
+    <div class="plan-controls"><div class="annual-toolbar"><div class="annual-filters"><label class="field inline-field year-field">周期<select id="range-filter">${opt('rolling','M+6（滚动12个月）',range)}${opt('annual','全年',range)}</select></label>${rolling?'':`<label class="field inline-field year-field">年份<select id="year-filter">${years.map(y=>opt(y,`${y}年`,planYear)).join('')}</select></label>`}</div>${viewControls()}<div class="toolbar plan-actions">${actions}</div></div>
+    <div class="sheet-tools"><div class="toolbar display-toggles">${committeeToggles}<span class="plan-toggle-group" role="group" aria-label="显示"><span class="toggle-label">显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开"><span class="toggle-label">展开</span>${expansionButtons.join('')}</span></div></div></div>
     ${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${visible.map((m,i)=>`<th scope="col" class="${m===state.current_month?'selected-month':''}${m<state.current_month?' past-month':''}" title="${m}${m<state.current_month?' · 已过去月份':''}${isPlanMonthOpen(m)?'':' · SOP未开放'}">${rolling?shortMonth(m):`${Number(m.slice(5))}月`}${rolling?`<span class="month-tag">${i<5?`M${i-5}`:i===5?'本月':`M+${i-5}`}</span>`:m===state.current_month?'<span class="month-tag">本月</span>':''}</th>${rolling&&m.endsWith('-12')?calendarPlanHeader(m.slice(0,4)):''}`).join('')}${rolling?'':`<th scope="col" class="annual-total">${planYear}总计</th>`}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;  if(gridDraft){$$('.annual-toolbar input,.annual-toolbar select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=import-plan],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand],[data-action=toggle-locks]').forEach(el=>el.disabled=true);}
 }
 function openDialog(html) { $('#edit-dialog').classList.toggle('catalog-dialog',html.includes('id="catalog-manager"')); $('#edit-dialog').classList.toggle('export-dialog',html.includes('id="export-plan-form"')||html.includes('id="import-plan-form"')); $('#dialog-content').innerHTML=html; const title=$('h2',$('#dialog-content'));if(title)title.id='dialog-title';applyAccessControls();$('#edit-dialog').showModal(); }
@@ -1054,7 +1055,7 @@ function bulkPlan() {
   if(viewRequestPending)return toast('请等待视图操作完成',true);
   requireWrite();
   if(gridDraft)return;
-  clearTimeout(searchTimer);
+  clearTimeout(scopeRefreshTimer);
   const rows=new Map(),modelRows=new Map(),groups=new Map();
   const visible=products().filter(p=>!rowHidden('brand',p.brand)&&!rowHidden('model',modelGroupKey(p)));
   const chosen=[...visible,...childProducts(visible)].filter(p=>!p.read_only);
@@ -1134,6 +1135,8 @@ function exportCSV(name,header,rows) {
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
 }
 async function matchingPage() {
+  if(matchProduct&&!products().some(p=>p.id===matchProduct))matchProduct='';
+  syncProductScope();
   const request=++activeRequest;
   const params=new URLSearchParams({month:matchMonth,brand,model,product_id:matchProduct});
   $('#app').innerHTML='<div class="loading-state" role="status">正在读取匹配率…</div>';
@@ -1145,22 +1148,15 @@ async function matchingPage() {
   }
   if(request!==activeRequest||page!=='matching')return;
   const ps=products();
-  const models=[...new Set(state.products.filter(p=>!brand||p.brand===brand).map(p=>p.model))];
-  const brandOptions=['',...visibleBrands()].map(name=>{
-    const count=name?state.products.filter(p=>p.brand===name).length:state.products.length;
-    return opt(name,`${name||'全部品牌'}（${count}）`,brand);
-  }).join('');
   $('#app').innerHTML=pageHeading('matching')+
     `<div class="plan-controls matching-controls"><div class="annual-toolbar">
       <div class="annual-filters">
-        <label class="field inline-field">品牌<select id="brand-filter">${brandOptions}</select></label>
-        <label class="field inline-field">车型<select id="model-filter">${opt('','全部车型',model)}${models.map(m=>opt(m,m,model)).join('')}</select></label>
         <label class="field inline-field">考核月份<input id="match-month" type="month" value="${esc(matchMonth)}"></label>
         <label class="field inline-field">考核版本<select id="match-product">${opt('','当前范围合计',matchProduct)}${ps.map(p=>opt(p.id,`${p.model} · ${p.version}`,matchProduct)).join('')}</select></label>
       </div>
       <div class="toolbar plan-actions">${button('维护发货实绩','edit-shipments','primary')}</div>
     </div></div>`+
-    `<div class="stats"><div class="stat-card"><div class="stat-label">综合匹配率 P${planToolIcon('target')}</div><div class="stat-number">${pct(d.score)}</div><div class="stat-foot">${esc(statusText(d.status)||'待数据齐全')}</div></div><div class="stat-card"><div class="stat-label">考核月实际发货量 Y${planToolIcon('shipment')}</div><div class="stat-number">${fmt(d.actual)}<span class="unit">辆</span></div><div class="stat-foot">${esc(statusText(d.actual_status)||'待维护')} · 来源SP / IoC</div></div><div class="stat-card"><div class="stat-label">计划周次完整度${planToolIcon('weeks')}</div><div class="stat-number">${d.complete_weeks??0}<span class="unit">/ 14</span></div></div><div class="stat-card"><div class="stat-label">提前0周 · 业务日期${planToolIcon('calendar')}</div><div class="stat-number date-number">${esc(d.zero_week||'—')}</div><div class="stat-foot">周日24:00 · 北京时间</div></div></div>`+
+    `<div class="stats matching-summary"><div class="stat-card"><div class="stat-label">综合匹配率 P${planToolIcon('target')}</div><div class="stat-number">${pct(d.score)}</div><div class="stat-foot">${esc(statusText(d.status)||'待数据齐全')}</div></div><div class="stat-card"><div class="stat-label">考核月实际发货量 Y${planToolIcon('shipment')}</div><div class="stat-number">${fmt(d.actual)}<span class="unit">辆</span></div><div class="stat-foot">${esc(statusText(d.actual_status)||'待维护')} · 来源SP / IoC</div></div><div class="stat-card"><div class="stat-label">计划周次完整度${planToolIcon('weeks')}</div><div class="stat-number">${d.complete_weeks??0}<span class="unit">/ 14</span></div></div><div class="stat-card"><div class="stat-label">提前0周 · 业务日期${planToolIcon('calendar')}</div><div class="stat-number date-number">${esc(d.zero_week||'—')}</div><div class="stat-foot">周日24:00 · 北京时间</div></div></div>`+
     `<section class="card"><div class="panel-head"><div><h2>14周计划与发货对照</h2><p>${shortMonth(matchMonth)} · 全月计划</p></div><div class="legend"><span><i class="legend-square sop"></i>历史SOP计划</span><span><i class="legend-line"></i>实际发货</span></div></div><div class="match-chart" tabindex="0" role="region" aria-label="14周计划与发货对照，可横向滚动">${matchingChart(d)}</div></section>`+
     `<section class="card page-section"><div class="panel-head"><div><h2>匹配率计算明细</h2><p>Pi = min(Y, Mi) ÷ max(Y, Mi) × 100%</p></div>${button('导出考核明细','export-match')}</div><div class="table-scroll"><table class="detail-table"><thead><tr><th>提前周次</th><th>规定取数日（24点）</th><th>采用快照</th><th>SOP计划 Mi</th><th>实际发货 Y</th><th>单周匹配率</th><th>权重</th><th>加权贡献</th><th>状态</th></tr></thead><tbody>${d.rows.map(r=>`<tr><td><span class="week-label">W${r.week}</span></td><td>${r.business_date}</td><td>${r.snapshot_id?`<button class="text-button" data-match-snapshot="${esc(r.snapshot_id)}">查看快照</button>`:'—'}</td><td>${fmt(r.plan)}</td><td>${fmt(r.actual)}</td><td>${pct(r.match)}</td><td>${fmt(r.weight*100)}%</td><td>${r.contribution==null?'—':Number(r.contribution).toFixed(2)+' pp'}</td><td><span class="badge ${r.match!=null?'good':'warn'}">${esc(statusText(r.status))}</span></td></tr>`).join('')}</tbody></table></div><div class="table-footer">W13–W9：每周2%　·　W8–W5：每周7.5%　·　W4–W1：每周10%　·　W0：20%</div></section>`;
   window.currentMatching=d;
@@ -1195,7 +1191,7 @@ function planSettings() {
 let reconcilePage;
 async function renderReconcilePage() {
   if (!reconcilePage) {
-    const {createReconcilePage} = await import('./reconcile.mjs?v=7');
+    const {createReconcilePage} = await import('./reconcile.mjs?v=8');
     reconcilePage ||= createReconcilePage({
       host: $('#app'), api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
       isActive: () => page === 'reconcile', getOwner: () => access.user || owner, canWrite: () => access.canWrite,
@@ -1213,6 +1209,7 @@ async function renderReconcilePage() {
 async function renderPage() {
   $('#page-title').textContent=titles[page];
   $$('[data-page]').forEach(b=>{b.classList.toggle('active',b.dataset.page===page);b.setAttribute('aria-current',b.dataset.page===page?'page':'false');});
+  if(!['planning','matching'].includes(page)||!state||generationViewError)syncProductScope();
   if (!state) return; // The selected tab will render when the initial state arrives.
   if(page==='operation-log')return operationLogPage();
   if(page==='reconcile')return renderReconcilePage();
@@ -1328,7 +1325,15 @@ document.addEventListener('click',async e=>{
     if(el.dataset.restoreRow){delete hiddenRows[el.dataset.restoreRow];refreshHiddenRows();return;}
     if(el.dataset.catalogBind){requireWrite();bindProductSource(el.dataset.catalogBind);return;}
     if(el.dataset.catalogEdit){requireWrite();editProduct(el.dataset.catalogEdit);return;}
-    if(el.dataset.page){page=el.dataset.page;if(page==='matching')query='';if(page==='option-split'){optionRequestId++;optionMix=null;optionMixError='';}await renderPage();return;}
+    if(el.dataset.page){
+      const previousPage=page;
+      page=el.dataset.page;
+      clearTimeout(scopeRefreshTimer);
+      if(productScopeControl)productScopeControl.close();
+      if(page==='planning'&&previousPage!=='planning'&&!brandIncluded(brand,showWenjie,showShangjie))setOptionalBrandVisibility(brand,true);
+      if(page==='option-split'){optionRequestId++;optionMix=null;optionMixError='';optionSearch='';}
+      await renderPage();return;
+    }
     if(el.dataset.range){range=el.dataset.range;planning();return;}
     if(el.dataset.edit){requireWrite();await editInGrid(el.dataset.edit,el.dataset.month);return;}
     if(el.dataset.detail){await showDetail(el.dataset.detail);return;}
@@ -1400,13 +1405,10 @@ document.addEventListener('change',async e=>{
     if(e.target.id==='generation-filter'){await changeGenerationMode(e.target.value,e.target);return;}
     if(e.target.id==='option-range'){optionRange=e.target.value==='annual'?'annual':'rolling';optionPageRender();return;}
     if(e.target.id==='option-year'){optionYear=e.target.value;optionPageRender();return;}
-    if(e.target.id==='option-brand'){optionBrand=e.target.value;optionModel='';optionPageRender();return;}
-    if(e.target.id==='option-model'){optionModel=e.target.value;optionPageRender();return;}
     if(e.target.id==='option-dimension'){optionDimension=e.target.value;optionPageRender();return;}
     if(e.target.id==='range-filter'){range=e.target.value==='annual'?'annual':'rolling';planning();}
     if(e.target.id==='year-filter'){selectPlanYear(e.target.value);planning();}
-    if(e.target.id==='brand-filter'){brand=e.target.value;model='';matchProduct='';query='';selected=null;await renderPage();}
-    if(e.target.id==='model-filter'){model=e.target.value;selected=null;matchProduct='';await renderPage();}
+    if(e.target.id==='brand-filter'){await applyScopeChoice({brand:e.target.value,model:''});return;}
     if(e.target.id==='history-range'){historyRange=e.target.value;planning();}
     if(e.target.id==='metric-filter'){metric=e.target.value;planning();}
     if(e.target.id==='match-month'){if(!e.target.value)return;matchMonth=e.target.value;await matchingPage();}
@@ -1414,11 +1416,10 @@ document.addEventListener('change',async e=>{
   }catch(err){toast(err.message,true);}
 });
 if(typeof MutationObserver!=='undefined'){const accessObserver=new MutationObserver(()=>applyAccessControls());for(const selector of ['#app','#dialog-content']){const region=$(selector);if(region)accessObserver.observe(region,{childList:true,subtree:true});}}
-let searchTimer;
 document.addEventListener('input',e=>{
   if(gridDraft){if(gridLocked())return;if(e.target.dataset.gridGroup){gridChangeModel(e.target.dataset.gridGroup,e.target.dataset.gridGroupField,e.target.value);return;}const row=gridRow(e.target.dataset.gridId);if(row){if(e.target.dataset.gridMonth)row.values[e.target.dataset.gridMonth]=e.target.value;else if(e.target.dataset.gridField)row[e.target.dataset.gridField]=e.target.value;e.target.removeAttribute('aria-invalid');e.target.classList.add('changed');gridDraft.request=null;return;}if(e.target.id==='grid-owner'){if(!hasTrustedOperator())gridDraft.owner=e.target.value;return;}if(e.target.id==='grid-reason'){gridDraft.reason=e.target.value;return;}return;}
   if(e.target.id==='table-view-name'){viewNameDraft=e.target.value;return;}
-  if(e.target.id==='version-search'){clearTimeout(searchTimer);query=e.target.value;searchTimer=setTimeout(async()=>{const pos=e.target.selectionStart;await renderPage();const inp=$('#version-search');if(inp){inp.focus();inp.setSelectionRange(pos,pos)}},300);}});
+});
 let startupRequest;
 function startDashboard() {
   startupRequest ??= initializeAccess().then(() => load()).finally(() => { startupRequest = null; });

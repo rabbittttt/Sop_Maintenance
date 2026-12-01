@@ -1223,3 +1223,122 @@ body,
     ::-webkit-scrollbar-thumb:hover { background: #a7b2c1; }
   }
 }
+
+/* Product scope belongs to the masthead; dates occupy its secondary line. */
+@media screen {
+  .app-header { grid-template-rows: minmax(var(--toolbar-height), auto) var(--navigation-height); }
+  .header-actions { display: grid; justify-items: end; gap: 2px; padding-block: 3px; }
+}
+.header-meta, .scope-filters {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 4px 12px;
+}
+.scope-filters[hidden], .scope-model-list[hidden] { display: none; }
+.header-meta { gap: 2px 8px; }
+.header-meta .sheet-meta { flex-wrap: wrap; }
+.header-meta #refresh-btn { min-height: 24px; padding: 1px 4px; }
+.scope-filters .field, .scope-model-field {
+  position: relative; display: inline-flex; flex-flow: row nowrap;
+  align-items: center; gap: 6px; min-width: 0; margin: 0;
+  color: var(--muted); font-size: var(--type-body);
+}
+.scope-filters select, .scope-model-input {
+  height: 32px; min-height: 32px; max-width: 100%;
+  color: var(--text); background-color: var(--surface);
+  border: 1px solid var(--border-strong); border-radius: var(--control-radius);
+}
+.scope-filters select { width: auto; min-width: 100px; }
+.scope-model-input {
+  display: flex; align-items: center; width: clamp(190px, 20vw, 272px); min-width: 0;
+}
+.scope-model-input:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+.scope-model-input #scope-model-search {
+  flex: 1 1 0; min-width: 0; width: 100%; min-height: 0; height: 100%;
+  padding: 2px 8px; border: 0; outline: none; box-shadow: none; background: transparent;
+}
+.scope-model-input button {
+  display: inline-grid; place-items: center; min-width: 26px; min-height: 26px;
+  padding: 0 3px; border: 0; background: transparent; color: var(--muted);
+}
+.scope-model-input button[hidden] { display: none; }
+.scope-model-input button:hover { color: var(--primary); }
+.scope-model-list {
+  position: absolute; z-index: 60; inset-inline-end: 0; top: calc(100% + 3px);
+  width: max-content; min-width: min(100%, 220px); max-width: min(380px, calc(100vw - 24px));
+  max-height: min(320px, 50vh); overflow: auto; overscroll-behavior: contain;
+  padding: 3px; margin: 0; list-style: none;
+  border: 1px solid var(--border-strong); border-radius: var(--radius);
+  box-shadow: 0 5px 16px #172e501f; background: var(--surface);
+}
+.scope-model-list [role=option] {
+  display: block; width: 100%; line-height: 1.4; padding: 6px 9px; margin: 0;
+  border: 0; border-radius: var(--control-radius); background: transparent;
+  text-align: start; white-space: normal; cursor: pointer; color: var(--text);
+}
+.scope-model-list [role=option]:is(:hover,[aria-selected=true],.active) { color: var(--primary-hover); background: var(--blue-soft); }
+
+.plan-controls > .annual-toolbar { min-height: 38px; gap: 4px 12px; padding-block: 4px; }
+.plan-controls > .sheet-tools { min-height: 34px; gap: 4px 10px; padding-block: 2px; }
+.plan-controls .saved-view-strip, .plan-controls .display-toggles { gap: 4px; }
+.plan-controls .annual-toolbar .saved-view-strip { flex: 0 1 auto; }
+.plan-controls .saved-view-strip .view-combobox { width: clamp(124px, 12vw, 180px); }
+.plan-controls .toggle-label { color: var(--muted); font-size: var(--type-note); }
+.plan-controls .display-toggles { justify-content: flex-start; }
+.option-controls .annual-toolbar .sheet-meta {
+  margin: 0 0 0 auto; padding: 0; align-self: center;
+}
+
+.matching-summary {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0;
+  margin-bottom: var(--dashboard-gap); padding: 8px 0;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface);
+}
+.matching-summary .stat-card {
+  display: grid; align-content: start; gap: 2px;
+  min-width: 0; padding: 0 14px; border: 0; border-radius: 0; box-shadow: none;
+  background: transparent;
+}
+.matching-summary .stat-card + .stat-card { border-inline-start: 1px solid var(--border); }
+.matching-summary .stat-label { justify-content: flex-start; }
+.matching-summary .stat-label svg { display: none; }
+.matching-summary .stat-number { margin: 0; padding: 0; font-size: 20px; line-height: 1.25; }
+.matching-summary .stat-foot { min-height: 0; }
+.operation-log-toolbar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
+  padding: 5px 14px; border-bottom: 1px solid var(--border); font-size: var(--type-body);
+}
+.operation-log-toolbar .field { margin: 0; min-width: 0; }
+.operation-log-card .table-scroll { border-radius: 0; }
+@media (max-width: 700px) {
+  .scope-filters { justify-content: flex-start; gap: 4px 8px; }
+  .header-actions { max-width: 100%; white-space: normal; }
+  .scope-model-input { width: clamp(140px, 30vw, 190px); }
+  .scope-filters select { min-width: 82px; }
+  .display-toggles .plan-toggle-group { padding-block: 2px; }
+  .plan-controls .annual-filters { width: auto; }
+  .option-controls .annual-toolbar .sheet-meta { margin-left: 0; }
+  .matching-summary { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px 0; }
+  .matching-summary .stat-card:nth-child(odd) { border-inline-start: 0; }
+}
+@media screen and (max-width: 590px) {
+  .app-header { grid-template: auto auto auto / auto minmax(0, 1fr); gap: 3px 6px; padding-top: 5px; }
+  .header-actions { display: contents; }
+  .app-brand { grid-row: 1; }
+  .scope-filters { justify-self: end; }
+  .header-meta { grid-column: 1/-1; justify-content: flex-start; }
+  .header-meta #source-dates { justify-content: flex-start; }
+  .top-nav { height: auto; }
+}
+@media screen and (max-width: 480px) {
+  .scope-filters { grid-column: 1/-1; width: 100%; justify-self: stretch; }
+  .scope-model-field { flex: 1 1 0; }
+  .scope-model-input { flex: 1 1 auto; width: auto; min-width: 0; }
+}
+@media (pointer: coarse) {
+  .scope-filters select, .scope-model-input, .scope-model-list [role=option] { min-height: 42px; }
+  .scope-model-input button { min-height: 38px; min-width: 34px; }
+}

@@ -70,7 +70,7 @@ class ReleaseSmokeTest(unittest.TestCase):
                     launch_log = (root / "launch.log").read_text(encoding="utf-8")
                     self.assertIn("SOP管理已就绪", launch_log)
                     html = request("").decode()
-                    for module in ("plan-excel.js", "option-split.js", "history.js", "operation-log.js", "app.js"):
+                    for module in ("plan-excel.js", "option-split.js", "history.js", "operation-log.js", "product-scope.js", "history-reconcile.css", "app.js"):
                         self.assertIn(module, html)
                         self.assertEqual(request(module), (release / "web" / module).read_bytes())
                     state = json.loads(request("api/state"))

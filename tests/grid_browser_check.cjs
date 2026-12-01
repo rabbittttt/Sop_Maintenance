@@ -42,6 +42,74 @@ function fixture(mode='detail') {
   return data;
 }
 
+async function checkModuleControls(page) {
+  const tab=name=>page.locator('.top-nav').getByRole('button',{name,exact:true});
+  const header=page.locator('.app-header');
+  const scope=header.locator('#scope-filters');
+  const brand=scope.locator('#brand-filter');
+  const model=scope.locator('#scope-model-search');
+  const capture=async name=>{
+    await page.screenshot({path:path.join(out,'controls-'+name+'.png')});
+    await page.setViewportSize({width:375,height:812});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' should fit a phone viewport');
+    await page.setViewportSize({width:1440,height:1000});
+  };
+  await scope.waitFor();
+  await brand.selectOption('智界');
+  await model.fill('Pro');
+  await page.locator('[data-version="x"]').first().waitFor();
+  assert.equal(await page.locator('[data-version="a"]').count(),0);
+  await model.fill('R7');
+  await scope.getByRole('option').filter({hasText:'R7 2026款'}).first().click();
+  await capture('planning');
+
+  await tab('选配拆分').click();
+  await page.locator('.option-model-row').first().waitFor();
+  assert.equal(await brand.inputValue(),'智界');
+  assert.match(await model.inputValue(),/R7 2026款/);
+  assert.deepEqual(await page.locator('.option-model-row').evaluateAll(rows=>rows.map(r=>r.dataset.optionGeneration)),['智界 R7 2026款']);
+  await capture('option');
+
+  const matchRequest=()=>page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
+  const initial=matchRequest();
+  await tab('计划匹配率').click();
+  const matchScope=new URL((await initial).url()).searchParams;
+  assert.equal(matchScope.get('brand'),'智界');
+  assert.equal(matchScope.get('model'),'R7 2026款');
+  await page.locator('#match-month').waitFor();
+  await model.fill('Pro');
+  const version=scope.getByRole('option').filter({hasText:'Pro'}).first();
+  await version.waitFor();
+  const picked=matchRequest();
+  await version.click();
+  assert.equal(new URL((await picked).url()).searchParams.get('product_id'),'x');
+  await page.locator('#match-month').waitFor();
+  await capture('matching');
+
+  await tab('资料对账').click();
+  for(const name of ['共享 Excel','本地 Excel','粘贴消息','导入截图'])
+    await page.locator('main').getByRole('button',{name,exact:true}).waitFor();
+  assert.equal(await scope.isVisible(),false);
+  await capture('reconcile');
+
+  await tab('历史快照').click();
+  await page.getByRole('button',{name:'保存会议快照',exact:true}).waitFor();
+  assert.equal(await scope.isVisible(),false);
+  assert.equal(await page.locator('#snapshot-left').isVisible(),false);
+  await capture('history');
+  await page.getByRole('button',{name:'比较快照',exact:true}).click();
+  await page.locator('#snapshot-left').waitFor();
+  await page.getByRole('dialog').press('Escape');
+
+  await tab('SOP计划').click();
+  await brand.waitFor();
+  assert.equal(await brand.inputValue(),'智界');
+  assert.match(await model.inputValue(),/R7 2026款/);
+  await brand.selectOption('');
+  await model.fill('');
+  await model.press('Escape');
+}
+
 async function main() {
   await fs.mkdir(out,{recursive:true});
   let state=fixture(),failure='',savedRequests=[],exportRequest=null,stateRequests=0,loseResponse=false;
@@ -64,6 +132,21 @@ async function main() {
       const url=new URL(route.request().url());
       if(url.pathname.startsWith('/api/'))apiPaths.push(url.pathname);
       if(url.pathname==='/api/session')return route.fulfill({json:{mode:'console',user:sessionAccount,canWrite:true}});
+      if(url.pathname==='/api/option-mix')return route.fulfill({json:{
+        source_file:'fixture',latest_date:'2026-10-28',covered_days:28,rows:[{
+          generation:'智界 R7 2026款',dimension:'外观',option:'蓝',share:1,share_display:'100%',
+          is_vehicle_option:true,source_cell:'R7'
+        }]
+      }});
+      if(url.pathname==='/api/matching')return route.fulfill({json:{rows:[],actual:null}});
+      if(url.pathname==='/api/reconcile')return route.fulfill({json:{rounds:[],snapshots:[],current_month:state.current_month}});
+      if(url.pathname==='/api/backups/status')return route.fulfill({json:{ready:2,total:2}});
+      if(url.pathname.startsWith('/api/snapshots')){
+        const items=[2,1].map(id=>({id,kind:'manual',label:'测试快照'+id,business_date:'2026-10-2'+id,
+          cutoff_at:'2026-10-2'+id+'T08:00:00+08:00',excel_backup:{status:'ready'}}));
+        const snapshot=items.find(item=>url.pathname==='/api/snapshots/'+item.id);
+        return route.fulfill({json:snapshot?{snapshot,products:state.products,plans:state.plans}:{items}});
+      }
       if(url.pathname==='/api/operations'){
         assert.equal(route.request().method(),'GET');
         return route.fulfill({json:{items:[{
@@ -141,7 +224,7 @@ async function main() {
       if(url.pathname==='/toolbar-fixture') return route.fulfill({contentType:'text/html',
         body:'<meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0}iframe{display:block;width:100vw;height:100vh;border:0}</style><iframe title="SOP" src="/"></iframe>'});
       const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
-      const contentType=name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.svg')?'image/svg+xml':name.endsWith('.png')?'image/png':name.endsWith('.ico')?'image/x-icon':'text/html';
+      const contentType=(name.endsWith('.js')||name.endsWith('.mjs'))?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.svg')?'image/svg+xml':name.endsWith('.png')?'image/png':name.endsWith('.ico')?'image/x-icon':'text/html';
       return route.fulfill({body:await fs.readFile(path.join(root,'web',name)),contentType});
     };
     await page.route(`${origin}/**`,routeApp);
@@ -186,6 +269,7 @@ async function main() {
     assert.equal(await page.locator('[data-action="bulk-plan"]').isEnabled(),true);
     assert.ok(await page.locator('[data-action="bulk-plan"]').evaluate(el=>el.classList.contains('primary')));
     assert.equal(await page.locator('[data-action="open-workbook"],[data-action="manage-products"],#target-filter,[data-action="view-panel"]').count(),0);
+    await checkModuleControls(page);
     const operationsTab=page.getByRole('button',{name:'操作记录',exact:true});
     assert.equal(await page.getByRole('button',{name:'数据与规则',exact:true}).count(),0);
     await operationsTab.click();
@@ -194,6 +278,8 @@ async function main() {
     await recordRow.waitFor();
     assert.ok((await recordRow.innerText()).includes(mainAccount));
     assert.ok((await recordRow.innerText()).includes('智界 R7 2026款'));
+    assert.equal(await page.locator('#scope-filters').isVisible(),false);
+    await page.screenshot({path:path.join(out,'controls-operations.png')});
     assert.equal(await operationsTab.getAttribute('aria-current'),'page');
     await page.getByRole('button',{name:'SOP计划',exact:true}).click();
     await page.getByRole('button',{name:'计划设置',exact:true}).click();
@@ -208,7 +294,7 @@ async function main() {
     assert.equal(await page.locator('[data-action="view-save"]').isVisible(),true);
     assert.equal(await page.locator('[data-action="rows-restore"]').isVisible(),true);
     assert.deepEqual(await page.locator('.display-toggles button').allTextContents(),
-      ['显示锁单','显示要货计划','显示问界','显示尚界','展开版本','展开合并代际']);
+      ['锁单','要货计划','问界','尚界','版本','合并代际']);
     const shangjieToggle=page.getByRole('button',{name:'显示尚界',exact:true});
     const wenjieToggle=page.getByRole('button',{name:'显示问界',exact:true});
     const brandRow=name=>page.locator('tr.group-row [data-hide-level="brand"][data-hide-id="'+name+'"]');
@@ -252,6 +338,8 @@ async function main() {
     await saveNamedView('初始视图');
     await click('bulk-plan');
     await page.locator('#grid-owner').waitFor();
+    assert.equal(await page.locator('#scope-filters #brand-filter').isDisabled(),true);
+    assert.equal(await page.locator('#scope-model-search').isDisabled(),true);
     assert.equal(await page.locator('#grid-owner').inputValue(),mainAccount);
     assert.equal(await page.locator('#grid-owner').evaluate(input=>input.readOnly),true);
     assert.equal(await page.locator('#edit-dialog').evaluate(el=>el.open),false,'Batch edit must remain inside the main table');

@@ -35,8 +35,11 @@ const send=id=>get(id).onsubmit({preventDefault(){},target:get(id)});
 
 // Two year-model groups and their export rows stay distinct.
 run('planning()');
-assert.match(get('app').innerHTML,/<option value="S9 2025款"/);
-assert.match(get('app').innerHTML,/<option value="S9 2026款"/);
+const scopeModels=run("scopeChoices(products({applyFilters:false}),'S9').filter(c=>!c.id).map(c=>c.model)");
+assert.deepEqual([...scopeModels].sort(),['S9 2025款','S9 2026款']);
+assert.equal(run("scopeChoices(state.products, '享界 2026 Ultra').map(c=>c.id).join()"),'beta');
+assert.equal(run("query='享界 · Ultra 2026';products().map(p=>p.id).join()"),'beta');
+run("query=''");
 const exported=run("buildPlanExport({includeVersions:true,selectedMonths:['2026-10']})");
 assert.deepEqual([...new Set(exported.rows.map(row=>row[2]))],['S9 2025款','S9 2026款']);
 

@@ -33,9 +33,9 @@ async function operationLogPage({background=false}={}) {
   let filter = $('#operation-log-filter');
   if (!filter) {
     operationLogCursors = [''];
-    $('#app').innerHTML = pageHeading() + `<div class="filterbar"><label class="field inline-field">业务类型
+    $('#app').innerHTML = pageHeading() + `<section class="card operation-log-card" aria-label="操作记录"><div class="operation-log-toolbar"><label class="field inline-field">业务类型
       <select id="operation-log-filter">${operationLogEntities.map(([id, label]) => opt(id, label, '')).join('')}</select>
-      </label><span id="operation-log-page-count" class="muted"></span></div><section class="card" id="operation-log-results" aria-label="操作记录"></section>`;
+      </label><span id="operation-log-page-count" class="muted"></span></div><div id="operation-log-results"></div></section>`;
     filter = $('#operation-log-filter');
     filter.onchange = () => {
       operationLogCursors = [''];

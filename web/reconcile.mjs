@@ -266,16 +266,16 @@ export function createReconcilePage({
   function workflow(activeView) {
     const pending = detail?.records.filter(record => record.status === 'pending').length || 0;
     const steps = [
-      ['sources', '资料收件箱', detail?.sources.length || 0, '份'],
+      ['sources', '资料', detail?.sources.length || 0, '份'],
       ['records', '待确认', pending, '条'],
       ['issues', '异常核对', detail?.result?.issues?.length || 0, '项'],
       ['results', '对账结果', detail?.result?.groups?.length || 0, '组'],
     ];
-    return '<nav class="rec-steps" aria-label="对账流程">' + steps.map(([key, label, count, unit], index) => {
+    return '<nav class="rec-steps" aria-label="对账流程">' + steps.map(([key, label, count, unit]) => {
       const isCurrent = key === activeView;
       return '<button type="button" class="rec-step" data-rec="view" data-id="' + key +
         '" aria-pressed="' + isCurrent + '"' + (!detail && key !== 'sources' ? ' disabled' : '') + '>' +
-        '<span class="rec-step-index" aria-hidden="true">' + (index + 1) + '</span><span>' + label +
+        '<span>' + label +
         '</span><span class="rec-step-count' + (count && (key === 'records' || key === 'issues') ? ' attention' : '') +
         '">' + count + ' ' + unit + '</span></button>';
     }).join('') + '</nav>';
@@ -287,14 +287,14 @@ export function createReconcilePage({
       (rounds.length ? '' : ' disabled') + '>' + (rounds.length
         ? rounds.map(round => option(round.id, round.name, selectedRound)).join('')
         : option('', '暂无批次', '')) + '</select></label>';
+    const activeView = detail ? view : 'sources';
     const primary = '<div class="rec-row rec-toolbar">' + picker +
       (detail ? '<span class="rec-period">' + esc(detail.start_month === detail.end_month ? detail.start_month :
         detail.start_month + ' 至 ' + detail.end_month) + '</span>' : '') +
-      '<div class="rec-actions">' + action('new', '新建批次', {write:true}) +
+      workflow(activeView) + '<div class="rec-actions">' + action('new', '新建批次', {write:true}) +
       (detail ? action('export', '导出Excel') : '') + '</div></div>';
-    const activeView = detail ? view : 'sources';
     const panels = {sources:inbox, records:recordsTable, results:resultsTable, issues:issuesTable};
-    host.innerHTML = primary + workflow(activeView) + '<section class="card rec-card">' + panels[activeView]() + '</section>';
+    host.innerHTML = primary + '<section class="card rec-card">' + panels[activeView]() + '</section>';
   }
 
   async function load() {
