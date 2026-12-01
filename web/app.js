@@ -1019,47 +1019,33 @@ function catalogSourceLookup() {
   }
   const versions=indexSheets(allSales(),'product_id'), models=indexSheets(allModelSales(),'generation');
   return p=>{
-    const isModel=isModelPlan(p), rawVersion=p.configuration||p.source_version;
-    const rawGeneration=p.source_generation||p.generation;
-    const identity=[rawGeneration,!isModel&&rawVersion].filter(Boolean).join(' · ');
-    if(p.source_backed&&p.source_present===false)return ['本次来源未包含',identity].filter(Boolean);
-    const blocks=new Map();
-    function add(generation,label){
-      if(!blocks.has(generation))blocks.set(generation,new Set());
-      blocks.get(generation).add(label);
+    const isModel=isModelPlan(p);
+    const version=isModel?'':(p.configuration||p.source_version);
+    const generation=p.source_generation||p.generation;
+    const identity=(names)=>[...names,version].filter(Boolean).join(' · ');
+    if(p.source_backed&&p.source_present===false){
+      return [identity([generation]),'本次来源未包含'].filter(Boolean).join(' · ');
     }
-    const generations=new Set(productGenerations(p));
-    if(isModel)for(const name of modelGroups.get(modelGroupKey(p))||[])generations.add(name);
+
+    const names=new Set(), refs=versions.get(p.id);
     if(isModel||p.source_backed!==false){
-      for(const name of generations){
-        if(models.has(name))add(name,'交车锁单 / 数量');
-      }
+      const candidates=new Set(productGenerations(p));
+      if(isModel)for(const name of modelGroups.get(modelGroupKey(p))||[])candidates.add(name);
+      for(const name of candidates)if(models.has(name))names.add(name);
     }
-    const lines=[];
     if(!isModel){
-      const refs=versions.get(p.id);
-      if(p.source_backed===false&&!refs)return ['手工建立 · 尚未关联销量来源'];
-      if(basis==='model_lock_row')lines.push('仅采用车型锁单');
-      else {
-        const label=basis==='unconfirmed'?'版本 / 数量（锁单口径待确认）':'版本 / 数量';
-        if(refs){
-          for(const sheet of refs){
-            const generation=sheet.endsWith('by月')?sheet.slice(0,-3).trim():rawGeneration;
-            add(generation,label);
-          }
-        }else if(p.source_present&&p.source_backed&&rawGeneration&&sheets.has(rawGeneration+'by月')){
-          // The source catalog also retains version rows whose monthly cells are all blank.
-          add(rawGeneration,label);
-        }
+      for(const sheet of refs||[]){
+        const name=sheet.endsWith('by月')?sheet.slice(0,-3).trim():generation;
+        if(name)names.add(name);
       }
-      if(rawVersion&&p.source_backed!==false)lines.push('原表版本 '+rawVersion);
+      if(!names.size&&p.source_present&&p.source_backed&&sheets.has(generation+'by月'))names.add(generation);
     }
-    if(!blocks.size){
-      if(p.source_backed===false)return ['手工建立 · 尚未关联销量来源'];
-      if(rawGeneration)lines.unshift('来源代际 '+rawGeneration);
-      lines.push('来源位置未记录');
+    if(!names.size){
+      if(p.source_backed===false)return '手工建立 · 尚未关联销量来源';
+      return [identity([generation]),'来源位置未记录'].filter(Boolean).join(' · ');
     }
-    return [...blocks].map(([generation,metrics])=>[generation,...metrics].filter(Boolean).join(' · ')).concat(lines);
+    const note=isModel?'':basis==='model_lock_row'?'仅车型锁单':basis==='unconfirmed'?'版本锁单口径待确认':'';
+    return [identity(names),note].filter(Boolean).join(' · ');
   };
 }
 function productManager() {
@@ -1067,16 +1053,16 @@ function productManager() {
   const sourceFor=catalogSourceLookup();
   const rows=catalog.map(p=>{
     const source=sourceFor(p);
-    const search=[p.brand,p.model,p.version,...source].join(' ').toLowerCase();
-    return `<tr data-catalog-search="${esc(search)}"><td>${esc(p.brand)}<strong>${esc(p.model)}</strong></td>
-      <td>${esc(p.version)}${p.name_conflict?'<small class="catalog-alert">同名记录，请核对来源并区分</small>':''}</td>
+    const search=[p.brand,p.model,p.version,source].join(' ').toLowerCase();
+    return `<tr data-catalog-search="${esc(search)}"><td title="${esc(p.brand)} ${esc(p.model)}">${esc(p.brand)} <strong>${esc(p.model)}</strong></td>
+      <td title="${esc(p.version)}">${esc(p.version)}${p.name_conflict?'<span class="catalog-alert" title="同名记录，请核对来源并区分">同名</span>':''}</td>
       <td><span class="badge ${p.active===false?'neutral':'good'}">${p.active===false?'已停用':'使用中'}</span></td>
-      <td>${source.map(line=>'<small>'+esc(line)+'</small>').join('')}</td>
+      <td title="${esc(source)}">${esc(source)}</td>
       <td><button type="button" class="button small" data-catalog-edit="${esc(p.id)}" aria-label="维护${esc(p.brand)} ${esc(p.model)} ${esc(p.version)}">维护</button>
       <button type="button" class="button small" data-catalog-bind="${esc(p.id)}" aria-label="关联${esc(p.model)} ${esc(p.version)}的销量来源">关联来源</button></td></tr>`;
   }).join('');
-  openDialog(`<div id="catalog-manager"><h2>来源与停用管理</h2><div class="catalog-toolbar"><label class="field">查找<input id="catalog-search" placeholder="品牌、车型或版本"></label><div class="toolbar">${button('车型改名','rename-model')}${button('新增版本','new-product','primary')}</div></div>
-    <div class="table-scroll catalog-scroll"><table class="detail-table" aria-label="车型与版本"><thead><tr><th>品牌 / 车型</th><th>版本</th><th>状态</th><th>销量来源</th><th>维护</th></tr></thead><tbody>${rows}</tbody></table></div>
+  openDialog(`<div id="catalog-manager"><h2>来源与停用管理</h2><div class="catalog-toolbar"><label class="field inline-field">查找<input id="catalog-search" placeholder="品牌、车型或版本"></label><div class="toolbar">${button('车型改名','rename-model')}${button('新增版本','new-product','primary')}</div></div>
+    <div class="table-scroll catalog-scroll"><table class="detail-table" aria-label="车型与版本"><colgroup><col class="catalog-model"><col class="catalog-version"><col class="catalog-status"><col><col class="catalog-actions"></colgroup><thead><tr><th>品牌 / 车型</th><th>版本</th><th>状态</th><th>销量来源</th><th>维护</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="dialog-actions">${button('关闭','close-dialog')}</div></div>`);
   $('#catalog-search').oninput=e=>{const term=e.target.value.trim().toLowerCase();$$('[data-catalog-search]').forEach(row=>row.hidden=!row.dataset.catalogSearch.includes(term));};
 }
@@ -1088,7 +1074,10 @@ function bindProductSource(id) {
   if(p.read_only)return toast('自动汇总的版本行只读，请展开单代际维护成员计划',true);
   const sourceFor=catalogSourceLookup();
   const candidates=allProducts().filter(x=>!x.read_only&&!x.summary_generation&&x.id!==id&&x.source_backed&&x.source_present!==false&&!allPlans().some(r=>r.product_id===x.id)&&!(state.shipments||[]).some(r=>r.product_id===x.id));
-  openDialog(`<form id="bind-source-form"><h2>关联销量来源</h2><p class="subtitle">${esc(p.brand)} · ${esc(p.model)} · ${esc(p.version)}</p><div id="catalog-error" class="inline-error" role="alert" tabindex="-1"></div><div class="form-grid"><label class="field full">对应的销量版本<select id="bind-source" required><option value="">请选择并核对来源</option>${candidates.map(x=>opt(x.id,`${x.brand} ${x.model} · ${x.version}（${sourceFor(x).join(' · ')}）`,'' )).join('')}</select></label><label class="field full">维护人<input id="bind-owner" value="${esc(owner)}" required maxlength="100"></label></div><p class="form-help">关联后合并为当前版本。</p>${candidates.length?'':'<p class="inline-error">当前没有可关联的来源版本。</p>'}<div class="dialog-actions">${button('返回目录','manage-products')}<button type="submit" class="button primary" ${candidates.length?'':'disabled'}>关联并更新模板</button></div></form>`);
+  openDialog(`<form id="bind-source-form"><h2>关联销量来源</h2><p class="subtitle">${esc(p.brand)} · ${esc(p.model)} · ${esc(p.version)}</p><div id="catalog-error" class="inline-error" role="alert" tabindex="-1"></div><div class="form-grid"><label class="field full">对应的销量版本<select id="bind-source" required><option value="">请选择并核对来源</option>${candidates.map(x=>{
+    const name=`${x.brand} ${x.model} · ${x.version}`, source=sourceFor(x);
+    return opt(x.id,name===source?name:`${name}（${source}）`,'');
+  }).join('')}</select></label><label class="field full">维护人<input id="bind-owner" value="${esc(owner)}" required maxlength="100"></label></div><p class="form-help">关联后合并为当前版本。</p>${candidates.length?'':'<p class="inline-error">当前没有可关联的来源版本。</p>'}<div class="dialog-actions">${button('返回目录','manage-products')}<button type="submit" class="button primary" ${candidates.length?'':'disabled'}>关联并更新模板</button></div></form>`);
   $('#bind-source-form').onsubmit=async e=>{e.preventDefault();const save=$('button[type="submit"]',e.target);save.disabled=true;try{
     await saveCatalog([{id:p.id,revision:p.revision||0,bind_source_id:$('#bind-source').value}],$('#bind-owner').value.trim());
   }catch(err){productFormError(err);save.disabled=false;}};
@@ -1108,7 +1097,7 @@ function editProduct(id='') {
   const p=allProducts().find(x=>x.id===id)||{brand:brand||'',model:model||'',version:'',active:true,start_month:state.current_month};
   if(p.read_only)return toast('自动汇总的版本行只读，请展开单代际维护成员计划',true);
   const knownBrands=[...new Set([...brands,...state.products.map(x=>x.brand)])];
-  openDialog(`<form id="catalog-form"><h2>${id?'维护版本':'新增版本'}</h2><div id="catalog-error" class="inline-error" role="alert" tabindex="-1"></div><div class="form-grid"><label class="field">品牌<input id="catalog-brand" list="catalog-brands" value="${esc(p.brand)}" required maxlength="100"><datalist id="catalog-brands">${knownBrands.map(b=>`<option value="${esc(b)}">`).join('')}</datalist></label><label class="field">车型<input id="catalog-model" list="catalog-models" value="${esc(id?catalogModel(p):p.model)}" required maxlength="100"><datalist id="catalog-models">${[...new Set(state.products.map(x=>id?catalogModel(x):x.model))].map(m=>`<option value="${esc(m)}">`).join('')}</datalist></label><label class="field full">版本名称<input id="catalog-version" value="${esc(p.version)}" required maxlength="200"></label><label class="field">开始计划月份<input id="catalog-start" type="month" value="${esc(p.start_month&&p.start_month!=='1900-01'?p.start_month:'')}"></label><label class="field">结束计划月份（可留空）<input id="catalog-end" type="month" value="${esc(p.end_month||'')}"></label><label class="field">状态<select id="catalog-active">${opt('active','使用中',p.active===false?'inactive':'active')}${opt('inactive','已停用',p.active===false?'inactive':'active')}</select></label><label class="field">维护人<input id="catalog-owner" value="${esc(owner)}" required maxlength="100"></label></div>${id?`<p class="form-help">销量来源　${catalogSourceLookup()(p).map(esc).join('<br>')}</p>`:''}<div class="dialog-actions">${button('返回目录','manage-products')}<button type="submit" class="button primary">保存并更新模板</button></div></form>`);
+  openDialog(`<form id="catalog-form"><h2>${id?'维护版本':'新增版本'}</h2><div id="catalog-error" class="inline-error" role="alert" tabindex="-1"></div><div class="form-grid"><label class="field">品牌<input id="catalog-brand" list="catalog-brands" value="${esc(p.brand)}" required maxlength="100"><datalist id="catalog-brands">${knownBrands.map(b=>`<option value="${esc(b)}">`).join('')}</datalist></label><label class="field">车型<input id="catalog-model" list="catalog-models" value="${esc(id?catalogModel(p):p.model)}" required maxlength="100"><datalist id="catalog-models">${[...new Set(state.products.map(x=>id?catalogModel(x):x.model))].map(m=>`<option value="${esc(m)}">`).join('')}</datalist></label><label class="field full">版本名称<input id="catalog-version" value="${esc(p.version)}" required maxlength="200"></label><label class="field">开始计划月份<input id="catalog-start" type="month" value="${esc(p.start_month&&p.start_month!=='1900-01'?p.start_month:'')}"></label><label class="field">结束计划月份（可留空）<input id="catalog-end" type="month" value="${esc(p.end_month||'')}"></label><label class="field">状态<select id="catalog-active">${opt('active','使用中',p.active===false?'inactive':'active')}${opt('inactive','已停用',p.active===false?'inactive':'active')}</select></label><label class="field">维护人<input id="catalog-owner" value="${esc(owner)}" required maxlength="100"></label></div>${id?`<p class="form-help">销量来源　${esc(catalogSourceLookup()(p))}</p>`:''}<div class="dialog-actions">${button('返回目录','manage-products')}<button type="submit" class="button primary">保存并更新模板</button></div></form>`);
   $('#catalog-active').onchange=()=>{if($('#catalog-active').value==='active'&&p.active===false)$('#catalog-end').value='';};
   $('#catalog-form').onsubmit=async e=>{e.preventDefault();const save=$('button[type="submit"]',e.target);save.disabled=true;try{
     const change={...(id?{id,revision:p.revision||0}:{}),brand:$('#catalog-brand').value.trim(),model:$('#catalog-model').value.trim(),version:$('#catalog-version').value.trim(),active:$('#catalog-active').value==='active',start_month:$('#catalog-start').value||null,end_month:$('#catalog-end').value||null};

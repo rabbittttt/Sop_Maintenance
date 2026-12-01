@@ -301,14 +301,22 @@ async function main() {
     assert.equal(await catalog.getByRole('table',{name:'车型与版本',exact:true}).isVisible(),true);
     assert.equal(await catalog.getByText(/刷新销量文件|7、8月补足M\+6|数据库目录|保存规则/).count(),0);
     function assertSalesSource(text,configuration){
-      assert.match(text,/智界 R7 2026款/);
-      assert.match(text,/交车锁单\s*[/／]\s*数量/);
-      assert.match(text,/版本\s*[/／]\s*数量/);
-      assert.ok(text.includes(configuration));
-      assert.doesNotMatch(text,/测试锁单月报|\.xlsx|by月|第\s*\d+\s*行|\bD(?:8|19|20)\b/i);
+      assert.ok(text.includes('智界 R7 2026款 · '+configuration));
+      assert.doesNotMatch(text,/交车锁单|版本\s*[/／]\s*数量|原表版本|测试锁单月报|\.xlsx|by月|第\s*\d+\s*行|\bD(?:8|19|20)\b/i);
     }
     const r7=catalog.getByRole('row').filter({has:page.locator('[data-catalog-edit="x"]')});
-    assertSalesSource(await r7.getByRole('cell').nth(3).innerText(),'原始配置');
+    const sourceText=await r7.getByRole('cell').nth(3).innerText();
+    assertSalesSource(sourceText,'原始配置');
+    assert.equal(sourceText,'智界 R7 2026款 · 原始配置');
+    assert.equal(await r7.getByRole('cell').nth(1).innerText(),'Pro');
+    assert.equal(await r7.getByRole('cell').nth(2).innerText(),'使用中');
+    const singleLine=await r7.evaluate(row=>Array.from(row.cells).every(cell=>{
+      const range=document.createRange();
+      range.selectNodeContents(cell);
+      const rects=Array.from(range.getClientRects()).filter(rect=>rect.width && rect.height);
+      return rects.length && Math.max(...rects.map(rect=>rect.top)) < Math.min(...rects.map(rect=>rect.bottom));
+    }));
+    assert.ok(singleLine,'Each desktop version row shows its labels, source and both actions on one line.');
     const manualRow=catalog.getByRole('row').filter({hasText:'S9 2024款'});
     assert.match(await manualRow.innerText(),/尚未关联销量来源/);
     await r7.locator('[data-catalog-edit]').click();
@@ -320,7 +328,7 @@ async function main() {
     assertSalesSource(await binding.locator('#bind-source option[value="x2"]').innerText(),'原始Plus');
     await binding.getByRole('button',{name:'返回目录'}).click();
     await catalog.getByRole('button',{name:'关闭',exact:true}).click();
-    console.log('PASS: vehicle settings opens the catalogue directly and identifies model and version sales sources.');
+    console.log('PASS: compact version rows, source identity and associated catalog actions.');
     assert.equal(await page.locator('#table-view-name').isVisible(),true);
     assert.equal(await page.locator('[data-action="view-save"]').isVisible(),true);
     assert.equal(await page.locator('[data-action="rows-restore"]').isVisible(),true);

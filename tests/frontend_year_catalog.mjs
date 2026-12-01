@@ -46,7 +46,7 @@ assert.deepEqual([...new Set(exported.rows.map(row=>row[2]))],['S9 2025款','S9 
 // Editing only a version submits the original catalog model, never the display suffix.
 run("editProduct('old')");
 assert.equal(get('catalog-model').value,'S9');
-assert.match(html,/来源代际 享界 S9 2025款/);
+assert.match(html,/销量来源　享界 S9 2025款/);
 assert.match(html,/来源位置未记录/);
 get('catalog-version').value='Max 新名称';get('catalog-owner').value='测试';
 await send('catalog-form');

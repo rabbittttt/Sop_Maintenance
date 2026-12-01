@@ -230,15 +230,24 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 .toast:empty { display: none; }
 dialog { border: 1px solid var(--border); border-radius: 14px; padding: 28px; width: min(590px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; box-shadow: 0 24px 100px #0d213d3d; color: var(--text); }
 dialog::backdrop { background: #10223e6e; backdrop-filter: blur(3px); }
-dialog.catalog-dialog { width: min(900px, calc(100vw - 32px)); }
-.catalog-toolbar { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-.catalog-toolbar .field { min-width: 220px; }
-.catalog-scroll { max-height: 46vh; }
-.catalog-scroll strong { display: block; }
+dialog.catalog-dialog { width: min(960px, calc(100vw - 24px)); padding: 16px 18px; }
+.catalog-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 8px; }
+.catalog-scroll { max-height: 60vh; }
+.catalog-scroll .detail-table { table-layout: fixed; min-width: 660px; }
+.catalog-model { width: 21%; }
+.catalog-version { width: 22%; }
+.catalog-status { width: 64px; }
+.catalog-actions { width: 136px; }
+.catalog-scroll .detail-table :is(th, td) { min-width: 0; padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
+.catalog-scroll .detail-table th { padding-block: 6px; }
 .catalog-scroll tr[hidden] { display: none; }
-.catalog-alert { color: #9b4b00 !important; }
-.catalog-scroll .button { min-height: 40px; }
-.catalog-scroll .button + .button { margin-left: 8px; }
+.catalog-alert { margin-left: 4px; color: #9b4b00; font-size: var(--type-note); }
+.catalog-scroll .button.small { min-height: 26px; padding: 2px 7px; }
+.catalog-scroll .button + .button { margin-left: 3px; }
+#catalog-manager .dialog-actions { margin-top: 8px; padding-top: 8px; }
+@media (pointer: coarse) {
+  .catalog-scroll .button.small { min-height: 44px; min-width: 44px; }
+}
 dialog h2 { padding-right: 34px; font-size: 20px; margin-bottom: 8px; }
 dialog .subtitle { margin-bottom: 23px; }
 .dialog-close { position: absolute; right: 12px; top: 12px; width: 36px; height: 36px; border: 0; border-radius: 6px; background: transparent; display: grid; place-items: center; color: var(--muted); }
