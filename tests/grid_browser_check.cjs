@@ -69,7 +69,7 @@ async function main() {
         return route.fulfill({json:{items:[{
           recorded_at:'2026-10-28T10:00:00+08:00',owner:mainAccount,entity:'plan',action:'修改SOP计划',
           subject:'智界 R7 2026款',month:'2026-10',detail:'SOP计划量 100 → 200',reason:'月度调整',
-        }],next_cursor:null}});
+        }],next_cursor:null,remaining_pages:1}});
       }
       if(url.pathname==='/api/user-views'){
         const record=personalViews();
@@ -189,6 +189,7 @@ async function main() {
     const operationsTab=page.getByRole('button',{name:'操作记录',exact:true});
     assert.equal(await page.getByRole('button',{name:'数据与规则',exact:true}).count(),0);
     await operationsTab.click();
+    await page.getByText("第 1 页 / 共 1 页",{exact:true}).waitFor();
     const recordRow=page.getByRole('row').filter({hasText:'SOP计划量 100 → 200'});
     await recordRow.waitFor();
     assert.ok((await recordRow.innerText()).includes(mainAccount));

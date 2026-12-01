@@ -35,7 +35,7 @@ async function operationLogPage({background=false}={}) {
     operationLogCursors = [''];
     $('#app').innerHTML = pageHeading() + `<div class="filterbar"><label class="field inline-field">业务类型
       <select id="operation-log-filter">${operationLogEntities.map(([id, label]) => opt(id, label, '')).join('')}</select>
-      </label></div><section class="card" id="operation-log-results" aria-label="操作记录"></section>`;
+      </label><span id="operation-log-page-count" class="muted"></span></div><section class="card" id="operation-log-results" aria-label="操作记录"></section>`;
     filter = $('#operation-log-filter');
     filter.onchange = () => {
       operationLogCursors = [''];
@@ -52,15 +52,20 @@ async function operationLogPage({background=false}={}) {
   if (cursor) params.set('cursor', cursor);
   if (!background) {
     operationLogMarkup = '';
+    $('#operation-log-page-count').textContent = '';
     content.setAttribute('aria-busy', 'true');
     content.innerHTML = '<div class="empty-state" role="status">正在读取操作记录…</div>';
   }
   try {
-    const {items, next_cursor: next} = await api('/api/operations' + (params.size ? '?' + params : ''));
+    const {items, next_cursor: next, remaining_pages: remainingPages} = await api('/api/operations' + (params.size ? '?' + params : ''));
     if (!isCurrent()) return;
     const pageNumber = operationLogCursors.length;
+    const totalPages = pageNumber - 1 + remainingPages;
+    const pageLabel = totalPages ? `第 ${pageNumber} 页 / 共 ${totalPages} 页` : '共 0 页';
+    const pageCount = $('#operation-log-page-count');
+    if (pageCount.textContent !== pageLabel) pageCount.textContent = pageLabel;
     const pager = pageNumber > 1 || next ? `<div class="table-footer">
-      <span>第 ${pageNumber} 页</span><div class="toolbar">
+      <span>${pageLabel}</span><div class="toolbar">
         <button type="button" class="button small" id="operation-log-prev"${pageNumber === 1 ? ' disabled' : ''}>上一页</button>
         <button type="button" class="button small" id="operation-log-next"${next ? '' : ' disabled'}>下一页</button>
       </div></div>` : '';

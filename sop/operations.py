@@ -33,16 +33,21 @@ def _page_keys(db, entity, cursor):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_audit'").fetchone():
         sources.append("SELECT created_at AS recorded_at, 'reconcile' AS entity, revision AS entry, "
                        "round_id AS batch FROM reconcile_audit")
-    sql = "SELECT * FROM (" + " UNION ALL ".join(sources) + ") WHERE 1=1"
+    scope = " FROM (" + " UNION ALL ".join(sources) + ") WHERE 1=1"
     args = []
     if entity:
-        sql += " AND entity=?"
+        scope += " AND entity=?"
         args.append(entity)
     if cursor:
-        sql += " AND (recorded_at, entity, entry, batch) < (?,?,?,?)"
+        scope += " AND (recorded_at, entity, entry, batch) < (?,?,?,?)"
         args.extend(_decode_cursor(cursor))
-    sql += " ORDER BY recorded_at DESC, entity DESC, entry DESC, batch DESC LIMIT ?"
-    return db.execute(sql, [*args, PAGE_SIZE + 1]).fetchall()
+    sql = "SELECT *" + scope + " ORDER BY recorded_at DESC, entity DESC, entry DESC, batch DESC LIMIT ?"
+    keys = db.execute(sql, [*args, PAGE_SIZE + 1]).fetchall()
+    count = len(keys)
+    if count > PAGE_SIZE:
+        # The same cursor excludes newer inserts while the reader browses older pages.
+        count = db.execute("SELECT COUNT(*)" + scope, args).fetchone()[0]
+    return keys, (count + PAGE_SIZE - 1) // PAGE_SIZE
 
 
 def _event(db, key, catalog_at):
@@ -141,7 +146,7 @@ def list_operations(store, entity=None, cursor=None):
         return snapshot(catalog_id_at(stamp))
 
     with store.lock:
-        keys = _page_keys(db, entity, cursor)
+        keys, remaining_pages = _page_keys(db, entity, cursor)
         items = []
         for key in keys[:PAGE_SIZE]:
             kind, entry = key["entity"], key["entry"]
@@ -156,4 +161,4 @@ def list_operations(store, entity=None, cursor=None):
             items.append(dict(zip(("owner", "action", "subject", "month", "detail", "reason"), values),
                               entity=kind, recorded_at=key["recorded_at"]))
         next_cursor = json.dumps(tuple(keys[PAGE_SIZE - 1]), ensure_ascii=False) if len(keys) > PAGE_SIZE else None
-        return {"items": items, "next_cursor": next_cursor}
+        return {"items": items, "next_cursor": next_cursor, "remaining_pages": remaining_pages}
