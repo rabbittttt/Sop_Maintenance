@@ -157,7 +157,7 @@ textarea { resize: vertical; min-height: 90px; }
 .segmented { display: inline-flex; padding: 3px; gap: 2px; border: 1px solid var(--border); background: #f5f7fa; border-radius: 6px; }
 .segmented button { min-height: 30px; border: 0; padding: 5px 11px; border-radius: 4px; background: transparent; color: var(--muted); font-size: var(--type-note); }
 .segmented button.active, .segmented button[aria-pressed="true"] { background: #fff; color: var(--primary); box-shadow: 0 1px 4px #1c315e12; font-weight: 550; }
-.table-scroll { overflow: auto; max-width: 100%; max-height: 760px; scrollbar-width: thin; scrollbar-color: #c6d1e0 #f8fafd; position: relative; }
+.table-scroll { overflow: auto; max-width: 100%; max-height: 760px; scrollbar-width: thin; position: relative; }
 .plan-table { width: 100%; border-spacing: 0; border-collapse: separate; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .plan-table th, .plan-table td { padding: 11px 14px; text-align: right; border-bottom: 1px solid #e9eef5; min-width: 97px; line-height: 1.65; }
 .plan-table th { font-weight: 550; color: #66768f; background: #f7f9fc; }
@@ -1208,4 +1208,18 @@ body,
 @media (max-width: 700px) {
   #source-dates { font-size: 11px; line-height: 1.25; }
   .header-actions { gap: 4px; }
+}
+
+/* Keep scrollbars subtle while letting individual navigation strips hide theirs. */
+@media (forced-colors: none) {
+  :where(*) { scrollbar-color: #c3cbd6 transparent; }
+  :where(:hover) { scrollbar-color: #a7b2c1 transparent; }
+  :where(*) { scrollbar-width: thin; }
+
+  @supports not (scrollbar-color: auto) {
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #c3cbd6; border-radius: 8px; }
+    ::-webkit-scrollbar-thumb:hover { background: #a7b2c1; }
+  }
 }
