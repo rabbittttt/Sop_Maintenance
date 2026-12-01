@@ -51,9 +51,9 @@ class RoundtripStub:
 
 
 @contextmanager
-def running(*, writes=False, gateway_mode=True, console_user=None):
+def running(*, writes=False, gateway_mode=True, console_user=None, web_root=None):
     with tempfile.TemporaryDirectory() as temporary:
-        root = Path(temporary)
+        root = web_root or Path(temporary)
         (root / "index.html").write_text("<h1>isolated SOP</h1>", encoding="utf-8")
         store, roundtrip = StoreStub(), RoundtripStub()
         server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
@@ -99,6 +99,19 @@ def request(server, path="/sop/", *, method="GET", body=None, headers=None):
 
 
 class GatewayHTTPTest(unittest.TestCase):
+    def test_reload_reads_current_frontend_files_in_running_portal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with running(web_root=root) as (server, _, _):
+                for filename in ("index.html", "styles.css", "app.js", "reconcile.mjs"):
+                    route = "/sop/" if filename == "index.html" else "/sop/" + filename
+                    for content in (b"first version", b"second version"):
+                        (root / filename).write_bytes(content)
+                        status, headers, body = request(server, route)
+                        self.assertEqual(status, 200)
+                        self.assertEqual(headers["Cache-Control"], "no-store")
+                        self.assertEqual(body, content)
+
     def test_rejected_post_drains_a_delayed_small_body_before_returning_403(self):
         with running(writes=True) as (server, store, _):
             # Send the headers ahead of the body: rejecting/closing immediately
