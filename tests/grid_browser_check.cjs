@@ -16,10 +16,14 @@ function fixture(mode='detail') {
     revision:1,active:true,start_month:'2026-01',end_month:null});
   const members=[product('a','享界','S9 2026款','Max'),product('b','享界','S9 2026款','Ultra')];
   const summaryGeneration='享界 X4 2026款汇总';
+  const r7Source={id:'src_r7',file:'测试锁单月报.xlsx',sheet:'智界 R7 2026款by月',metric:'locked_orders'};
   const data={current_month:'2026-10',plan_end:'2027-12',now:'2026-10-29T12:00:00+08:00',
     settings:{generation_mode:mode},generation_view:{mode,rule_signature:'fixture-rules',warnings:[]},
     meta:{quality:[],metrics:[]},workbook_sync:{status:'absent',message:'未建立维护表'},
-    products:[product('x','智界','R7 2026款','Pro'),product('old','享界','S9 2024款','Max'),
+    products:[{...product('x','智界','R7 2026款','Pro'),source_backed:true,source_present:true,
+          source_ids:['x'],configuration:'原始配置',source_version:'2026款 · 原始配置'},
+      {...product('old','享界','S9 2024款','Max'),source_backed:false,source_present:false,
+          source_ids:[],source_generation:'',source_generations:[]},
       ...(mode==='summary'?[{...product('group','享界','X4 2026款','Max'),read_only:true,summary_generation:summaryGeneration,member_product_ids:['a','b']}]:members),
       product('w','问界','M5 2025款','Max'),product('sh','尚界','H5 2026款','Pro')],
     plans:[{product_id:'a',month:'2026-10',sop:100,forecast:111,revision:1},
@@ -30,7 +34,12 @@ function fixture(mode='detail') {
       {product_id:'w',month:'2026-10',sop:40,forecast:44,revision:1},
       {product_id:'sh',month:'2026-10',sop:30,forecast:30,revision:1},
       {product_id:'group',month:'2026-10',sop:300,forecast:331,revision:0}],
-    sales:[],model_sales:[],shipments:[],history_months:['2026-07','2026-08','2026-09']};
+    sources:[r7Source],
+    sales:[{product_id:'x',month:'2026-08',metric:'locked_orders',value:25,
+      source_id:r7Source.id,source_cell:'D19',source_row:19}],
+    model_sales:[{brand:'智界',model:'R7',generation:'智界 R7 2026款',month:'2026-08',
+      metric:'locked_orders',value:70,source_id:r7Source.id,source_cell:'D8'}],
+    shipments:[],history_months:['2026-07','2026-08','2026-09']};
   if(mode==='summary'){
     const ids=new Set(members.map(member=>member.id));
     data.generation_members={
@@ -265,10 +274,12 @@ async function main() {
     }
     await page.locator('[data-action="bulk-plan"]').waitFor();
     assert.equal(await page.locator('[data-action="bulk-plan"]').count(),1,'Direct webpage maintenance has one clear entry');
-    assert.equal(await page.locator('[data-action="bulk-plan"]').innerText(),'网页维护');
+    assert.equal(await page.locator('[data-action="bulk-plan"]').innerText(),'维护');
+    assert.equal(await page.locator('[data-action="import-plan"]').innerText(),'导入');
+    assert.equal(await page.locator('[data-action="export-plan"]').innerText(),'导出');
     assert.equal(await page.locator('[data-action="bulk-plan"]').isEnabled(),true);
     assert.ok(await page.locator('[data-action="bulk-plan"]').evaluate(el=>el.classList.contains('primary')));
-    assert.equal(await page.locator('[data-action="open-workbook"],[data-action="manage-products"],#target-filter,[data-action="view-panel"]').count(),0);
+    assert.equal(await page.locator('[data-action="open-workbook"],#target-filter,[data-action="view-panel"]').count(),0);
     await checkModuleControls(page);
     const operationsTab=page.getByRole('button',{name:'操作记录',exact:true});
     assert.equal(await page.getByRole('button',{name:'数据与规则',exact:true}).count(),0);
@@ -282,14 +293,22 @@ async function main() {
     await page.screenshot({path:path.join(out,'controls-operations.png')});
     assert.equal(await operationsTab.getAttribute('aria-current'),'page');
     await page.getByRole('button',{name:'SOP计划',exact:true}).click();
-    await page.getByRole('button',{name:'计划设置',exact:true}).click();
-    const planSettings=page.getByRole('dialog',{name:'计划设置'});
-    assert.equal(await planSettings.getByRole('button',{name:'刷新销量文件'}).isEnabled(),true);
-    assert.equal(await planSettings.getByRole('checkbox',{name:'7、8月补足M+6'}).isChecked(),true);
-    assert.equal(await planSettings.getByRole('button',{name:'保存规则'}).isEnabled(),true);
-    await planSettings.getByRole('button',{name:'来源与停用管理'}).click();
-    await page.getByRole('dialog',{name:'车型与版本'}).getByRole('button',{name:'关闭',exact:true}).click();
-    console.log('PASS: operation records navigation and plan settings access.');
+    await page.getByRole('button',{name:'车型设置',exact:true}).click();
+    const catalog=page.getByRole('dialog',{name:'来源与停用管理',exact:true});
+    await catalog.waitFor();
+    assert.equal(await catalog.getByRole('table',{name:'车型与版本',exact:true}).isVisible(),true);
+    assert.equal(await catalog.getByText(/刷新销量文件|7、8月补足M\+6|数据库目录|保存规则/).count(),0);
+    const r7=catalog.getByRole('row').filter({hasText:'R7 2026款'});
+    const sourceText=await r7.innerText();
+    for(const value of ['测试锁单月报.xlsx','智界 R7 2026款by月','原始配置','第8行','第19行'])
+      assert.ok(sourceText.includes(value),'The source row should identify '+value);
+    assert.match(sourceText,/交车锁单\s*[/／]\s*数量/);
+    assert.match(sourceText,/版本\s*[/／]\s*数量/);
+    const manualRow=catalog.getByRole('row').filter({hasText:'S9 2024款'});
+    assert.match(await manualRow.innerText(),/尚未关联销量来源/);
+    assert.doesNotMatch(await manualRow.innerText(),/测试锁单月报/);
+    await catalog.getByRole('button',{name:'关闭',exact:true}).click();
+    console.log('PASS: vehicle settings opens the catalogue directly and identifies model and version sales sources.');
     assert.equal(await page.locator('#table-view-name').isVisible(),true);
     assert.equal(await page.locator('[data-action="view-save"]').isVisible(),true);
     assert.equal(await page.locator('[data-action="rows-restore"]').isVisible(),true);
@@ -621,7 +640,7 @@ async function main() {
     console.log('PASS: one inline editing path, whole-model rename/delete/undo, hidden members, year isolation and single-row restore.');
 
     // A new installation with no catalog or maintenance Excel can add its first row directly.
-    state={...fixture(),products:[],plans:[]};
+    state={...fixture(),products:[],plans:[],sales:[],model_sales:[],sources:[]};
     await resetViewFixture();
     await page.reload();
     await page.locator('[data-action="bulk-plan"]').waitFor();

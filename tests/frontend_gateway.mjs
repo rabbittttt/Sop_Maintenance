@@ -14,7 +14,7 @@ function element(id='',dataset={}) {
     getAttribute:name=>attrs.get(name),focus(){}};
 }
 function fixture(base='/sop/', frameAccount=null) {
-  const requests=[],controls=[element('',{action:'bulk-plan'}),element('',{action:'export-plan'}),element('',{action:'refresh-sales'}),element('',{action:'view-save'}),element('generation-filter'),element('bridge-toggle'),element('',{catalogEdit:'p1'})];
+  const requests=[],controls=[element('',{action:'bulk-plan'}),element('',{action:'export-plan'}),element('',{action:'manage-products'}),element('',{action:'view-save'}),element('generation-filter'),element('',{catalogBind:'p1'}),element('',{catalogEdit:'p1'})];
   const nodes=new Map(['access-status','grid-owner'].map(id=>['#'+id,element(id)]));
   const replies=new Map();
   const context=vm.createContext({URL,window:{sopFrameAccount:frameAccount},location:{href:'http://data.example'+base},
@@ -55,7 +55,7 @@ await assert.rejects(f.run("api('/api/plans',{owner:'spoofed'})"),/暂停写入/
 await assert.rejects(f.run("serviceFetch('/api/plans/import-xlsx',{method:'POST',body:'{}'})"),/暂停写入/);
 assert.throws(()=>f.run('bulkPlan()'),/暂停写入/);
 assert.equal(f.requests.length,before,'No mutating request leaves a paused service UI');
-assert.match(f.run("button('保存','save-settings')"),/disabled/);
+assert.match(f.run("button('车型设置','manage-products')"),/disabled/);
 assert.doesNotMatch(f.run("button('恢复隐藏行','rows-restore')"),/disabled/);
 f.respond('/api/state',200,{products:[]});
 assert.deepEqual(plain(await f.run("api('/api/state')")),{products:[]});
