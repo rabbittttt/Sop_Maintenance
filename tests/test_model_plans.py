@@ -4,6 +4,7 @@ from datetime import datetime
 
 import openpyxl
 
+from tests.committee_fixture import confirm_month
 from sop.plan_scope import MODEL_PLAN_LABEL, is_model_plan, plan_total
 from sop.store import TZ, ValidationError
 from sop.plan_scope import generation_model_groups
@@ -69,6 +70,7 @@ class ModelPlansTest(unittest.TestCase):
         pid = self.create_model()
         self.store.save_grid_batch(self.body(changes=[
             {"product_id": p, "month": "2026-11", "sop": value, "revision": 0} for p, value in [("a", 10), (pid, 100)]]))
+        confirm_month(self.store, "2026-11")
         self.store.clock = lambda: datetime(2026, 11, 3, 12, tzinfo=TZ)
         self.store.ensure_daily_snapshots()
         self.store.save_grid_batch(self.body(changes=[{"product_id": pid, "month": "2026-11", "sop": 200,

@@ -1248,9 +1248,10 @@ class SOPStore:
         return anchor
 
     def matching(self, month, brand="", model="", product_id="", zero_week_date=""):
+        from .committee import matching_plans
+
         validate_month(month)
         with self.lock:
-            self.ensure_daily_snapshots()
             sales = self.read_sales()
             existing_ids = {row["product_id"] for row in self.db.execute("SELECT product_id FROM plans WHERE month=? AND (forecast IS NOT NULL OR sop IS NOT NULL) UNION SELECT product_id FROM shipments WHERE month=?", (month, month))}
             selection = sales["products"]
@@ -1290,36 +1291,25 @@ class SOPStore:
             actual = plan_total(actual_products, month, shipment_index) if actual_products and all(p["id"] in covered for p in actual_products) and not incomplete_groups(actual_products) else None
             current_month = self.clock().astimezone(TZ).strftime("%Y-%m")
             actual_status = "missing" if actual is None else "pending" if any(r["status"] == "pending" for r in shipment_rows if r["product_id"] in actual_ids) else "in_progress" if month >= current_month else "settled"
+            days = [(week, zero - timedelta(weeks=week)) for week in range(13, -1, -1)]
+            now = self.clock()
+            cutoffs = [stamp(cutoff_for(day)) for _, day in days if cutoff_for(day) <= now]
+            confirmed = matching_plans(self, month, products, products[0] if product_id else None, cutoffs)
             rows = []
-            for week in range(13, -1, -1):
-                day = zero - timedelta(weeks=week)
+            for week, day in days:
                 cutoff = cutoff_for(day)
-                snap = self.db.execute("SELECT id,payload FROM snapshots WHERE auto_key=?", (stamp(cutoff),)).fetchone()
-                plan = None
-                if snap:
-                    frozen = json.loads(snap["payload"])
-                    plan_index = {(r["product_id"], r["month"]): r for r in frozen["plans"]}
-                    historical = {p["id"]: p for p in frozen.get("products", [])}
-                    scope = [{**historical.get(p["id"], p),
-                              **({"summary_member_product_ids": p["summary_member_product_ids"]} if "summary_member_product_ids" in p else {})}
-                             for p in raw_products]
-                    required = effective_products(scope, month, plan_index)
-                    if required and all(plan_index.get((p["id"], month), {}).get("sop") is not None and not plan_index.get((p["id"], month), {}).get("partial") for p in required) and not incomplete_groups(required):
-                        plan = plan_total(required, month, plan_index)
+                plan, decision_ids, status = confirmed.get(stamp(cutoff), (None, [], "future"))
                 match = None
-                if not snap:
-                    status = "future" if cutoff > self.clock() else "missing_snapshot"
-                elif plan is None:
-                    status = "missing_plan"
-                elif actual_status != "settled":
-                    status = actual_status
-                elif actual == 0 and plan == 0:
-                    status = "undefined_zero"
-                else:
-                    match = min(plan, actual) / max(plan, actual) * 100
-                    status = "complete"
+                if plan is not None:
+                    if actual_status != "settled":
+                        status = actual_status
+                    elif actual == 0 and plan == 0:
+                        status = "undefined_zero"
+                    else:
+                        match = min(plan, actual) / max(plan, actual) * 100
+                        status = "complete"
                 rows.append({"week": week, "business_date": day.isoformat(), "cutoff_at": stamp(cutoff),
-                             "snapshot_id": snap["id"] if snap else None, "plan": plan, "actual": actual,
+                             "snapshot_id": None, "decision_ids": decision_ids, "plan": plan, "actual": actual,
                              "match": match, "weight": WEIGHTS[week],
                              "contribution": match * WEIGHTS[week] if match is not None else None, "status": status})
             complete = sum(r["plan"] is not None for r in rows)
@@ -1330,4 +1320,4 @@ class SOPStore:
                     "score": sum(r["contribution"] for r in rows) if official else None,
                     "status": "official" if official else "incomplete", "rows": rows,
                     "product_count": len(products), "weight_total": sum(WEIGHTS.values()),
-                    "formula": "min(actual, SOP) / max(actual, SOP) * 100", "official": official}
+                    "formula": "min(actual, committee_plan) / max(actual, committee_plan) * 100", "official": official}

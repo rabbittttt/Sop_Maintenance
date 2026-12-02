@@ -1,8 +1,9 @@
 """Scoped, immutable committee decisions captured inside a planning save."""
 
 import json
+from functools import lru_cache
 
-from .plan_scope import plan_total
+from .plan_scope import is_model_plan, plan_total
 from .store import ConflictError, TZ, ValidationError, month_add, month_range, text_field, validate_month
 
 
@@ -93,16 +94,17 @@ def validate_request(value, store, sales, current_month, plan_end):
             "start_month": start_month, "end_month": end_month}
 
 
+def _model_key(product):
+    parent = product.get("parent_generation")
+    brand, model = product["brand"], product["model"]
+    return json.dumps(["member", parent, brand, model], ensure_ascii=False, separators=(",", ":")) if parent else f"{brand}|{model}"
+
+
 def _model_groups(sales):
     groups = {}
-    products = sales["products"] + sales.get("generation_members", {}).get("products", [])
-    for product in products:
-        if product.get("read_only"):
-            continue
-        parent = product.get("parent_generation")
-        brand, model = product["brand"], product["model"]
-        key = json.dumps(["member", parent, brand, model], ensure_ascii=False, separators=(",", ":")) if parent else f"{brand}|{model}"
-        groups.setdefault(key, []).append(product)
+    for product in sales["products"] + sales.get("generation_members", {}).get("products", []):
+        if not product.get("read_only"):
+            groups.setdefault(_model_key(product), []).append(product)
     return groups
 
 
@@ -169,6 +171,56 @@ def capture(store, request, before, sales, owner, recorded_at):
           plan_total(contributing[key], month, plan_index))
          for key, products in selected.items() for month in months))
     return {"id": decision_id, **metadata}
+
+
+def _confirmed_version(payload, group, version, month):
+    ids = {version["id"]}
+    if version.get("read_only"):
+        members = {pid for p in group for pid in p.get("summary_member_product_ids", [])}
+        ids = {p["id"] for p in payload["products"] if p["id"] in members and p["version"] == version["version"]}
+    values = [p["sop"] for p in payload["plans"] if p["month"] == month and p["product_id"] in ids]
+    return sum(values) if ids and len(values) == len(ids) and None not in values else None
+
+
+def matching_plans(store, month, products, version, cutoffs):
+    """Resolve confirmed quantities in recording order, up to each elapsed Sunday."""
+    keys = {_model_key(p) for p in products}
+    keys_by_id = {p["id"]: _model_key(p) for p in products}
+
+    @lru_cache(maxsize=1)
+    def frozen(decision_id):
+        row = store.db.execute("SELECT payload FROM committee_decisions WHERE id=?", (decision_id,)).fetchone()
+        payload = json.loads(row["payload"])
+        return payload, _model_groups(payload)
+
+    latest = {}
+    history = iter(store.db.execute("""
+        SELECT d.id, d.recorded_at, a.model_key, a.sop FROM committee_amounts a
+        JOIN committee_decisions d ON d.id=a.decision_id
+        WHERE a.month=? AND d.recorded_at < ? ORDER BY d.recorded_at, d.id
+    """, (month, max(cutoffs, default=""))))
+    row = next(history, None)
+    weeks = {}
+    for cutoff in cutoffs:
+        while row and row["recorded_at"] < cutoff:
+            saved_key = key = row["model_key"]
+            if key not in keys:
+                # A catalog rename retains the product IDs frozen at confirmation.
+                _, groups = frozen(row["id"])
+                renamed = {keys_by_id[p["id"]] for p in groups.get(key, []) if p["id"] in keys_by_id}
+                key = renamed.pop() if len(renamed) == 1 else None
+            if key in keys:
+                amount = row["sop"]
+                if version and not is_model_plan(version):
+                    payload, groups = frozen(row["id"])
+                    amount = _confirmed_version(payload, groups.get(saved_key, []), version, month)
+                latest[key] = (amount, row["id"])
+            row = next(history, None)
+        sources = sorted({decision for _, decision in latest.values()})
+        complete = keys == latest.keys() and all(value is not None for value, _ in latest.values())
+        weeks[cutoff] = (sum(value for value, _ in latest.values()) if complete else None, sources,
+                         "missing_plan" if keys == latest.keys() else "missing_decision")
+    return weeks
 
 
 def state(store, current_period, base_revision, months):

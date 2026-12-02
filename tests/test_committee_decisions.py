@@ -96,6 +96,32 @@ class CommitteeDecisionsTest(unittest.TestCase):
     def saved_plan(self, pid):
         return self.store.db.execute("SELECT sop FROM plans WHERE product_id=? AND month=?", (pid, self.target)).fetchone()["sop"]
 
+    def test_matching_carries_only_scoped_confirmations_across_elapsed_sundays(self):
+        def weeks(**scope):
+            return {r["business_date"]: r for r in self.store.matching(self.target, **scope)["rows"]}
+
+        initial = self.store.save_grid_batch(self.confirm(scope="brands", brands=["智界"]))["committee"]["id"]
+        self.store.save_grid_batch(self.body(changes=[self.edit("r7-pro", 280)]))
+        self.now = datetime(2026, 11, 16, 0, tzinfo=TZ)
+        first = weeks(brand="智界")
+        self.assertEqual(first["2026-11-08"]["status"], "missing_decision")
+        self.assertEqual(first["2026-11-15"]["plan"], 140)
+        self.assertEqual(first["2026-11-22"]["status"], "future")
+        self.assertIsNone(first["2026-11-22"]["plan"])
+        revised = self.store.save_grid_batch(self.confirm(level=2, scope="models", models=[self.older_r7],
+                                                          end_month=self.target))["committee"]["id"]
+        self.now = datetime(2026, 11, 23, 0, tzinfo=TZ)
+        self.store.save_grid_batch(self.confirm(level=3, scope="models", models=[self.older_r7],
+                                               start_month=self.next_target, end_month=self.next_target))
+        self.now = datetime(2027, 1, 1, tzinfo=TZ)
+        rows = weeks(brand="智界")
+        self.assertEqual(rows["2026-11-15"]["decision_ids"], [initial])
+        for day in ("2026-11-22", "2026-11-29"):
+            self.assertEqual((rows[day]["plan"], rows[day]["decision_ids"]), (340, [initial, revised]))
+        version = weeks(product_id="r7-pro")
+        self.assertEqual([version[d]["plan"] for d in ("2026-11-15", "2026-11-22")], [80, 280])
+        self.assertIsNone(weeks(brand="享界")["2026-11-29"]["plan"])
+
     def test_latest_scope_only_replaces_its_models_in_the_same_period_and_level(self):
         state = self.store.state()["committee"]
         self.assertEqual((state["current_period"], state["previous_period"]), (self.current, self.previous))

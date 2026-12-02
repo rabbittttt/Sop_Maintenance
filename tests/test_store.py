@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
+from tests.committee_fixture import confirm_month
 from sop.store import (ConflictError, SOPStore, TZ, ValidationError, WEIGHTS,
                        cutoff_for, horizon, month_add, stamp, sunday_before, week_zero_for_month)
 from server import make_handler
@@ -178,6 +179,7 @@ class StoreTest(unittest.TestCase):
 
     def test_matching_aggregates_before_ratio_and_requires_all_weeks(self):
         self.save(self.plan(sop=200), self.plan(pid="b", sop=20))
+        confirm_month(self.store, "2026-10")
         self.finish_month()
         self.ship(value=100)
         self.ship(pid="b", value=60)
@@ -192,6 +194,7 @@ class StoreTest(unittest.TestCase):
 
     def test_missing_pending_unfinished_and_zero_are_distinct(self):
         self.save(self.plan(sop=0))
+        confirm_month(self.store, "2026-10")
         self.finish_month()
         no_actual = self.store.matching("2026-10", product_id="a")
         self.assertIsNone(no_actual["actual"])
@@ -212,7 +215,7 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(aggregate_missing["score"])
         self.assertIsNone(aggregate_missing["actual"])
         self.ship(pid="b", value=1)
-        missing_plan = self.store.matching("2026-10", brand="A")
+        missing_plan = self.store.matching("2026-10", product_id="b")
         self.assertEqual(missing_plan["rows"][0]["status"], "missing_plan")
         self.assertIsNone(missing_plan["score"])
 
@@ -230,6 +233,7 @@ class StoreTest(unittest.TestCase):
 
     def test_unfinished_month_and_missing_week_never_publish_score(self):
         self.save(self.plan(sop=100))
+        confirm_month(self.store, "2026-10")
         self.current = datetime(2026, 10, 15, tzinfo=TZ)
         self.ship(value=100)
         unfinished = self.store.matching("2026-10", product_id="a")
@@ -241,7 +245,7 @@ class StoreTest(unittest.TestCase):
         # Move the anchor back one week: W13 predates the initial service period.
         missing = self.store.matching("2026-10", product_id="a", zero_week_date="2026-09-20")
         self.assertEqual(missing["complete_weeks"], 13)
-        self.assertEqual(missing["rows"][0]["status"], "missing_snapshot")
+        self.assertEqual(missing["rows"][0]["status"], "missing_decision")
         self.assertIsNone(missing["score"])
 
     def test_snapshots_freeze_settings_and_use_business_month(self):

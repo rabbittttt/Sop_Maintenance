@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.committee_fixture import confirm_month
 from sop.plan_scope import MODEL_PLAN_LABEL, is_model_plan, plan_total
 from sop.reconcile_baseline import capture_baseline
 from sop.store import ConflictError, SOPStore, TZ, ValidationError
@@ -171,6 +172,7 @@ class SummaryHierarchyTest(unittest.TestCase):
         parent = self.parent()
         self.save("old", 10, "2026-11"); self.save("new", 20, "2026-11")
         self.save(parent["id"], 80, "2026-11")
+        confirm_month(self.store, "2026-11")
         self.current = datetime(2026, 11, 3, 12, tzinfo=TZ)
         self.store.ensure_daily_snapshots()
         self.save(parent["id"], 100, "2026-11")
@@ -187,6 +189,7 @@ class SummaryHierarchyTest(unittest.TestCase):
         self.save("old", 10, "2026-11"); self.save("new", 20, "2026-11")
         parent = self.parent()
         manual = self.store.manual_snapshot("automatic parent")
+        confirm_month(self.store, "2026-11")
         frozen = next(row for row in manual["plans"] if row["product_id"] == parent["id"] and row["month"] == "2026-11")
         self.assertIsNone(frozen["input_sop"])
         self.assertEqual(frozen["sop"], 30)

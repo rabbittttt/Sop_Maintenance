@@ -105,7 +105,7 @@ const conflictField = c => c.kind==='catalog' ? ({brand:'品牌',model:'车型',
 const pct = v => v == null ? '—' : `${Number(v).toFixed(1)}%`;
 const brands = ['智界','享界','尊界','尚界','问界'];
 const titles = {planning:'SOP计划表', 'option-split':'选配拆分', reconcile:'资料对账', history:'历史快照', matching:'计划匹配率', 'operation-log':'操作记录'};
-const statusText = v => ({official:'正式成绩',incomplete:'数据未齐全',missing:'实绩待维护',pending:'待结算',in_progress:'考核月未结束',settled:'已结算',corrected:'已更正',future:'未到取数日',missing_snapshot:'历史快照缺失',missing_plan:'计划待维护',undefined_zero:'双零口径待确认',complete:'可计分'})[v] || v;
+const statusText = v => ({official:'正式成绩',incomplete:'数据未齐全',missing:'实绩待维护',pending:'待结算',in_progress:'考核月未结束',settled:'已结算',corrected:'已更正',future:'未到取数日',missing_decision:'缺少计委结论',missing_plan:'计委确认量缺失',undefined_zero:'双零口径待确认',complete:'可计分'})[v] || v;
 let state, page = 'planning', brand = '', model = '', query = '', target = '', metric = '', range = 'rolling';
 let historyRange = 'recent';
 let planYear = '';
@@ -1227,16 +1227,16 @@ async function matchingPage() {
       <div class="toolbar plan-actions">${button('维护发货实绩','edit-shipments','primary')}</div>
     </div></div>`+
     `<div class="stats matching-summary"><div class="stat-card"><div class="stat-label">综合匹配率 P${planToolIcon('target')}</div><div class="stat-number">${pct(d.score)}</div><div class="stat-foot">${esc(statusText(d.status)||'待数据齐全')}</div></div><div class="stat-card"><div class="stat-label">考核月实际发货量 Y${planToolIcon('shipment')}</div><div class="stat-number">${fmt(d.actual)}<span class="unit">辆</span></div><div class="stat-foot">${esc(statusText(d.actual_status)||'待维护')} · 来源SP / IoC</div></div><div class="stat-card"><div class="stat-label">计划周次完整度${planToolIcon('weeks')}</div><div class="stat-number">${d.complete_weeks??0}<span class="unit">/ 14</span></div></div><div class="stat-card"><div class="stat-label">提前0周 · 业务日期${planToolIcon('calendar')}</div><div class="stat-number date-number">${esc(d.zero_week||'—')}</div><div class="stat-foot">周日24:00 · 北京时间</div></div></div>`+
-    `<section class="card"><div class="panel-head"><div><h2>14周计划与发货对照</h2><p>${shortMonth(matchMonth)} · 全月计划</p></div><div class="legend"><span><i class="legend-square sop"></i>历史SOP计划</span><span><i class="legend-line"></i>实际发货</span></div></div><div class="match-chart" tabindex="0" role="region" aria-label="14周计划与发货对照，可横向滚动">${matchingChart(d)}</div></section>`+
-    `<section class="card page-section"><div class="panel-head"><div><h2>匹配率计算明细</h2><p>Pi = min(Y, Mi) ÷ max(Y, Mi) × 100%</p></div>${button('导出考核明细','export-match')}</div><div class="table-scroll"><table class="detail-table"><thead><tr><th>提前周次</th><th>规定取数日（24点）</th><th>采用快照</th><th>SOP计划 Mi</th><th>实际发货 Y</th><th>单周匹配率</th><th>权重</th><th>加权贡献</th><th>状态</th></tr></thead><tbody>${d.rows.map(r=>`<tr><td><span class="week-label">W${r.week}</span></td><td>${r.business_date}</td><td>${r.snapshot_id?`<button class="text-button" data-match-snapshot="${esc(r.snapshot_id)}">查看快照</button>`:'—'}</td><td>${fmt(r.plan)}</td><td>${fmt(r.actual)}</td><td>${pct(r.match)}</td><td>${fmt(r.weight*100)}%</td><td>${r.contribution==null?'—':Number(r.contribution).toFixed(2)+' pp'}</td><td><span class="badge ${r.match!=null?'good':'warn'}">${esc(statusText(r.status))}</span></td></tr>`).join('')}</tbody></table></div><div class="table-footer">W13–W9：每周2%　·　W8–W5：每周7.5%　·　W4–W1：每周10%　·　W0：20%</div></section>`;
+    `<section class="card"><div class="panel-head"><div><h2>14周计划与发货对照</h2><p>${shortMonth(matchMonth)} · 全月计划</p></div><div class="legend"><span><i class="legend-square sop"></i>计委确认量</span><span><i class="legend-line"></i>实际发货</span></div></div><div class="match-chart" tabindex="0" role="region" aria-label="14周计划与发货对照，可横向滚动">${matchingChart(d)}</div></section>`+
+    `<section class="card page-section"><div class="panel-head"><div><h2>匹配率计算明细</h2><p>Pi = min(Y, Mi) ÷ max(Y, Mi) × 100%</p></div>${button('导出考核明细','export-match')}</div><div class="table-scroll"><table class="detail-table"><thead><tr><th>提前周次</th><th>规定取数日（24点）</th><th>采用的计委结论</th><th>计委确认量 Mi</th><th>实际发货 Y</th><th>单周匹配率</th><th>权重</th><th>加权贡献</th><th>状态</th></tr></thead><tbody>${d.rows.map(r=>`<tr><td><span class="week-label">W${r.week}</span></td><td>${r.business_date}</td><td>${r.decision_ids.map(id=>`<button class="text-button" data-match-decision="${esc(id)}">结论 #${esc(id)}</button>`).join(" ")||"—"}</td><td>${fmt(r.plan)}</td><td>${fmt(r.actual)}</td><td>${pct(r.match)}</td><td>${fmt(r.weight*100)}%</td><td>${r.contribution==null?'—':Number(r.contribution).toFixed(2)+' pp'}</td><td><span class="badge ${r.match!=null?'good':'warn'}">${esc(statusText(r.status))}</span></td></tr>`).join('')}</tbody></table></div><div class="table-footer">W13–W9：每周2%　·　W8–W5：每周7.5%　·　W4–W1：每周10%　·　W0：20%</div></section>`;
   window.currentMatching=d;
 }
 function matchingChart(d) {
   const known=d.rows.filter(r=>r.plan!=null);
-  if(!known.length&&d.actual==null)return '<div class="empty-state compact"><h3>等待周度计划与发货实绩</h3><div class="week-track">'+d.rows.map(r=>`<span>W${r.week}</span>`).join('')+'</div></div>';
+  if(!known.length&&d.actual==null)return '<div class="empty-state compact"><h3>等待计委结论与发货实绩</h3><div class="week-track">'+d.rows.map(r=>`<span>W${r.week}</span>`).join('')+'</div></div>';
   const width=1000,height=180,max=Math.max(1,d.actual||0,...known.map(r=>r.plan));
   const x=i=>45+i*70,y=v=>height-30-v/max*(height-55);
-  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="14周SOP计划与实际发货对照"><line x1="30" x2="980" y1="150" y2="150" class="chart-baseline"/>${d.actual!=null?`<line x1="30" x2="980" y1="${y(d.actual)}" y2="${y(d.actual)}" class="chart-actual" stroke-width="2" stroke-dasharray="6 5"/><text x="970" y="${Math.max(12,y(d.actual)-8)}" text-anchor="end" class="chart-actual-label" font-size="12">发货 ${fmt(d.actual)}</text>`:''}${d.rows.map((r,i)=>`${r.plan!=null?`<rect x="${x(i)}" y="${y(r.plan)}" width="30" height="${150-y(r.plan)}" class="chart-plan" rx="5"><title>W${r.week}：${r.plan}辆</title></rect>`:''}<text x="${x(i)+15}" y="173" text-anchor="middle" class="chart-week" font-size="12">W${r.week}</text>`).join('')}</svg>`;
+  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="14周计委确认量与实际发货对照"><line x1="30" x2="980" y1="150" y2="150" class="chart-baseline"/>${d.actual!=null?`<line x1="30" x2="980" y1="${y(d.actual)}" y2="${y(d.actual)}" class="chart-actual" stroke-width="2" stroke-dasharray="6 5"/><text x="970" y="${Math.max(12,y(d.actual)-8)}" text-anchor="end" class="chart-actual-label" font-size="12">发货 ${fmt(d.actual)}</text>`:''}${d.rows.map((r,i)=>`${r.plan!=null?`<rect x="${x(i)}" y="${y(r.plan)}" width="30" height="${150-y(r.plan)}" class="chart-plan" rx="5"><title>W${r.week}：${r.plan}辆</title></rect>`:''}<text x="${x(i)+15}" y="173" text-anchor="middle" class="chart-week" font-size="12">W${r.week}</text>`).join('')}</svg>`;
 }
 function editShipments(id=matchProduct||products().find(p=>!p.read_only)?.id) {
   const p=allProducts().find(p=>p.id===id);if(!p)return toast('当前筛选没有可维护版本，请切换至单代际',true);
@@ -1341,7 +1341,7 @@ async function handleAction(action,el) {
     }finally{el.disabled=false;el.textContent=originalText;}
     return;
   }
-  if(action==='export-match') {const d=window.currentMatching;return exportCSV(`匹配率_${matchMonth}.csv`,['提前周次','业务日期','SOP计划','实际发货','匹配率%','权重','贡献百分点','状态'],d.rows.map(r=>[r.week,r.business_date,r.plan,r.actual,r.match,r.weight,r.contribution,statusText(r.status)]));}
+  if(action==='export-match') {const d=window.currentMatching;return exportCSV(`匹配率_${matchMonth}.csv`,['提前周次','业务日期','计委结论编号','计委确认量','实际发货','匹配率%','权重','贡献百分点','状态'],d.rows.map(r=>[r.week,r.business_date,r.decision_ids.join("、"),r.plan,r.actual,r.match,r.weight,r.contribution,statusText(r.status)]));}
 }
 const dashboardFrame=globalThis.window?.frameElement;
 let statusPollBusy=false;
@@ -1405,7 +1405,12 @@ document.addEventListener('click',async e=>{
       if(decision)renderCommitteeDecision(detail);else renderSnapshot(detail);
       return;
     }
-    if(el.dataset.matchSnapshot){currentSnapshot=await api(`/api/snapshots/${encodeURIComponent(el.dataset.matchSnapshot)}`);currentCommitteeDecision=null;page='history';await renderPage();return;}
+    if(el.dataset.matchDecision){
+      const request=++activeRequest;
+      const detail=await api(`/api/committee-decisions/${encodeURIComponent(el.dataset.matchDecision)}`);
+      if(page!=='matching'||request!==activeRequest)return;
+      currentCommitteeDecision=detail;currentSnapshot=null;page='history';await renderPage();return;
+    }
     if(el.hasAttribute('data-close'))return closeDialog();
     if(el.dataset.action)await handleAction(el.dataset.action,el);
   }catch(err){toast(err.message,true);}
