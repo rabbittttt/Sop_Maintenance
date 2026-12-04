@@ -126,7 +126,7 @@ async function checkModuleControls(page) {
   await capture('reconcile');
 
   await tab('历史快照').click();
-  await page.getByRole('button',{name:'保存当前计划快照',exact:true}).waitFor();
+  await page.getByRole('button',{name:'保存临时计划快照',exact:true}).waitFor();
   assert.equal(await scope.isVisible(),false);
   assert.equal(await page.locator('#snapshot-left').isVisible(),false);
   await capture('history');

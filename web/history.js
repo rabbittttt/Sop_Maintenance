@@ -2,7 +2,7 @@ function snapshotBackupLabel(backup) {
   return ({ready:'Excel已备份',error:'Excel备份异常',pending:'Excel待完成'})[backup?.status]||'Excel状态未知';
 }
 function openSnapshotForm() {
-  openDialog(`<form id="snapshot-form"><h2>保存当前计划快照</h2>
+  openDialog(`<form id="snapshot-form"><h2>保存临时计划快照</h2>
     <label class="field">快照名称<input id="snapshot-label" value="${esc(state.current_month)} SOP计划" required maxlength="200"></label>
     <div class="inline-error" role="alert"></div>
     <div class="dialog-actions">${button('取消','close-dialog')}<button class="button primary" type="submit">保存快照</button></div></form>`);
@@ -115,7 +115,7 @@ async function historyPage(saved=null) {
       <span class="history-backups" title="${esc(backups.directory)}">Excel备份 ${backups.ready}/${backups.total}${backups.pending?` · ${backups.pending} 份待完成`:''}
       ${button('↻','refresh-backups','small','aria-label="刷新备份状态" title="刷新备份状态"')}</span>
       <div class="toolbar"><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled':''}>比较快照</button>
-        ${button('保存当前计划快照','create-snapshot','primary small')}</div></div>${backupWarning}
+        ${button('保存临时计划快照','create-snapshot','primary small')}</div></div>${backupWarning}
     <div class="history-archive-body"><div class="history-archive-nav"><section class="card" aria-label="快照列表">
       ${rows?`<div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
     </section>${committeeHistory(committees.items,decisionId)}</div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
