@@ -713,17 +713,17 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 24px; }
 .export-dialog .subtitle { margin-bottom: 16px; }
 .export-dialog .dialog-actions { margin-top: 16px; padding-top: 14px; }
 .export-content-options { display: flex; gap: 12px 28px; flex-wrap: wrap; margin: 12px 0 6px; padding: 6px 0 0; border: 0; }
-.export-content-options legend, .export-month-year legend { color: #263a50; font-weight: 650; font-size: 14px; padding: 0; }
+.export-content-options legend, .export-month-year legend { color: var(--navy); font-weight: 650; font-size: 14px; padding: 0; }
 .export-check { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 7px; cursor: pointer; border-radius: 4px; font-size: 14px; }
-.export-check:hover { background: #edf3fa; }
-.export-check input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: #1768a9; cursor: pointer; flex-shrink: 0; }
+.export-check:hover { background: var(--blue-soft); }
+.export-check input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: var(--primary); cursor: pointer; flex-shrink: 0; }
 .export-check:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .export-month-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 20px; }
 .export-month-heading h3 { margin: 0; font-size: 15px; }
-.export-month-list { max-height: 260px; overflow-y: auto; padding: 6px 12px; margin-top: 10px; background: #f7f9fc; border: 1px solid #dce3ec; border-radius: 6px; }
+.export-month-list { max-height: 260px; overflow-y: auto; padding: 6px 12px; margin-top: 10px; background: var(--surface-soft); border: 1px solid var(--border); border-radius: 6px; }
 .export-month-year { margin: 10px 0; padding: 4px 0 6px; border: 0; }
 .export-month-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px 5px; }
-.export-selection { color: #174786; font-weight: 600; margin: 12px 0; }
+.export-selection { color: var(--primary); font-weight: 600; margin: 12px 0; }
 .import-file-field { margin-top: 20px; }
 .import-file-field input { width: 100%; padding: 10px; min-height: 44px; }
 .import-progress { color: #174786; font-size: 14px; margin: 12px 0; }
