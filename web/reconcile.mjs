@@ -40,14 +40,15 @@ export function createReconcilePage({
 }) {
   let rounds = [], snapshots = [], currentMonth = '', metrics = {}, detail = null, selectedRound = '';
   let view = 'sources', status = 'pending', resultFilter = 'locks', sourceFilter = '', resultTarget = '';
+  let defaults = null;
   let request = 0, pageNumber = 0, selectedRecords = new Set();
 
   const option = (value, label, chosen) =>
     '<option value="' + esc(value) + '"' + (String(value) === String(chosen) ? ' selected' : '') + '>' + esc(label) + '</option>';
-  const action = (key, label, {id='', primary=false, write=false, disabled=false}={}) =>
+  const action = (key, label, {id='', primary=false, write=false, disabled=false, title=''}={}) =>
     '<button type="button" class="button small' + (primary ? ' primary' : '') +
     '" data-rec="' + esc(key) + '"' + (id ? ' data-id="' + esc(id) + '"' : '') +
-    (disabled || (write && !canWrite()) ? ' disabled' : '') + '>' + esc(label) + '</button>';
+    (title ? ' title="' + esc(title) + '"' : '') + (disabled || (write && !canWrite()) ? ' disabled' : '') + '>' + esc(label) + '</button>';
   const statusBadge = (value, blocked) => '<span class="badge ' +
     (value === 'pending' ? (blocked ? 'warn' : 'neutral') : value === 'confirmed' ? 'good' : 'neutral') + '">' +
     esc(value === 'pending' ? (blocked ? '待补全' : '可确认') : statusNames[value]) + '</span>';
@@ -276,14 +277,15 @@ export function createReconcilePage({
       ['issues', '异常核对', detail?.result?.issues?.length || 0, '项'],
       ['results', '对账结果', detail?.result?.groups?.length || 0, '组'],
     ];
-    return '<nav class="rec-steps" aria-label="对账流程">' + steps.map(([key, label, count, unit]) => {
+    return '<div class="rec-steps" role="tablist" aria-label="资料对账">' + steps.map(([key, label, count, unit]) => {
       const isCurrent = key === activeView;
       return '<button type="button" class="rec-step" data-rec="view" data-id="' + key +
-        '" aria-pressed="' + isCurrent + '"' + (!detail && key !== 'sources' ? ' disabled' : '') + '>' +
+        '" role="tab" id="rec-tab-' + key + '" aria-controls="rec-panel" aria-selected="' + isCurrent +
+        '" tabindex="' + (isCurrent ? '0' : '-1') + '"' + (!detail && key !== 'sources' ? ' disabled' : '') + '>' +
         '<span>' + label +
         '</span><span class="rec-step-count' + (count && (key === 'records' || key === 'issues') ? ' attention' : '') +
         '">' + count + ' ' + unit + '</span></button>';
-    }).join('') + '</nav>';
+    }).join('') + '</div>';
   }
 
   function render() {
@@ -293,14 +295,13 @@ export function createReconcilePage({
         ? rounds.map(round => option(round.id, round.name, selectedRound)).join('')
         : option('', '暂无批次', '')) + '</select></label>';
     const activeView = detail ? view : 'sources';
-    const primary = '<div class="rec-row rec-toolbar">' + picker +
+    const primary = '<div class="rec-toolbar"><div class="rec-row rec-batch">' + picker + action('new', '新建批次', {write:true}) +
       (detail ? '<span class="rec-period">' + esc(detail.start_month === detail.end_month ? detail.start_month :
         detail.start_month + ' 至 ' + detail.end_month) + '</span>' : '') +
-      workflow(activeView) + '<div class="rec-actions">' + action('new', '新建批次', {write:true}) +
-      (detail ? action('metrics', '指标维护', {write:true}) : '') +
-      (detail ? action('export', '导出Excel') : '') + '</div></div>';
+      '</div><div class="rec-actions">' + action('metrics', '指标维护', {write:true}) +
+      action('export', '导出 Excel', {disabled:!detail, title:detail ? '' : '有对账批次后可导出'}) + '</div></div>';
     const panels = {sources:inbox, records:recordsTable, results:resultsTable, issues:issuesTable};
-    host.innerHTML = primary + '<section class="card rec-card">' + panels[activeView]() + '</section>';
+    host.innerHTML = primary + workflow(activeView) + '<section class="card rec-card" role="tabpanel" id="rec-panel" tabindex="0" aria-labelledby="rec-tab-' + activeView + '">' + panels[activeView]() + '</section>';
   }
 
   async function load() {
@@ -313,6 +314,7 @@ export function createReconcilePage({
       snapshots = index.snapshots || [];
       currentMonth = index.current_month;
       metrics = index.metrics || {};
+      defaults = {metrics, formulas:index.formulas, revision:index.defaults_revision};
       selectedRound = rounds.find(round => String(round.id) === String(selectedRound))?.id ?? rounds[0]?.id ?? '';
       const next = selectedRound ? await api(path(selectedRound)) : null;
       if (ticket !== request || !isActive()) return;
@@ -397,8 +399,9 @@ export function createReconcilePage({
   }
 
   function editMetrics() {
-    const {metrics: labels, formulas} = detail;
-    const url = roundPath() + '/metrics', revision = detail.revision;
+    const editingDefault = !detail;
+    const {metrics: labels, formulas, revision} = detail || defaults;
+    const url = (editingDefault ? path('defaults') : roundPath()) + '/metrics';
     const newKey = () => 'custom_' + Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(36)).join('');
     function row(key, label, expression) {
       const formula = expression !== undefined;
@@ -414,8 +417,8 @@ export function createReconcilePage({
       id + '">' + rows + '</div><button type="button" class="button" data-add="' + id + '">新增' + title + '</button></fieldset>';
     const fields = group('rec-base', '基础指标', Object.entries(labels).map(([key, label]) => row(key, label)).join('')) +
       group('rec-formulas', '计算指标', formulaRows) +
-      '<label class="checkbox-label"><input type="checkbox" name="template">用作新批次默认值</label>' + ownerInput();
-    formDialog('指标维护', fields, '保存', async values => {
+      (editingDefault ? '' : '<label class="checkbox-label"><input type="checkbox" name="template">用作新批次默认值</label>') + ownerInput();
+    formDialog(editingDefault ? '默认指标维护' : '指标维护', fields, '保存', async values => {
       const metrics = {}, nextFormulas = {};
       for (const item of form.querySelectorAll('#rec-base [data-rule]')) {
         metrics[item.dataset.rule] = item.querySelector('[data-label]').value.trim();
@@ -437,8 +440,9 @@ export function createReconcilePage({
         }
         nextFormulas[item.dataset.rule] = {label, terms:parts.map(part => part[1] + names.get(part[2].trim()))};
       }
-      detail = await api(url, {owner:values.owner, revision, metrics, formulas:nextFormulas, use_as_default:values.template === 'on'});
-      render();
+      const saved = await api(url, {owner:values.owner, revision, metrics, formulas:nextFormulas, use_as_default:values.template === 'on'});
+      if (editingDefault) await load();
+      else { detail = saved; render(); }
       toast('指标已保存');
     });
     const form = document.getElementById('rec-form');
@@ -626,6 +630,17 @@ export function createReconcilePage({
       },
     });
   }
+
+  host.addEventListener('keydown', event => {
+    const tab = event.target.closest('[role="tab"]');
+    if (!tab || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+    event.preventDefault();
+    const tabs = [...host.querySelectorAll('[role="tab"]:enabled')];
+    let next = tabs.indexOf(tab) + (event.key === 'ArrowRight' ? 1 : -1);
+    if (event.key === 'Home') next = 0;
+    if (event.key === 'End') next = tabs.length - 1;
+    tabs[(next + tabs.length) % tabs.length]?.click();
+  });
 
   host.addEventListener('click', async event => {
     const button = event.target.closest('button[data-rec]');

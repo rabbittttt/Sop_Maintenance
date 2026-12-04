@@ -125,6 +125,17 @@ class ReconcileHTTPTest(unittest.TestCase):
                 self.assertEqual({g["values"]["inbound_actual"] for g in groups}, {expected})
                 self.assertEqual(len(groups), 2)
 
+    def test_defaults_can_be_saved_before_first_round(self):
+        with self.running() as (http, _):
+            index = self.api(http)
+            payload = {"metrics": {**index["metrics"], "custom_count": "待调拨数量"},
+                       "formulas": index["formulas"], "revision": index["defaults_revision"]}
+            self.api(http, "/defaults/metrics", payload)
+            self.assertEqual(self.api(http)["rounds"], [])
+            self.api(http, "/defaults/metrics", payload, expected=409)
+            created = self.api(http, body={"name": "月度核对", "start_month": "2026-11", "end_month": "2026-11"})
+            self.assertEqual(self.api(http, "/" + created["id"])["metrics"], payload["metrics"])
+
     def test_editable_formulas_demand_and_export(self):
         with self.running() as (http, store):
             model = next(p["model"] for p in store.read_sales()["products"] if p["id"] == "max")

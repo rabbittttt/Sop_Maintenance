@@ -41,19 +41,29 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 }
 
 /* Reconciliation stages and source actions */
-.rec-toolbar { gap: 4px 12px; margin-bottom: 8px; }
-.rec-toolbar .rec-steps {
-  display: flex; flex-wrap: wrap; align-items: center;
-  gap: 2px; margin: 0;
+.rec-toolbar {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start; gap: 8px 16px; margin-bottom: 12px;
+}
+.rec-toolbar .rec-actions { justify-content: flex-end; }
+.rec-toolbar .rec-batch select { max-width: min(260px, 100%); }
+.rec-steps[role="tablist"] {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
+  padding: 4px; margin: 0 0 10px; background: var(--surface-soft);
+  border: 1px solid var(--border); border-radius: 10px;
 }
 .rec-steps .rec-step {
-  min-height: 32px; padding: 4px 8px; gap: 4px;
-  border: 0; border-radius: var(--control-radius); background: transparent;
-  color: var(--muted); font-weight: 500;
+  min-height: 42px; padding: 7px 12px; gap: 8px; justify-content: center;
+  border: 1px solid var(--border); border-radius: 7px;
+  color: var(--text); background: var(--surface); font-weight: 600;
 }
-.rec-steps .rec-step:not(:disabled):hover { background: var(--surface-soft); color: var(--text); }
-.rec-steps .rec-step[aria-pressed="true"] { background: var(--blue-soft); color: var(--primary-hover); font-weight: 650; }
-.rec-step .rec-step-count { margin-left: 0; font-size: var(--type-note); }
+.rec-steps .rec-step:not(:disabled):not([aria-selected="true"]):hover { background: var(--blue-soft); border-color: var(--primary); }
+.rec-steps .rec-step[aria-selected="true"] {
+  background: var(--blue-soft); border-color: var(--primary); color: var(--primary-hover);
+  box-shadow: inset 0 -2px var(--primary);
+}
+.rec-steps .rec-step-count { margin: 0; padding: 1px 6px; border-radius: 8px; font-size: var(--type-note); }
+.rec-steps .rec-step:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .rec-card .rec-imports {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 7px 10px;
 }
@@ -62,8 +72,11 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 @media (max-width: 760px) {
   .history-archive-body { grid-template-columns: minmax(0, 1fr); }
   .history-archive .snapshot-list { max-height: 175px; }
-  .rec-toolbar .rec-steps { width: 100%; order: 1; }
-  .rec-steps .rec-step { flex: 1 1 auto; justify-content: center; }
+  .rec-toolbar .rec-batch { min-width: 0; gap: 5px; }
+  .rec-batch .field { min-width: 0; max-width: 100%; }
+  .rec-steps[role="tablist"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rec-steps .rec-step { justify-content: space-between; }
+
 }
 @media (pointer: coarse) {
   .rec-steps .rec-step, .rec-imports .button, .history-backups .button { min-height: 44px; }

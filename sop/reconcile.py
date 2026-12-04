@@ -106,8 +106,9 @@ class Reconciliation:
             rounds = [dict(row) for row in self.db.execute("SELECT * FROM reconcile_rounds ORDER BY created_at DESC, rowid DESC")]
             snapshots = [dict(row) for row in self.db.execute(
                 "SELECT id,label,cutoff_at AS cutoff FROM snapshots ORDER BY cutoff_at DESC, id DESC")]
+            defaults = self._rules("")
             return {"rounds": rounds, "snapshots": snapshots, "current_month": self.store.clock().strftime("%Y-%m"),
-                    "metrics": self._rules("")["metrics"]}
+                    **defaults, "defaults_revision": _digest(defaults)}
 
     def _round(self, round_id, body=None):
         row = self.db.execute("SELECT * FROM reconcile_rounds WHERE id=?", (round_id,)).fetchone()
@@ -153,6 +154,13 @@ class Reconciliation:
                 raise ValidationError("计算期末库存不能引用实盘期末库存。")
         rules = {"metrics": labels, "formulas": formulas}
         with self._transaction():
+            if round_id == "defaults":
+                if body.get("revision") != _digest(self._rules("")):
+                    raise ConflictError([{"reason": "默认指标已更新，请刷新后重新维护。"}])
+                self.db.execute("INSERT OR REPLACE INTO reconcile_rules VALUES ('',?)", (_encode(rules),))
+                revision = self.db.execute("SELECT COALESCE(MAX(revision),0)+1 FROM reconcile_audit WHERE round_id=''").fetchone()[0]
+                self._audit("", revision, "metrics", rules, stamp(self.store.clock()), owner)
+                return {**rules, "defaults_revision": _digest(rules)}
             row = self._round(round_id, body)
             removed = self._rules(round_id)["metrics"].keys() - labels.keys()
             if removed and any(r["metric"] in removed for r in self._records(round_id)):
