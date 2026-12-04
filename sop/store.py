@@ -219,6 +219,19 @@ class SOPStore:
         CREATE TRIGGER IF NOT EXISTS snapshots_no_delete BEFORE DELETE ON snapshots
           BEGIN SELECT RAISE(ABORT, 'Snapshots are immutable'); END;
         """)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if "actual_receipt" not in {row["name"] for row in self.db.execute("PRAGMA table_info(plans)")}:
+                self.db.execute("ALTER TABLE plans ADD COLUMN actual_receipt INTEGER")
+                # Only an audited change made after the target month qualifies.
+                self.db.execute("""UPDATE plans SET actual_receipt=sop WHERE (product_id,month,sop) IN (
+                    SELECT product_id,month,json_extract(after_json,'$.sop') FROM events
+                    WHERE entity='plan' AND month < substr(recorded_at,1,7) AND reason='按实际入库量修正'
+                    AND json_extract(before_json,'$.sop') IS NOT json_extract(after_json,'$.sop'))""")
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
         for ledger in ("events", "catalog_versions", "committee_decisions"):
             if "operation_id" not in {row["name"] for row in self.db.execute(f"PRAGMA table_info({ledger})")}:
                 self.db.execute(f"ALTER TABLE {ledger} ADD COLUMN operation_id TEXT")
@@ -1092,6 +1105,8 @@ class SOPStore:
         if historical_receipt_correction is not None and historical_receipt_correction != current_month:
             raise ValidationError("月份已切换，请刷新后重新核对实际入库量。")
         for key, row, before in prepared:
+            if entity == "plan":
+                row["actual_receipt"] = before.get("actual_receipt") if before else None
             if entity == "plan" and row["month"] < current_month:
                 previous_sop = before["sop"] if before else None
                 if row["sop"] != previous_sop:
@@ -1099,6 +1114,8 @@ class SOPStore:
                         raise ValidationError(f"{row['month']} 已是历史月份，SOP 计划量不可修改。")
                     if row["sop"] is None:
                         raise ValidationError(f"{row['month']} 请填写实际入库量，无入库时填 0。")
+                if historical_receipt_correction and row["sop"] is not None:
+                    row["actual_receipt"] = row["sop"]
                     row["reason"] = "按实际入库量修正"
             row["revision"] += 1
             row["updated_at"] = recorded_at

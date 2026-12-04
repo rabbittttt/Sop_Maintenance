@@ -127,6 +127,24 @@ class InlineRoundtripTest(unittest.TestCase):
     def quantity(self, pid, month):
         return self.store.db.execute("SELECT sop FROM plans WHERE product_id=? AND month=?", (pid, month)).fetchone()[0]
 
+    def test_version_receipts_roll_up_for_reconciliation_without_counting_locks(self):
+        from sop.reconcile_baseline import capture_baseline
+
+        self.export()
+        self.row("a")[3] = 12
+        self.row("b")[3] = 0
+        self.store.clock = lambda: datetime(2026, 12, 1, tzinfo=TZ)
+        preview = self.apply()
+        self.assertEqual(preview["status"], "confirm_receipts")
+        content = self.path.read_bytes()
+        result = self.service.import_content(content, receipt_token=preview["confirmation_token"])
+        self.assertTrue(result["ok"], result)
+        records = capture_baseline(self.store, "2026-10", "2026-10")["records"]
+        quantities = {r["target_id"]: r["quantity"] for r in records if r["metric"] == "inbound_actual"}
+        self.assertEqual(quantities.pop("a"), 12)
+        self.assertEqual(quantities.pop("b"), 0)
+        self.assertEqual(list(quantities.values()), [12])
+
     def test_insert_delete_rename_and_old_copy_do_not_undo_changes(self):
         self.export()
         self.row("a")[2:4] = ["2027款 改名版", 11]

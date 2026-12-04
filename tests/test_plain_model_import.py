@@ -63,22 +63,51 @@ class PlainModelImportTest(unittest.TestCase):
         again = self.load()
         self.assertEqual((again['created'], again['imported']), (0, 0))
 
-    def test_historical_automatic_totals_are_references_and_only_current_plan_is_imported(self):
-        parent = self.f.model_id('Together 2026款')
-        self.f.save('c', 0)
-        self.f.store.clock = lambda: datetime(2026, 12, 1, tzinfo=TZ)
-        self.table([['智界', 'Together 2026款', 30, 17], ['智界', 'C 2026款', 0]])
-        result = self.load()
-        self.assertEqual((result['created'], result['imported']), (0, 1))
-        self.assertIsNone(self.f.value(parent))
-        self.assertIsNone(self.f.model_id('C 2026款'))
-        self.assertEqual(self.f.value(parent, '2026-12'), 17)
+    def test_past_receipts_require_confirmation_before_any_month_is_written(self):
+        from sop.reconcile_baseline import capture_baseline
 
-        self.table([['智界', 'C 2026款', 1, 99]])
-        with self.assertRaisesRegex(ValidationError, r'C5（2026-10）.*不可修改'):
-            self.load('workbook')
+        parent = self.f.model_id('Together 2026款')
+        self.f.store.clock = lambda: datetime(2026, 12, 1, tzinfo=TZ)
+        content = self.table([['智界', 'Together 2026款', 30, 17], ['智界', 'C 2026款', 0]])
+        upload = self.f.service.import_content
+        preview = upload(content, actor='核对人')
+        self.assertEqual((preview['status'], preview['months']), ('confirm_receipts', ['2026-10']))
+        token = preview['confirmation_token']
+        self.assertEqual(upload(content, actor='其他人', receipt_token=token)['status'], 'confirm_receipts')
+        self.assertIsNone(self.f.value(parent, '2026-12'))
         self.assertIsNone(self.f.model_id('C 2026款'))
-        self.assertEqual(self.f.value('c'), 0)
+        before = self.f.store.manual_snapshot('确认前')['snapshot']['id']
+        result = upload(content, actor='核对人', receipt_token=token)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(self.f.value(parent, '2026-12'), 17)
+        rows = self.f.store.db.execute('SELECT product_id,month,actual_receipt FROM plans WHERE actual_receipt IS NOT NULL')
+        self.assertEqual({tuple(row) for row in rows}, {(parent,'2026-10',30),(self.f.model_id('C 2026款'),'2026-10',0)})
+        self.assertEqual(upload(content, actor='核对人', receipt_token=token), result)
+        def receipts(snapshot=None):
+            baseline = capture_baseline(self.f.store, '2026-10', '2026-12', snapshot)
+            return sorted(r['quantity'] for r in baseline['records'] if r['metric'] == 'inbound_actual')
+        self.assertEqual(receipts(), [0, 30])
+        self.assertEqual(receipts(before), [])
+        self.assertEqual(receipts(self.f.store.manual_snapshot('确认后')['snapshot']['id']), [0, 30])
+
+    def test_receipt_confirmation_is_independent_from_overwrite_and_rechecked_after_changes(self):
+        pid = self.f.create_model(value=80)
+        self.f.store.clock = lambda: datetime(2026, 12, 1, tzinfo=TZ)
+        content = self.table([['智界', 'C 2026款', 90, 12]])
+        upload = self.f.service.import_content
+        token = upload(content)['confirmation_token']
+        self.f.save(pid, 11, '2026-12')
+        stale = upload(content, receipt_token=token)
+        self.assertEqual(stale['status'], 'confirm_receipts')
+        token = stale['confirmation_token']
+        conflict = upload(content, receipt_token=token)
+        self.assertEqual(conflict['status'], 'conflict')
+        self.assertEqual(self.f.value(pid), 80)
+        self.assertIsNone(self.f.store.db.execute("SELECT actual_receipt FROM plans WHERE product_id=? AND month='2026-10'", (pid,)).fetchone()[0])
+        accepted = upload(content, 'workbook', receipt_token=token, confirmation_token=conflict['confirmation_token'])
+        self.assertTrue(accepted['ok'], accepted)
+        self.assertEqual(self.f.value(pid), 90)
+        self.assertEqual(self.f.value(pid, '2026-12'), 12)
 
     def test_future_models_without_sales_or_versions_can_be_added(self):
         self.table([['享界', 'Future 2027款', None, None, None, 123]])

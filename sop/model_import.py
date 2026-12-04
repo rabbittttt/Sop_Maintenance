@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from .plan_scope import MODEL_PLAN_LABEL, is_model_plan, plan_total
+from .plan_scope import MODEL_PLAN_LABEL, is_model_plan
 from .source_rules import normalize_generation
 from .store import TZ, ValidationError, catalog_name_key, horizon
 
@@ -14,7 +14,7 @@ def _name(product):
                              "version": MODEL_PLAN_LABEL})
 
 
-def import_model_table(store, entries, *, choice, actor, fingerprint, before_commit=None):
+def import_model_table(store, entries, *, choice, actor, fingerprint, before_commit=None, receipt_month=None):
     """Merge explicit values only; an unmarked workbook supplies no old baseline.
 
     The caller holds the store lock. Confirmation is bound to this file and the
@@ -36,7 +36,6 @@ def import_model_table(store, entries, *, choice, actor, fingerprint, before_com
     current = store.clock().astimezone(TZ).strftime("%Y-%m")
     end = horizon(current, store.settings()["bridge_m6"])
     changes, new_entries, conflicts, targets, seen = [], [], [], [], set()
-    historical_plans = None
     for entry in entries:
         name = _name(entry)
         if name in seen:
@@ -66,27 +65,16 @@ def import_model_table(store, entries, *, choice, actor, fingerprint, before_com
             row = store.db.execute("SELECT * FROM plans WHERE product_id=? AND month=?", (product["id"], month)).fetchone() if product else None
             previous = dict(row) if row else {}
             database = previous.get("sop")
-            if month < current:
-                # An unchanged reference total must not become an explicit override.
-                historical_value = database
-                if historical_value is None:
-                    if historical_plans is None:
-                        historical_plans = {(row["product_id"], row["month"]): row for row in (
-                            *store.view_plans(sales), *sales.get("generation_members", {}).get("plans", []))}
-                    historical_value = plan_total(group, month, historical_plans)
-                if value != historical_value:
-                    raise ValidationError(f"{plan['cell']}（{month}）已是历史月份，SOP 计划量不可修改。")
-                continue
             if read_only_group:
                 raise ValidationError("该车型目前只有自动汇总参考行，请刷新看板后使用车型计划表。")
             targets.append({"name": name, "month": month, "product_id": product["id"] if product else None,
                             "revision": previous.get("revision", 0), "sop": database,
                             "catalog": [(p["id"], p.get("revision", 0), p.get("active", True)) for p in group]})
             if product:
-                if database == value:
+                if database == value and (month >= current or previous.get("actual_receipt") == value):
                     continue
                 conflict = None
-                if database is not None:
+                if database is not None and database != value:
                     conflict = {"product_id": product["id"], "month": month, "baseline": None,
                                 "baseline_unknown": True, "workbook": value, "database": database,
                                 "current": previous, "cell": plan["cell"], **labels}
@@ -116,7 +104,7 @@ def import_model_table(store, entries, *, choice, actor, fingerprint, before_com
         raise ValidationError("核对期间计划或车型规则已有变化，请重新导入并核对当前值。")
     result = store.import_workbook_plans({"changes": changes, "entries": new_entries,
         "catalog_changes": [], "owner": actor or "Excel导入", "reason": "车型月度计划表导入",
-        "notes": "普通车型表仅导入已填写计划，空白和缺行保留现有数据。"}, before_commit=before_commit)
+        "receipt_month": receipt_month, "notes": "普通车型表仅导入已填写计划，空白和缺行保留现有数据。"}, before_commit=before_commit)
     store.db.execute("DELETE FROM plan_model_import_previews WHERE fingerprint=?", (fingerprint,))
     return {"ok": True, "status": "imported", "source": "model_table", "imported": result["saved_count"],
             "created": result["created_count"], "catalog_updated": 0, "deactivated": 0, "conflicts": conflicts}

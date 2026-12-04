@@ -122,24 +122,26 @@ class ModelExportRoundtripTest(unittest.TestCase):
         self.assertEqual(self.import_file()["imported"], 0)
         self.assertEqual((self.value(parent), self.value("c")), (90, 8))
 
-    def test_export_from_previous_month_preserves_history_but_can_update_current_month(self):
+    def test_previous_export_requires_receipt_confirmation_and_preserves_blank_history(self):
         pid = self.create_model()
         self.export()
         self.store.clock = lambda: datetime(2026, 12, 1, tzinfo=TZ)
-        self.assertEqual(self.import_file()["imported"], 0)
-        edit_cell(self.path, self.address("C 2026款", "2026-12"), 20)
-        self.assertEqual(self.import_file()["imported"], 1)
-        self.assertEqual(self.value(pid, "2026-12"), 20)
-
-        for amount in (81, None):
-            with self.subTest(amount=amount):
-                edit_cell(self.path, self.address("C 2026款"), amount)
-                edit_cell(self.path, self.address("C 2026款", "2026-12"), 21)
-                self.assertFalse(self.import_file()['ok'])
-                with self.assertRaisesRegex(ValidationError, "2026-10.*不可"):
-                    self.import_file("workbook")
-                self.assertEqual(self.value(pid), 80)
-                self.assertEqual(self.value(pid, "2026-12"), 20)
+        for historical, current, expected in [(81, 20, 81), (None, 21, 81)]:
+            with self.subTest(historical=historical):
+                edit_cell(self.path, self.address("C 2026款"), historical)
+                edit_cell(self.path, self.address("C 2026款", "2026-12"), current)
+                content = self.path.read_bytes()
+                preview = self.service.import_content(content)
+                self.assertEqual(preview['status'], 'confirm_receipts')
+                result = self.service.import_content(content, receipt_token=preview['confirmation_token'])
+                if result.get('status') == 'conflict':
+                    result = self.service.import_content(content, 'workbook', receipt_token=preview['confirmation_token'],
+                                                         confirmation_token=result['confirmation_token'])
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(self.value(pid), expected)
+                self.assertEqual(self.value(pid, "2026-12"), current)
+                row = self.store.db.execute("SELECT actual_receipt FROM plans WHERE product_id=? AND month='2026-10'", (pid,)).fetchone()
+                self.assertEqual(row['actual_receipt'], expected)
 
     def test_raw_null_parent_can_save_zero_and_same_file_clear_is_never_silently_ignored(self):
         parent = self.model_id("Together 2026款")

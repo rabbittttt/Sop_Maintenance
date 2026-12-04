@@ -525,7 +525,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     self.wfile.write(encoded)
                     return
                 elif path == "/api/plans/import-xlsx":
-                    if not {"filename", "content_base64"}.issubset(body) or set(body) - {"filename", "content_base64", "choice", "confirmation_token"}:
+                    if not {"filename", "content_base64"}.issubset(body) or set(body) - {"filename", "content_base64", "choice", "confirmation_token", "receipt_token"}:
                         raise ValidationError("请选择从本看板导出的 Excel 文件。")
                     filename, content = body["filename"], body["content_base64"]
                     if not isinstance(filename, str) or len(filename) > 255 or not filename.lower().endswith(".xlsx"):
@@ -541,10 +541,11 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     if not decoded or len(decoded) > 12 * 1024 * 1024:
                         raise ValidationError("Excel 文件为空或超过 12 MB。")
                     result = roundtrip_service().import_content(decoded, choice=body.get("choice"),
+                        **({"receipt_token": body["receipt_token"]} if "receipt_token" in body else {}),
                         **({"confirmation_token": body["confirmation_token"]} if "confirmation_token" in body else {}),
                         **({"actor": actor} if actor else {}))
                     if not result.get("ok", False):
-                        self._json(result, 409 if result.get("status") == "conflict" else 400)
+                        self._json(result, 409 if result.get("status") in {"conflict", "confirm_receipts"} else 400)
                         return
                 elif path == "/api/plans":
                     result = store.save_plans(body)

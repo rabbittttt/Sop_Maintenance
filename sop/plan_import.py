@@ -89,7 +89,7 @@ def import_workbook_plans(store, body, *, before_commit=None):
                         raise ValidationError(f"{month}已超出当前开放计划范围。")
                     value = quantity(plan.get("sop"))
                     baseline = quantity(plan.get("baseline_sop"))
-                    if value is not None or baseline is not None:
+                    if value is not None or (month >= current_month and baseline is not None):
                         entry_plans.append((month, value, baseline))
                 start = min([current_month] + [month for month, _, _ in entry_plans])
                 if not matches:
@@ -137,9 +137,11 @@ def import_workbook_plans(store, body, *, before_commit=None):
                 row = store.db.execute("SELECT * FROM plans WHERE product_id=? AND month=?", key).fetchone()
                 previous = dict(row) if row else {}
                 database_value = previous.get("sop")
-                if value == baseline or value == database_value:
+                confirm_receipt = (body.get("receipt_month") == current_month and month < current_month
+                                   and value is not None and previous.get("actual_receipt") != value)
+                if (value == baseline or value == database_value) and not confirm_receipt:
                     continue
-                if database_value != baseline:
+                if database_value != baseline and database_value != value:
                     conflicts.append({"product_id": pid, "month": month, "baseline": baseline,
                                       "workbook": value, "database": database_value,
                                       "current": previous or None, "manual_entry": index})
@@ -155,7 +157,8 @@ def import_workbook_plans(store, body, *, before_commit=None):
                 {"changes": combined, "owner": owner, "reason": reason, "notes": notes},
                 "plan", products=catalog, allow_empty=True)
             operation_id = uuid.uuid4().hex
-            saved = store._apply_changes(prepared, "plan", owner, reason, notes, operation_id=operation_id)
+            saved = store._apply_changes(prepared, "plan", owner, reason, notes, operation_id=operation_id,
+                                         historical_receipt_correction=body.get("receipt_month"))
             if created or catalog_updated:
                 store._record_catalog(owner, "表格维护车型与版本", operation_id=operation_id)
             products = [catalog[pid] for pid in resolved]

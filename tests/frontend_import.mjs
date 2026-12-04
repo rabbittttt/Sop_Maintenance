@@ -75,7 +75,7 @@ class Element {
   get innerHTML(){return this.html;}
 }
 function setupDialog(){
-  const ids=['excel-kind','demand-recheck','import-plan-form','import-plan-file','import-save','import-error','import-progress','import-conflicts','edit-dialog'];
+  const ids=['excel-kind','receipt-cancel','receipt-confirm','demand-recheck','import-plan-form','import-plan-file','import-save','import-error','import-progress','import-conflicts','edit-dialog'];
   const map=new Map(ids.map(id=>['#'+id,new Element()]));
   const form=map.get('#import-plan-form'),input=map.get('#import-plan-file'),save=map.get('#import-save'),conflicts=map.get('#import-conflicts'),dialog=map.get('#edit-dialog');
   Object.defineProperty(input,'value',{get(){return this.fileValue||'';},set(value){this.fileValue=value;if(value==='')this.files=[];}});
@@ -92,6 +92,22 @@ function setupDialog(){
   return {form,input,save,conflicts,dialog,close,error:map.get('#import-error'),progress:map.get('#import-progress')};
 }
 const submitEvent={preventDefault(){}};
+for(const accept of [false,true]){
+  const receiptUi=setupDialog();
+  receiptUi.input.files=[context.validFile];receiptUi.input.onchange();
+  responseHandler=()=>({ok:false,status:409,json:async()=>({status:'confirm_receipts',months:['2026-10'],confirmation_token:'receipt-1'})});
+  await receiptUi.form.onsubmit(submitEvent);
+  assert.match(receiptUi.conflicts.innerHTML,/2026-10/);
+  const before=requests.length;
+  await receiptUi.form.onsubmit(submitEvent);
+  assert.equal(requests.length,before);
+  responseHandler=()=>({ok:true,json:async()=>({ok:true,imported:1})});
+  await context.document.querySelector(accept?'#receipt-confirm':'#receipt-cancel').onclick();
+  assert.equal(requests.length,before+Number(accept));
+  if(accept)assert.equal(requests.at(-1).body.receipt_token,'receipt-1');
+  assert.equal(receiptUi.dialog.open,false);
+}
+refreshes=0;messages.length=0;
 const chooseFile=(ui,file=context.validFile)=>{ui.input.files=[file];ui.input.onchange();};
 const conflict={product_id:'p1',month:'2026-10',baseline:100,workbook:120,database:110};
 let ui=setupDialog();

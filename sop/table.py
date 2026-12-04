@@ -290,7 +290,7 @@ def parse_inline_sheet(sheet, manifest):
             "catalog_values": catalog_values, "removed_ids": sorted(set(products) - set(retained))}
 
 
-def parse_model_input_sheet(sheet, manifest):
+def parse_model_input_sheet(sheet, manifest, *, receipt_cutoff=""):
     """Read model-only inputs without turning automatic totals into overrides.
 
     Existing rows retain their server-owned identity. Model and version catalogs
@@ -363,7 +363,7 @@ def parse_model_input_sheet(sheet, manifest):
                     if month not in allowed:
                         if amount != displayed:
                             raise ValidationError(f"第 {number} 行 {month} 不可维护，请恢复原计划值。")
-                    elif amount != displayed:
+                    elif amount != displayed or (amount is not None and month < receipt_cutoff):
                         if item["product_id"] is not None:
                             values.append({"product_id": item["product_id"], "month": month, "sop": amount})
                         else:

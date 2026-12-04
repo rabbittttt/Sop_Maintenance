@@ -482,7 +482,7 @@ class PlanRoundtrip:
                         and any(month >= current for month in allowed))):
                 raise ValidationError("车型总量可维护月份与服务器开放范围不一致。")
 
-    def _parse(self, content):
+    def _parse(self, content, *, receipt_cutoff=""):
         with _read_workbook(content) as workbook:
             if IMPORT_SHEET not in workbook.sheetnames:
                 from .model_table import parse_model_table
@@ -512,7 +512,7 @@ class PlanRoundtrip:
                     for address in set(actual[PLAN_SHEET]["cells"]) | set(expected["snapshot"][PLAN_SHEET]["cells"]):
                         if re.search(r"[A-Z]+[12]$", address) and actual[PLAN_SHEET]["cells"].get(address) != expected["snapshot"][PLAN_SHEET]["cells"].get(address):
                             raise ValidationError("主表标题或说明已被改动，请保留原导出格式。")
-                    parsed = parse_model_input_sheet(workbook[PLAN_SHEET], expected["manifest"])
+                    parsed = parse_model_input_sheet(workbook[PLAN_SHEET], expected["manifest"], receipt_cutoff=receipt_cutoff)
                     expected["_model_only"] = True
                     expected["_model_entries"] = parsed["model_entries"]
                 else:
@@ -550,7 +550,7 @@ class PlanRoundtrip:
                 entries.append({**labels, "plans": plans})
             return token, expected, values, entries
 
-    def import_content(self, content, choice=None, *, actor=None, confirmation_token=None):
+    def import_content(self, content, choice=None, *, actor=None, confirmation_token=None, receipt_token=None):
         from .import_guard import ImportGuard
 
         if choice not in {None, "db", "workbook"}:
@@ -563,37 +563,53 @@ class PlanRoundtrip:
                 raise ValidationError("登录用户不能为空。")
         with self.store.lock:
             self.store.read_sales()
+            current = self.store.clock().astimezone(TZ).strftime("%Y-%m")
+            parsed = self._parse(content, receipt_cutoff=current)
+            _, exported, values, entries = parsed
+            months = {exported["baseline"][key]["month"] for key, value in values.items()
+                      if value is not None and exported["baseline"][key]["month"] < current}
+            months.update(plan["month"] for entry in [*entries, *exported.get("_model_entries", [])]
+                          for plan in entry["plans"] if plan["sop"] is not None and plan["month"] < current)
+            receipt = None
+            if months:
+                # Receipt classification and conflict resolution are separate approvals.
+                receipt = ImportGuard(self.store, b"actual-receipt\x00" + content, actor, receipt_token)
+                if receipt.result is not None:
+                    return receipt.result
+                if not receipt.confirmed:
+                    return receipt.preview({"ok": False, "status": "confirm_receipts", "months": sorted(months),
+                                            "message": "请确认历史月份填写的是已核对的实际入库量。"})
             guard = ImportGuard(self.store, content, actor, confirmation_token)
             if choice is not None and guard.result is not None:
                 return guard.result
 
             def check():
                 guard.check()
+                if receipt:
+                    receipt.check()
+                if self.store.clock().astimezone(TZ).strftime("%Y-%m") != current:
+                    raise ValidationError("月份已切换，请重新导入并核对历史月份。")
                 if choice is not None and not guard.confirmed:
                     raise ValidationError("冲突确认已失效，请重新导入并核对当前值。")
 
-            result = self._import_content(content, choice if guard.confirmed else None,
-                                          actor=actor, before_commit=check)
-            if result.get('status') == 'conflict':
+            result = self._import_content(parsed, choice if guard.confirmed else None, actor=actor,
+                                          receipt_month=current if receipt else None, before_commit=check)
+            if result.get("status") == "conflict":
                 return guard.preview(result)
-            if guard.confirmed and choice is not None:
-                self.store.db.execute('UPDATE plan_import_confirmations SET result=? WHERE token=?',
-                                      (json.dumps(result, ensure_ascii=False), confirmation_token))
+            for token in (receipt_token if receipt else None, confirmation_token if guard.confirmed else None):
+                if token:
+                    self.store.db.execute("UPDATE plan_import_confirmations SET result=? WHERE token=?",
+                                          (json.dumps(result, ensure_ascii=False), token))
             return result
 
-    def _import_content(self, content, choice=None, *, actor=None, before_commit=None):
-        if choice not in {None, "db", "workbook"}:
-            raise ValidationError("请选择保留网页值或使用表格值。")
-        if actor is not None:
-            actor = text_field(actor, "登录用户", 100)
-            if not actor:
-                raise ValidationError("登录用户不能为空。")
-        token, exported, values, entries = self._parse(content)
+    def _import_content(self, parsed, choice=None, *, actor=None, receipt_month=None, before_commit=None):
+        token, exported, values, entries = parsed
         if exported.get("_plain_model_table"):
             from .model_import import import_model_table
             with self.store.lock:
                 result = import_model_table(self.store, entries, choice=choice, actor=actor,
-                                            fingerprint=exported["_plain_model_table"], before_commit=before_commit)
+                                            fingerprint=exported["_plain_model_table"], before_commit=before_commit,
+                                            receipt_month=receipt_month)
             return result
         with self.store.lock:
             # Old downloads may still contain now-hidden summary source
@@ -638,16 +654,19 @@ class PlanRoundtrip:
             for key, value in values.items():
                 base = exported["baseline"][key]
                 pid, month, original = base["product_id"], base["month"], base["baseline_sop"]
-                if value == original and not exported.get("_model_only"):
+                historical = month < self.store.clock().astimezone(TZ).strftime("%Y-%m")
+                if historical and value is None:
+                    continue
+                if not historical and value == original and not exported.get("_model_only"):
                     continue
                 if pid not in catalog:
                     raise ValidationError("文件中修改的版本已被合并或移除，请重新导出当前版本后维护。")
                 current = self.store.db.execute("SELECT * FROM plans WHERE product_id=? AND month=?", (pid, month)).fetchone()
                 current = dict(current) if current else {}
                 database = current.get("sop")
-                if value == database:
+                if value == database and (not historical or current.get("actual_receipt") == value):
                     continue
-                if database != original:
+                if database != original and database != value:
                     product = catalog.get(pid) or old_products[pid]
                     conflicts.append({"product_id": pid, "month": month, "baseline": original, "workbook": value,
                                       "database": database, "current": current or None, "cell": cells[key],
@@ -661,7 +680,7 @@ class PlanRoundtrip:
                 return {"ok": False, "status": "conflict", "conflicts": conflicts, "imported": 0, "created": 0}
             try:
                 result = self.store.import_workbook_plans({"changes": changes, "entries": entries, "choice": choice,
-                                                          "catalog_changes": exported.get("_catalog_changes", []),
+                                                          "receipt_month": receipt_month, "catalog_changes": exported.get("_catalog_changes", []),
                                                           "entry_tracking_token": token if exported.get("manifest") is not None else None,
                                                           "owner": actor or "Excel导入", "reason": "导出计划表回填", "notes": ""},
                                                           before_commit=before_commit)
