@@ -203,19 +203,19 @@ class ProductCatalogTest(unittest.TestCase):
         self.assertEqual(self.store.source_aliases()["stable-2026"], target["id"])
         self.assertEqual(len(self.store.state()["products"]), 1)
 
-    def test_binding_rejects_source_with_plan_even_null_or_shipments_atomically(self):
+    def test_binding_rejects_source_with_plan_even_null_or_receipts_atomically(self):
         target = self.store.save_products({"changes": [{"brand": "B", "model": "M", "version": "V"}]})["items"][0]
         self.plan(sop=None)
         with self.assertRaises(ValidationError):
             self.update(target["id"], version="不应写入", bind_source_id="stable-2026")
         self.assertEqual(self.product(target["id"])["version"], "V")
         self.assertEqual(self.store.source_aliases(), {})
-        self.source["products"].append({"id": "source-with-shipment", "brand": "B", "model": "N", "version": "V"})
+        self.source["products"].append({"id": "source-with-receipt", "brand": "B", "model": "N", "version": "V"})
         self.write_source()
         self.store.record_sales()
-        self.store.save_shipments({"owner": "test", "changes": [{"product_id": "source-with-shipment", "month": "2026-09", "quantity": 0}]})
+        self.store.save_receipts({"owner": "test", "changes": [{"product_id": "source-with-receipt", "month": "2026-09", "quantity": 0}]})
         with self.assertRaises(ValidationError):
-            self.update(target["id"], bind_source_id="source-with-shipment")
+            self.update(target["id"], bind_source_id="source-with-receipt")
         self.assertEqual(self.store.source_aliases(), {})
 
     def test_binding_rejects_repeated_chained_or_overlapping_sources(self):
@@ -250,7 +250,7 @@ class ProductCatalogTest(unittest.TestCase):
         self.assertEqual(self.product()["revision"], result["revision"])
 
     def test_manual_lifecycle_does_not_pollute_past_matching(self):
-        self.store.save_shipments({"owner": "test", "changes": [{"product_id": "stable-2026", "month": "2026-09", "quantity": 100}]})
+        self.store.save_receipts({"owner": "test", "changes": [{"product_id": "stable-2026", "month": "2026-09", "quantity": 100}]})
         before = self.store.matching("2026-09")
         created = self.store.save_products({"changes": [{"brand": "B", "model": "Future", "version": "V"}]})["items"][0]
         self.assertEqual(created["start_month"], "2026-10")

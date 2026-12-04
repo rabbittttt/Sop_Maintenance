@@ -1,4 +1,4 @@
-"""Model-month shipment actuals shared by planning and matching."""
+"""Model-month receipt actuals shared by planning and matching."""
 import json
 import uuid
 
@@ -27,7 +27,7 @@ def actuals(store, sales, month=None):
     by_id = {p["id"]: p for ps in groups.values() for p in ps}
     versions, totals = {}, {}
     months = set()
-    query = """SELECT MAX(id) AS id, entity, month, product_id, after_json FROM events WHERE (entity='shipment' OR
+    query = """SELECT MAX(id) AS id, entity, month, product_id, after_json FROM business_events WHERE (entity='receipt' OR
         (entity='plan' AND reason='按实际入库量修正' AND month < substr(recorded_at,1,7)
          AND (json_extract(after_json,'$.actual_receipt') IS NOT NULL OR
               json_extract(after_json,'$.sop') IS NOT json_extract(before_json,'$.sop'))))"""
@@ -87,7 +87,7 @@ def save_models(store, body):
                 raise ValidationError("未找到对应的车型年款，请刷新后核对。")
             anchor = min(groups[key], key=lambda p: (not is_model_plan(p), p["id"]))
             normalized.append({**item, "product_id": anchor["id"]})
-        prepared, owner, _, _ = store._changes({**body, "changes": normalized}, "shipment", products=catalog)
+        prepared, owner, _, _ = store._changes({**body, "changes": normalized}, "receipt", products=catalog)
         store.db.execute("BEGIN IMMEDIATE")
         try:
             baseline = actuals(store, sales)

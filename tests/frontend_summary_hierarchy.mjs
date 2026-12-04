@@ -23,7 +23,7 @@ const initial={current_month:month,plan_end:'2027-12',months:[month],now:'2026-1
   plans:[{product_id:parent.id,month,sop:null,auto_sop:80,auto_partial:false,revision:2},
     {product_id:derived.id,month,sop:40,read_only:true,revision:0},{product_id:standalone.id,month,sop:30,revision:1}],
   sales:[{product_id:derived.id,month,metric:'locked_orders',value:6}],
-  model_sales:[{generation:summary,month,metric:'locked_orders',value:1000}],shipments:[],
+  model_sales:[{generation:summary,month,metric:'locked_orders',value:1000}],receipts:[],
   generation_members:{products:members,
     plans:[{product_id:'member-total',month,sop:50,revision:5},{product_id:'a1',month,sop:10,revision:6},
       {product_id:'a2',month,sop:20,revision:7},{product_id:'b1',month,sop:30,revision:8}],

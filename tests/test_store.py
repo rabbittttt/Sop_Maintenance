@@ -39,8 +39,8 @@ class StoreTest(unittest.TestCase):
     def save(self, *changes):
         return self.store.save_plans({"changes": list(changes), "owner": "Test Owner", "reason": "test"})
 
-    def ship(self, pid="a", value=100, month="2026-10", status="settled", revision=0, source="SP", batch=""):
-        return self.store.save_shipments({"owner": "Test Owner", "changes": [{"product_id": pid, "month": month,
+    def receive(self, pid="a", value=100, month="2026-10", status="settled", revision=0, source="SP", batch=""):
+        return self.store.save_receipts({"owner": "Test Owner", "changes": [{"product_id": pid, "month": month,
             "quantity": value, "status": status, "source": source, "batch": batch, "revision": revision}]})
 
     def finish_month(self):
@@ -97,7 +97,7 @@ class StoreTest(unittest.TestCase):
             VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<2000)
             INSERT INTO events(entity,action,product_id,month,entity_key,before_json,
                 after_json,owner,reason,notes,recorded_at)
-            SELECT 'shipment','update',product_id,month,entity_key,NULL,'{}',owner,
+            SELECT 'receipt','update',product_id,month,entity_key,NULL,'{}',owner,
                 reason,notes,recorded_at FROM events,seq WHERE entity='plan'""")
         self.assertEqual(len(self.store.history()["items"]), 2000)
         filtered = self.store.history("a", "2026-10", "plan")["items"]
@@ -196,12 +196,24 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(items[1]["changed_fields"], ["forecast", "sop"])
         self.assertEqual((items[1]["sop_before"], items[1]["sop_after"]), (None, 0))
 
+    def test_archived_receipt_keeps_its_original_payload(self):
+        rows = [{"product_id": "a", "month": "2026-10", "quantity": 0}]
+        original = json.dumps({"shipments": rows})
+        snapshot_id = self.store.db.execute("""INSERT INTO snapshots
+            (business_date,cutoff_at,created_at,kind,label,plan_count,payload) VALUES (?,?,?,?,?,0,?)""",
+            ("2026-10-01", stamp(self.current), stamp(self.current), "manual", "archive", original)).lastrowid
+        snapshot = self.store.get_snapshot(snapshot_id)
+        self.assertEqual(snapshot["receipts"], rows)
+        self.assertNotIn("shipments", snapshot)
+        self.assertEqual(self.store.db.execute("SELECT payload FROM snapshots WHERE id=?",
+                                               (snapshot_id,)).fetchone()[0], original)
+
     def test_matching_aggregates_before_ratio_and_requires_all_weeks(self):
         self.save(self.plan(sop=200), self.plan(pid="b", sop=20))
         confirm_month(self.store, "2026-10")
         self.finish_month()
-        self.ship(value=100)
-        self.ship(pid="b", value=60)
+        self.receive(value=100)
+        self.receive(pid="b", value=60)
         result = self.store.matching("2026-10", brand="A")
         self.assertEqual(result["zero_week"], "2026-10-04")
         self.assertEqual(result["rows"][0]["business_date"], "2026-07-05")
@@ -218,22 +230,22 @@ class StoreTest(unittest.TestCase):
         no_actual = self.store.matching("2026-10", product_id="a")
         self.assertIsNone(no_actual["actual"])
         self.assertIsNone(no_actual["score"])
-        self.ship(value=0)
+        self.receive(value=0)
         both_zero = self.store.matching("2026-10", product_id="a")
         self.assertIsNone(both_zero["score"])
         self.assertTrue(all(row["status"] == "undefined_zero" for row in both_zero["rows"]))
-        self.ship(value=50, revision=1, status="pending")
+        self.receive(value=50, revision=1, status="pending")
         self.assertEqual(self.store.matching("2026-10", product_id="a")["actual_status"], "pending")
-        self.ship(value=50, revision=2, status="corrected", source="IoC", batch="latest")
+        self.receive(value=50, revision=2, status="corrected", source="IoC", batch="latest")
         zero_plan = self.store.matching("2026-10", product_id="a")
         self.assertEqual(zero_plan["score"], 0)
-        self.assertEqual(len(self.store.state()["shipments"]), 1)
-        self.assertEqual(self.store.state()["shipments"][0]["source"], "IoC")
-        self.assertEqual(len([e for e in self.store.history()["items"] if e["entity"] == "shipment"]), 3)
+        self.assertEqual(len(self.store.state()["receipts"]), 1)
+        self.assertEqual(self.store.state()["receipts"][0]["source"], "IoC")
+        self.assertEqual(len([e for e in self.store.history()["items"] if e["entity"] == "receipt"]), 3)
         aggregate_missing = self.store.matching("2026-10", brand="A")
         self.assertIsNone(aggregate_missing["score"])
         self.assertIsNone(aggregate_missing["actual"])
-        self.ship(pid="b", value=1)
+        self.receive(pid="b", value=1)
         missing_plan = self.store.matching("2026-10", product_id="b")
         self.assertEqual(missing_plan["rows"][0]["status"], "missing_plan")
         self.assertIsNone(missing_plan["score"])
@@ -254,7 +266,7 @@ class StoreTest(unittest.TestCase):
         self.save(self.plan(sop=100))
         confirm_month(self.store, "2026-10")
         self.current = datetime(2026, 10, 15, tzinfo=TZ)
-        self.ship(value=100)
+        self.receive(value=100)
         unfinished = self.store.matching("2026-10", product_id="a")
         self.assertEqual(unfinished["actual_status"], "in_progress")
         self.assertEqual(unfinished["complete_weeks"], 14)
@@ -289,7 +301,7 @@ class StoreTest(unittest.TestCase):
             if rev == 5:  # The last operation on page one contains two cells.
                 changes.append({**self.plan(pid="b", sop=7), "reason": "补录"})
             self.save(*changes)
-        self.ship(value=0)
+        self.receive(value=0)
         first = list_operations(self.store, "plan")
         self.assertEqual(first["remaining_pages"], 2)
         self.assertEqual(len(first["items"]), 50)
@@ -303,7 +315,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(len(rest["items"]), 5)
         self.assertEqual(rest["items"][-1]["detail"], "SOP计划量 — → 0")
         self.assertIsNone(rest["next_cursor"])
-        self.assertIn("实际发货量 — → 0", list_operations(self.store, "shipment")["items"][0]["detail"])
+        self.assertIn("实际入库量 — → 0", list_operations(self.store, "receipt")["items"][0]["detail"])
         self.assertTrue(list_operations(self.store, "catalog")["items"])
         self.assertEqual(list_operations(self.store, "reconcile")["remaining_pages"], 0)
         self.assertEqual(list_operations(self.store, "reconcile")["items"], [])

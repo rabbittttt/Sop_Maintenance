@@ -1,6 +1,6 @@
 const operationLogEntities = [
   ['', '全部操作'], ['plan', 'SOP计划'], ['demand', '要货计划'],
-  ['shipment', '实际发货'], ['catalog', '车型与版本'], ['committee', '计委决策'], ['reconcile', '资料对账']
+  ['receipt', '实际入库量'], ['catalog', '车型与版本'], ['committee', '计委决策'], ['reconcile', '资料对账']
 ];
 let operationLogCursors = [''];
 let operationLogRequest = 0;

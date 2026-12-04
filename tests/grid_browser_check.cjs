@@ -41,7 +41,7 @@ function fixture(mode='detail') {
       {product_id:'x2',month:'2026-08',metric:'locked_orders',value:45,source_id:r7Source.id,source_cell:'D20',source_row:20}],
     model_sales:[{brand:'智界',model:'R7',generation:'智界 R7 2026款',month:'2026-08',
       metric:'locked_orders',value:70,source_id:r7Source.id,source_cell:'D8'}],
-    shipments:[],history_months:['2026-07','2026-08','2026-09']};
+    receipts:[],history_months:['2026-07','2026-08','2026-09']};
   if(mode==='summary'){
     const ids=new Set(members.map(member=>member.id));
     data.generation_members={

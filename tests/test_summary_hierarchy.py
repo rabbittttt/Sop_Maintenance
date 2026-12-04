@@ -177,7 +177,7 @@ class SummaryHierarchyTest(unittest.TestCase):
         self.store.ensure_daily_snapshots()
         self.save(parent["id"], 100, "2026-11")
         self.current = datetime(2026, 12, 1, 12, tzinfo=TZ)
-        self.store.save_shipments({"owner": "actual", "changes": [
+        self.store.save_receipts({"owner": "actual", "changes": [
             {"product_id": pid, "month": "2026-11", "quantity": value, "status": "settled", "source": "SP", "batch": "", "revision": 0}
             for pid, value in [(parent["id"], 60), ("old", 5), ("new", 7)]]})
         result = self.store.matching("2026-11", model=parent["model"])
@@ -203,7 +203,7 @@ class SummaryHierarchyTest(unittest.TestCase):
         self.assertEqual(next(row["sop"] for row in original["plans"] if row["product_id"] == parent["id"] and row["month"] == "2026-11"), 30)
         self.assertEqual(original["generation_rules"]["groups"][self.group], ["智界 R7 2025款", "智界 R7 2026款"])
         self.current = datetime(2026, 12, 1, 12, tzinfo=TZ)
-        self.store.save_shipments({"owner": "actual", "changes": [{"product_id": parent["id"], "month": "2026-11", "quantity": 30, "status": "settled", "source": "SP", "batch": "", "revision": 0}]})
+        self.store.save_receipts({"owner": "actual", "changes": [{"product_id": parent["id"], "month": "2026-11", "quantity": 30, "status": "settled", "source": "SP", "batch": "", "revision": 0}]})
         result = self.store.matching("2026-11", model=parent["model"])
         self.assertEqual(result["rows"][-1]["plan"], 30)
         self.assertEqual(result["rows"][-1]["match"], 100)

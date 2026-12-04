@@ -7,7 +7,7 @@ const element=()=>({innerHTML:'',textContent:'',value:'',focus(){},setAttribute(
 for(const selector of ['#app','#grid-error','#current-time','#page-title','#owner-btn','#edit-dialog'])nodes.set(selector,element());
 const initial={current_month:'2026-10',plan_end:'2027-12',now:'2026-10-30T12:00:00+08:00',meta:{},
  settings:{generation_mode:'summary'},generation_view:{mode:'summary',hierarchy:true,rule_signature:'rule'},
- products:[{id:'known',brand:'享界',model:'已有车型 2026款',version:'Max',active:true,revision:1}],plans:[],sales:[],model_sales:[],shipments:[],
+ products:[{id:'known',brand:'享界',model:'已有车型 2026款',version:'Max',active:true,revision:1}],plans:[],sales:[],model_sales:[],receipts:[],
  generation_members:{products:[],plans:[],sales:[],model_sales:[],groups:[]},workbook_sync:{status:'absent'}};
 let serverState=structuredClone(initial),result;
 const context=vm.createContext({initial:structuredClone(initial),

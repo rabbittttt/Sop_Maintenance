@@ -6,7 +6,7 @@ from functools import lru_cache
 from .store import ValidationError
 
 PAGE_SIZE = 50
-EVENT_NAMES = {"plan": "SOP计划", "demand": "要货计划", "shipment": "发货实绩"}
+EVENT_NAMES = {"plan": "SOP计划", "demand": "要货计划", "receipt": "入库实绩"}
 ENTITIES = {*EVENT_NAMES, "catalog", "committee", "reconcile"}
 STATUSES = {"pending": "待结算", "settled": "已结算", "corrected": "已更正"}
 
@@ -14,6 +14,8 @@ STATUSES = {"pending": "待结算", "settled": "已结算", "corrected": "已更
 def _decode_cursor(value):
     try:
         stamp, entity, entry, batch = json.loads(value)
+        if entity == "shipment":
+            entity = "receipt"
         if (not isinstance(stamp, str) or len(stamp) > 50 or entity not in ENTITIES
                 or type(entry) is not int or not 0 < entry < 2**63
                 or not isinstance(batch, str) or len(batch) > 128):
@@ -33,9 +35,9 @@ def _page_keys(db, entity, cursor):
             e.operation_id, e.owner, COALESCE(e.operation_id,
                 CASE WHEN legacy.first_id IS NULL THEN 'event:' || e.id
                      ELSE 'legacy:' || legacy.first_id END) AS group_key
-            FROM events e LEFT JOIN (
+            FROM business_events e LEFT JOIN (
                 SELECT recorded_at, entity, owner, MIN(id) AS first_id
-                FROM events WHERE operation_id IS NULL
+                FROM business_events WHERE operation_id IS NULL
                 GROUP BY recorded_at, entity, owner
                 HAVING COUNT(*) > 1 AND COUNT(DISTINCT entity_key) = COUNT(*)
             ) legacy ON e.operation_id IS NULL AND e.recorded_at = legacy.recorded_at
@@ -82,7 +84,7 @@ def _event(row, catalog_at):
         subject = product.get("name") or row["product_id"]
     fields = {"plan": [("actual_receipt", "实际入库量"), ("sop", "SOP计划量"), ("forecast", "预测销量"), ("notes", "备注")],
               "demand": [("quantity", "要货计划量")],
-              "shipment": [("quantity", "实际发货量"), ("status", "结算状态"), ("source", "来源"), ("batch", "批次")]}
+              "receipt": [("quantity", "实际入库量"), ("status", "结算状态"), ("source", "来源"), ("batch", "批次")]}
     changes = []
     for field, label in fields[entity]:
         old, new = before.get(field), after.get(field)
@@ -159,7 +161,7 @@ def _operation(db, key, entity_filter, catalog_at, snapshot):
             if entity_filter:
                 where += " AND entity=?"
                 args += (entity_filter,)
-        events = db.execute(f"SELECT * FROM events WHERE {where} ORDER BY id", args)
+        events = db.execute(f"SELECT * FROM business_events WHERE {where} ORDER BY id", args)
         values.extend(_event(row, catalog_at) for row in events)
     for member_kind, table in (("catalog", "catalog_versions"), ("committee", "committee_decisions")):
         if member_kind in kinds:
@@ -182,6 +184,8 @@ def _operation(db, key, entity_filter, catalog_at, snapshot):
 
 
 def list_operations(store, entity=None, cursor=None):
+    if entity == "shipment":
+        entity = "receipt"
     if entity and entity not in ENTITIES:
         raise ValidationError("未知的操作类型。")
     if cursor and len(cursor) > 512:

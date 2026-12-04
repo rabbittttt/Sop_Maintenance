@@ -62,7 +62,7 @@ class SummaryCatalogTest(unittest.TestCase):
             self.store.update_settings({"generation_mode": "detail"})
             self.store.save_plans({"owner": "test", "changes": [
                 {**plan, "forecast": None, "revision": 0} for plan in PLANS]})
-            self.store.save_shipments({"owner": "test", "changes": [
+            self.store.save_receipts({"owner": "test", "changes": [
                 {"product_id": p["id"], "month": "2026-10", "quantity": i+1, "status": "settled",
                  "source": "SP", "batch": "", "revision": 0} for i, p in enumerate(PRODUCTS)]})
 
@@ -74,7 +74,7 @@ class SummaryCatalogTest(unittest.TestCase):
         state = self.store.state()
         self.assertEqual({p["id"] for p in state["products"]}, {"a", "b", "manual"})
         self.assertEqual({p["product_id"] for p in state["plans"]}, {"a", "b", "manual"})
-        self.assertEqual({p["product_id"] for p in state["shipments"]}, {"a", "b", "manual"})
+        self.assertEqual({p["product_id"] for p in state["receipts"]}, {"a", "b", "manual"})
         self.assertEqual(sum(p["value"] for p in state["sales"]), 300)
         self.assertEqual(sum(p["value"] for p in state["model_sales"]), 300)
         self.assertEqual(self.store.matching("2026-10")["product_count"], 3)

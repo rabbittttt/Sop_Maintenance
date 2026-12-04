@@ -11,7 +11,7 @@ const initial={current_month:'2026-10',plan_end:'2027-12',now:'2026-10-29',meta:
     {id:'sum',brand:'智界',model:'合计 2026款',version:'Max',read_only:true,revision:0}],
   plans:[{product_id:'a',month:'2026-10',sop:10,forecast:88,revision:4},{product_id:'b',month:'2026-10',sop:20,revision:5},{product_id:'b',month:'2027-12',sop:null,revision:6},
     {product_id:'a',month:'2026-09',sop:15,revision:3}],
-  sales:[],model_sales:[],shipments:[],workbook_sync:{status:'absent'}};
+  sales:[],model_sales:[],receipts:[],workbook_sync:{status:'absent'}};
 let response=async()=>({ok:true,status:200,json:async()=>({ok:true,saved_count:1,created_count:1,deactivated_count:1})});
 const account='CORP\\operator',hiddenKey=`sop-hidden-rows-v1:${encodeURIComponent(account.toLowerCase())}`;
 const savedViews={views:[],active:''};

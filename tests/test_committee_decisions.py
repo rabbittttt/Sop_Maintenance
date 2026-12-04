@@ -155,11 +155,11 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual(updated["amounts"], detail["amounts"])
         self.assertEqual(weeks()[-1]["decision_ids"], [other["id"]])
 
-    def test_shipment_import_and_sop_receipt_share_model_month(self):
+    def test_receipt_import_and_sop_receipt_share_model_month(self):
         self.now = datetime(2027, 1, 1, tzinfo=TZ)
         model = "R7 2026款"
         def row():
-            return next(r for r in self.store.state()["shipment_actuals"]
+            return next(r for r in self.store.state()["receipt_actuals"]
                         if (r["model_key"], r["month"]) == (self.older_r7, self.target))
 
         self.assertIsNone(self.store.matching(self.target, model=model)["actual"])
@@ -172,12 +172,12 @@ class CommitteeDecisionsTest(unittest.TestCase):
                   "quantity":0, "source":"IoC", "status":"settled", "batch":"Dec"}
         another = {**change, "model_key":self.s9, "quantity":17, "revision":0}
         body = {"scope":"model","owner":"Test","changes":[change,another]}
-        self.assertEqual(self.store.save_shipments(body)["saved_count"], 2)
+        self.assertEqual(self.store.save_receipts(body)["saved_count"], 2)
         self.assertEqual(row()["quantity"], 0)
         self.assertEqual(self.store.matching(self.target, model=model)["actual"], 0)
         with self.assertRaises(ConflictError):
-            self.store.save_shipments({**body, "changes":[{**another,"revision":next(r["revision"] for r in
-                self.store.state()["shipment_actuals"] if r["model_key"]==self.s9),"quantity":777},change]})
+            self.store.save_receipts({**body, "changes":[{**another,"revision":next(r["revision"] for r in
+                self.store.state()["receipt_actuals"] if r["model_key"]==self.s9),"quantity":777},change]})
         self.assertEqual(self.store.matching(self.target, model="S9 2026款")["actual"], 17)
 
     def test_latest_scope_only_replaces_its_models_in_the_same_period_and_level(self):

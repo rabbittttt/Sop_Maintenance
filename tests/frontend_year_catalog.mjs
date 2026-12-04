@@ -24,7 +24,7 @@ const initial={current_month:'2026-10',plan_end:'2027-12',meta:{},settings:{gene
     {id:'old',brand:'享界',model:'S9 2025款',catalog_model:'S9',version:'Max',source_generation:'享界 S9 2025款',revision:1},
     {id:'new',brand:'享界',model:'S9 2026款',catalog_model:'S9',version:'Max',source_generation:'享界 S9 2026款',revision:2},
     {id:'beta',brand:'享界',model:'S9 2026款',catalog_model:'S9 BETA',version:'Ultra',source_generation:'享界 S9 BETA 2026款',revision:3},
-  ],plans:[],sales:[],model_sales:[],shipments:[],workbook_sync:{status:'absent'}};
+  ],plans:[],sales:[],model_sales:[],receipts:[],workbook_sync:{status:'absent'}};
 const context=vm.createContext({document,localStorage:{getItem:()=>null,setItem(){}},initial,
   openForm,request:async(path,body)=>{requests.push({path,body:JSON.parse(JSON.stringify(body))});return{};}});
 import {dashboardSource as source} from './dashboard_source.mjs';

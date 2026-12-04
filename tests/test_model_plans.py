@@ -66,7 +66,7 @@ class ModelPlansTest(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "一条车型总量"):
             self.store.save_products({"changes": [{"brand": "智界", "model": "A 2026款", "version": MODEL_PLAN_LABEL}]})
 
-    def test_matching_uses_frozen_model_total_and_version_shipments(self):
+    def test_matching_uses_frozen_model_total_and_version_receipts(self):
         pid = self.create_model()
         self.store.save_grid_batch(self.body(changes=[
             {"product_id": p, "month": "2026-11", "sop": value, "revision": 0} for p, value in [("a", 10), (pid, 100)]]))
@@ -76,7 +76,7 @@ class ModelPlansTest(unittest.TestCase):
         self.store.save_grid_batch(self.body(changes=[{"product_id": pid, "month": "2026-11", "sop": 200,
                                                        "revision": self.plan(pid, "2026-11")["revision"]}]))
         self.store.clock = lambda: datetime(2026, 12, 1, 12, tzinfo=TZ)
-        self.store.save_shipments({"owner": "test", "changes": [{"product_id": "a", "month": "2026-11",
+        self.store.save_receipts({"owner": "test", "changes": [{"product_id": "a", "month": "2026-11",
             "quantity": 80, "status": "settled", "source": "SP", "batch": "test", "revision": 0}]})
         result = self.store.matching("2026-11", model="A 2026款")
         self.assertEqual(result["actual"], 80)

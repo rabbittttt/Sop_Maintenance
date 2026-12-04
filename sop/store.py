@@ -237,6 +237,12 @@ class SOPStore:
                 self.db.execute(f"ALTER TABLE {ledger} ADD COLUMN operation_id TEXT")
             self.db.execute(f"CREATE INDEX IF NOT EXISTS {ledger}_operation ON {ledger}(operation_id) "
                             "WHERE operation_id IS NOT NULL")
+        # Present historical audit entries under the current name without rewriting the ledger.
+        self.db.execute("CREATE TEMP VIEW IF NOT EXISTS receipts AS SELECT * FROM main.shipments")
+        self.db.execute("""CREATE TEMP VIEW IF NOT EXISTS business_events AS
+            SELECT id, CASE entity WHEN 'shipment' THEN 'receipt' ELSE entity END AS entity,
+                action, product_id, month, entity_key, before_json, after_json, owner,
+                reason, notes, recorded_at, operation_id FROM events""")
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(product_catalog)")}
         for name, definition in (("start_month", "TEXT"), ("end_month", "TEXT"), ("source_generations_json", "TEXT NOT NULL DEFAULT '[]'")):
             if name not in columns:
@@ -465,7 +471,7 @@ class SOPStore:
         if "generation_members" in result:
             member_ids = {p["id"] for p in result["generation_members"]["products"]}
             result["generation_members"]["plans"] = [dict(row) for row in self.db.execute("SELECT * FROM plans ORDER BY product_id,month") if row["product_id"] in member_ids]
-            result["generation_members"]["shipments"] = [dict(row) for row in self.db.execute("SELECT * FROM shipments ORDER BY product_id,month") if row["product_id"] in member_ids]
+            result["generation_members"]["receipts"] = [dict(row) for row in self.db.execute("SELECT * FROM receipts ORDER BY product_id,month") if row["product_id"] in member_ids]
         return result
 
     def view_plans(self, sales=None):
@@ -611,7 +617,7 @@ class SOPStore:
             for row in self.db.execute("SELECT payload FROM sales_versions ORDER BY id DESC"):
                 for product in json.loads(row["payload"]).get("products", []):
                     candidates.setdefault(product["id"], product)
-            for row in self.db.execute("SELECT product_id FROM plans UNION SELECT product_id FROM shipments"):
+            for row in self.db.execute("SELECT product_id FROM plans UNION SELECT product_id FROM receipts"):
                 if row["product_id"] not in candidates and row["product_id"] not in existing:
                     candidates[row["product_id"]] = {"id": row["product_id"], "brand": "历史产品", "model": row["product_id"], "version": "待确认版本"}
         # A newly observed source may complete a single, previously manual identity.
@@ -690,7 +696,7 @@ class SOPStore:
                     or target.get("source_ids") or not target["id"].startswith("manual_")):
                 continue
             used = (self.db.execute("SELECT 1 FROM plans WHERE product_id=? LIMIT 1", (source_id,)).fetchone()
-                    or self.db.execute("SELECT 1 FROM shipments WHERE product_id=? LIMIT 1", (source_id,)).fetchone()
+                    or self.db.execute("SELECT 1 FROM receipts WHERE product_id=? LIMIT 1", (source_id,)).fetchone()
                     or self.db.execute("SELECT 1 FROM events WHERE product_id=? LIMIT 1", (source_id,)).fetchone())
             if not used:
                 bindings[source_id] = target["id"]
@@ -801,10 +807,10 @@ class SOPStore:
                     if binding in aliases or binding in aliases.values() or binding in pending_bindings or binding in seen or pid in pending_bindings:
                         raise ValidationError("来源已关联或本次请求存在交叉关联，请逐条核对。")
                     used = (self.db.execute("SELECT 1 FROM plans WHERE product_id=? LIMIT 1", (binding,)).fetchone()
-                            or self.db.execute("SELECT 1 FROM shipments WHERE product_id=? LIMIT 1", (binding,)).fetchone()
-                            or self.db.execute("SELECT 1 FROM events WHERE product_id=? AND entity IN ('plan','shipment') LIMIT 1", (binding,)).fetchone())
+                            or self.db.execute("SELECT 1 FROM receipts WHERE product_id=? LIMIT 1", (binding,)).fetchone()
+                            or self.db.execute("SELECT 1 FROM business_events WHERE product_id=? AND entity IN ('plan','receipt') LIMIT 1", (binding,)).fetchone())
                     if used:
-                        raise ValidationError("该来源已填写计划或出货记录，不能关联；请先核对，系统不会自动迁移数量。")
+                        raise ValidationError("该来源已填写计划或入库记录，不能关联；请先核对，系统不会自动迁移数量。")
                     if before:
                         prior = self._catalog_product(before)
                         for field in ("brand", "model", "version"):
@@ -854,7 +860,7 @@ class SOPStore:
     def state(self):
         from . import committee
         from . import demand
-        from .shipment_actuals import actuals
+        from .receipt_actuals import actuals
 
         with self.lock:
             self.ensure_daily_snapshots()
@@ -874,9 +880,9 @@ class SOPStore:
             plans = self.view_plans(data)
             data.update({
                 **demand.state(self),
-                "shipment_actuals": list(actuals(self, data).values()),
+                "receipt_actuals": list(actuals(self, data).values()),
                 "plans": plans,
-                "shipments": [dict(row) for row in self.db.execute("SELECT * FROM shipments ORDER BY product_id,month,source,batch") if row["product_id"] in visible_ids],
+                "receipts": [dict(row) for row in self.db.execute("SELECT * FROM receipts ORDER BY product_id,month,source,batch") if row["product_id"] in visible_ids],
                 "settings": settings, "now": stamp(current), "current_month": month, "plan_end": end,
                 "months": month_range(month, end),
                 "history_months": [month_add(month, offset) for offset in (-3, -2, -1)],
@@ -938,7 +944,7 @@ class SOPStore:
                 source = change.get("source", "SP")
                 status = change.get("status", "settled")
                 if source not in {"SP", "IoC"} or status not in {"settled", "pending", "corrected"}:
-                    raise ValidationError("实际出货来源或结算状态不正确。")
+                    raise ValidationError("实际入库来源或结算状态不正确。")
                 batch = text_field(change.get("batch", ""), "批次", 100)
                 row.update(quantity=quantity(change.get("quantity"), False), source=source, status=status, batch=batch)
                 key = (pid, month)
@@ -1068,11 +1074,11 @@ class SOPStore:
         from .plan_import import import_workbook_plans
         return import_workbook_plans(self, body, before_commit=before_commit)
 
-    def save_shipments(self, body):
+    def save_receipts(self, body):
         if isinstance(body, dict) and body.get("scope") == "model":
-            from .shipment_actuals import save_models
+            from .receipt_actuals import save_models
             return save_models(self, body)
-        return self._save(body, "shipment")
+        return self._save(body, "receipt")
 
     def _save(self, body, entity):
         with self.lock:
@@ -1090,7 +1096,7 @@ class SOPStore:
 
     def _apply_changes(self, changes, entity, owner, reason, notes, *, operation_id, historical_receipt_correction=None):
         """Write validated rows inside the caller's transaction, with normal audit events."""
-        table = "plans" if entity == "plan" else "shipments"
+        table = "plans" if entity == "plan" else "shipments"  # Existing physical ledger.
         prepared, conflicts = [], []
         for key, row in changes:
             previous = self.db.execute(f"SELECT * FROM {table} WHERE product_id=? AND month=?", key).fetchone()
@@ -1123,7 +1129,7 @@ class SOPStore:
             self.db.execute(f"INSERT OR REPLACE INTO {table} ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})", [row[column] for column in columns])
             self.db.execute("""INSERT INTO events(entity,action,product_id,month,entity_key,before_json,after_json,owner,reason,notes,recorded_at,operation_id)
                              VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (
-                entity, "update" if before else "create", row["product_id"], row["month"], json.dumps(key),
+                "shipment" if entity == "receipt" else entity, "update" if before else "create", row["product_id"], row["month"], json.dumps(key),
                 json.dumps(before, ensure_ascii=False) if before else None,
                 json.dumps(row, ensure_ascii=False), owner, row.get("reason", reason), row.get("notes", notes), recorded_at, operation_id))
             saved.append(row)
@@ -1135,7 +1141,7 @@ class SOPStore:
                             for table in ("events", "catalog_versions", "settings_versions", "committee_decisions", "committee_meeting_dates"))
 
     def history(self, product_id=None, month=None, entity=None):
-        sql, args = "SELECT * FROM events WHERE 1=1", []
+        sql, args = "SELECT * FROM business_events WHERE 1=1", []
         if product_id:
             sql += " AND product_id=?"
             args.append(product_id)
@@ -1144,7 +1150,7 @@ class SOPStore:
             args.append(validate_month(month))
         if entity:
             sql += " AND entity=?"
-            args.append(entity)
+            args.append("receipt" if entity == "shipment" else entity)
         sql += " ORDER BY id DESC LIMIT 2000"
         with self.lock:
             records = []
@@ -1162,12 +1168,12 @@ class SOPStore:
         operator = "<=" if inclusive else "<"
         # Only the last value of each key survives replay. Keep first-seen key order.
         rows = self.db.execute(f"""WITH latest AS (
-            SELECT MAX(id) AS last_id, MIN(id) AS first_id FROM events
+            SELECT MAX(id) AS last_id, MIN(id) AS first_id FROM business_events
             WHERE recorded_at {operator} ? GROUP BY entity, entity_key)
             SELECT e.id,e.entity,e.entity_key,e.after_json FROM latest
-            JOIN events e ON e.id=latest.last_id ORDER BY latest.first_id""", (cutoff_text,))
+            JOIN business_events e ON e.id=latest.last_id ORDER BY latest.first_id""", (cutoff_text,))
         last_event_id = None
-        state = {"plan": {}, "shipment": {}, "demand": {}}
+        state = {"plan": {}, "receipt": {}, "demand": {}}
         for row in rows:
             last_event_id = max(last_event_id or 0, row["id"])
             state[row["entity"]][row["entity_key"]] = json.loads(row["after_json"])
@@ -1185,7 +1191,7 @@ class SOPStore:
         settings_row = self.db.execute(f"SELECT payload FROM settings_versions WHERE recorded_at {operator} ? ORDER BY recorded_at DESC,id DESC LIMIT 1", (cutoff_text,)).fetchone()
         settings = json.loads(settings_row["payload"]) if settings_row else {"bridge_m6": True, "zero_week_anchor": "month_week_majority"}
         snap_month = business_date.strftime("%Y-%m")
-        payload.update({"plans": list(state["plan"].values()), "shipments": list(state["shipment"].values()),
+        payload.update({"plans": list(state["plan"].values()), "receipts": list(state["receipt"].values()),
                         "demand_plans": list(state["demand"].values()), "settings": settings})
         rule_version = self.db.execute(f"SELECT signature,payload FROM generation_rules_versions WHERE recorded_at {operator} ? ORDER BY recorded_at DESC,id DESC LIMIT 1", (cutoff_text,)).fetchone()
         if rule_version:
@@ -1258,6 +1264,8 @@ class SOPStore:
                 raise ValidationError("快照不存在。")
             item = dict(row)
             payload = json.loads(item.pop("payload"))
+            if "shipments" in payload:
+                payload["receipts"] = payload.pop("shipments")
             item.pop("auto_key", None)
             return {"snapshot": item, **payload}
 
@@ -1277,12 +1285,12 @@ class SOPStore:
 
     def matching(self, month, brand="", model="", product_id="", zero_week_date=""):
         from .committee import _model_key, matching_plans
-        from .shipment_actuals import actuals, combined
+        from .receipt_actuals import actuals, combined
 
         validate_month(month)
         with self.lock:
             sales = self.read_sales()
-            existing_ids = {row["product_id"] for row in self.db.execute("SELECT product_id FROM plans WHERE month=? AND (forecast IS NOT NULL OR sop IS NOT NULL) UNION SELECT product_id FROM shipments WHERE month=?", (month, month))}
+            existing_ids = {row["product_id"] for row in self.db.execute("SELECT product_id FROM plans WHERE month=? AND (forecast IS NOT NULL OR sop IS NOT NULL) UNION SELECT product_id FROM receipts WHERE month=?", (month, month))}
             selection = sales["products"]
             member_products = sales.get("generation_members", {}).get("products", [])
             if product_id:

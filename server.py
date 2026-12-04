@@ -468,7 +468,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 actor = self.actor
                 if actor:
                     body = attributed_body(body, actor)
-                    if is_reconcile or path in {"/api/plans", "/api/plans/batch-edit", "/api/products", "/api/shipments"}:
+                    if is_reconcile or path in {"/api/plans", "/api/plans/batch-edit", "/api/products", "/api/receipts", "/api/shipments"}:
                         body["owner"] = actor
                 if is_reconcile:
                     self._reconcile_post(path, body)
@@ -557,8 +557,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     result = save_meeting_date(store, {**body, "owner": actor or body.get("owner")})
                 elif path == "/api/products":
                     result = store.save_products(body)
-                elif path == "/api/shipments":
-                    result = store.save_shipments(body)
+                elif path in {"/api/receipts", "/api/shipments"}:
+                    result = store.save_receipts(body)
                 elif path == "/api/settings":
                     if body.get("generation_mode") == "detail":
                         # An old browser tab must not switch every new client
