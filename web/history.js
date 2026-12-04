@@ -72,7 +72,25 @@ function renderCommitteeDecision(detail){
     const product=byId.get(row.product_id);
     return `<tr><td>${esc(committeeModelName(modelGroupKey(product)))}</td><td>${esc(product.version)}</td><td>${esc(row.month)}</td><td>${quantity(row.sop)}</td></tr>`;
   }).join('')}</tbody></table></div></details>`:'';
-  $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail"><div class="panel-head"><div><h2>${esc(decision.period)} · ${committeeLevels[decision.level]}</h2><p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div></div>${table}${details}</section>`;
+  $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail"><div class="panel-head"><div><h2>${esc(decision.period)} · ${committeeLevels[decision.level]}</h2><p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>${button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small')}</div>${table}${details}</section>`;
+}
+function editMeetingDate(){
+  const decision=currentCommitteeDecision.decision;
+  openDialog(`<form id="meeting-date-form"><h2>实际决议日期</h2><div class="form-grid">
+    <label class="field">决议日期<input name="meeting_date" type="date" value="${esc(decision.meeting_date||'')}" max="${esc(decision.recorded_at.slice(0,10))}" required></label>
+    <label class="field">维护人<input name="owner" value="${esc(access.user||owner)}" ${hasTrustedOperator()?'readonly':''} required></label>
+    </div><div class="inline-error" role="alert"></div><div class="dialog-actions">${button('取消','close-dialog')}<button type="submit" class="button primary">保存日期</button></div></form>`);
+  const form=$('#meeting-date-form');
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const save=$('button[type="submit"]',form);save.disabled=true;
+    try{
+      const detail=await api('/api/committee-decisions/meeting-date',{
+        id:decision.id,date_revision:decision.date_revision,meeting_date:form.elements.meeting_date.value,owner:form.elements.owner.value.trim()
+      });
+      closeDialog();currentCommitteeDecision=detail;await load();toast('决议日期已保存');
+    }catch(err){$('.inline-error',form).textContent=err.message;save.disabled=false;}
+  };
 }
 function openSnapshotComparison() {
   if(snapshotList.length<2)return;
@@ -120,7 +138,10 @@ async function historyPage(saved=null) {
       ${rows?`<div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
     </section>${committeeHistory(committees.items,decisionId)}</div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
   $('#open-snapshot-comparison').onclick=openSnapshotComparison;
-  if(selectedDecision){renderCommitteeDecision(currentCommitteeDecision);return;}
+  if(selectedDecision){
+    currentCommitteeDecision.decision=selectedDecision;
+    renderCommitteeDecision(currentCommitteeDecision);return;
+  }
   currentCommitteeDecision=null;
   if(snapshotId!=null&&snapshotId===currentSnapshot?.snapshot.id){renderSnapshot(currentSnapshot);return;}
   currentSnapshot=null;

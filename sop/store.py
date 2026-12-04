@@ -1132,7 +1132,7 @@ class SOPStore:
     def data_revision(self):
         with self.lock:
             return ":".join(str(self.db.execute(f"SELECT COALESCE(MAX(id),0) FROM {table}").fetchone()[0])
-                            for table in ("events", "catalog_versions", "settings_versions"))
+                            for table in ("events", "catalog_versions", "settings_versions", "committee_decisions", "committee_meeting_dates"))
 
     def history(self, product_id=None, month=None, entity=None):
         sql, args = "SELECT * FROM events WHERE 1=1", []

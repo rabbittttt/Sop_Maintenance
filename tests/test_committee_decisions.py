@@ -122,6 +122,39 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual([legacy_scope[d]["plan"] for d in ("2026-11-15", "2026-11-22")], [100, 300])
         self.assertIsNone(weeks(brand="享界")["2026-11-29"]["plan"])
 
+    def test_backfilled_october_decision_uses_meeting_sunday_and_keeps_original_record(self):
+        from sop.committee import save_meeting_date
+
+        month = "2026-10"
+        self.now = datetime(2026, 10, 2, 12, tzinfo=TZ)
+        self.store.save_grid_batch(self.body(changes=[self.edit("r7-pro", 100, month)]))
+        self.now = datetime(2026, 11, 9, 12, tzinfo=TZ)
+        request = self.confirm(level=2, scope="models", models=[self.older_r7], start_month=month, end_month=month)
+        decision = self.store.save_grid_batch(request)["committee"]
+        def weeks():
+            return self.store.matching(month, brand="智界", model="R7 2026款")["rows"]
+        self.assertTrue(all(row["status"] == "missing_decision" for row in weeks()))
+        patch = {"id":decision["id"], "meeting_date":"2026-10-04", "date_revision":0, "owner":"补录人"}
+        detail = save_meeting_date(self.store, patch)
+        self.assertEqual(detail["decision"]["recorded_at"], decision["recorded_at"])
+        self.assertEqual(detail["decision"]["owner"], decision["owner"])
+        self.assertEqual(weeks()[-1]["plan"], 100)
+        self.assertIsNone(weeks()[-2]["plan"])
+        self.assertEqual(save_meeting_date(self.store, patch), detail)
+        with self.assertRaises(ConflictError):
+            save_meeting_date(self.store, {**patch, "meeting_date":"2026-09-27"})
+        with self.assertRaises(ValidationError):
+            save_meeting_date(self.store, {**patch, "meeting_date":"2026-11-10"})
+        older = self.confirm(level=2, scope="models", models=[self.older_r7], start_month=month, end_month=month)
+        older["committee"]["meeting_date"] = "2026-09-27"
+        other = self.store.save_grid_batch(older)["committee"]
+        self.assertEqual(weeks()[-2]["decision_ids"], [other["id"]])
+        self.assertEqual(weeks()[-1]["decision_ids"], [decision["id"]])
+        updated = save_meeting_date(self.store, {**patch, "meeting_date":"2026-10-05",
+                                    "date_revision":detail["decision"]["date_revision"]})
+        self.assertEqual(updated["amounts"], detail["amounts"])
+        self.assertEqual(weeks()[-1]["decision_ids"], [other["id"]])
+
     def test_shipment_import_and_sop_receipt_share_model_month(self):
         self.now = datetime(2027, 1, 1, tzinfo=TZ)
         model = "R7 2026款"

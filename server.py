@@ -552,6 +552,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     result = store.save_plans(body)
                 elif path == "/api/plans/batch-edit":
                     result = store.save_grid_batch(body)
+                elif path == "/api/committee-decisions/meeting-date":
+                    from sop.committee import save_meeting_date
+                    result = save_meeting_date(store, {**body, "owner": actor or body.get("owner")})
                 elif path == "/api/products":
                     result = store.save_products(body)
                 elif path == "/api/shipments":

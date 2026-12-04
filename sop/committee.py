@@ -1,10 +1,11 @@
 """Scoped, immutable committee decisions captured inside a planning save."""
 
 import json
+from datetime import date
 from functools import lru_cache
 
 from .plan_scope import plan_total
-from .store import ConflictError, TZ, ValidationError, month_add, month_range, text_field, validate_month
+from .store import ConflictError, TZ, ValidationError, month_add, month_range, stamp, text_field, validate_month
 
 
 def create_schema(db):
@@ -15,6 +16,23 @@ def create_schema(db):
             brands TEXT NOT NULL, model_keys TEXT NOT NULL, model_count INTEGER NOT NULL,
             owner TEXT NOT NULL, recorded_at TEXT NOT NULL, payload TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS committee_period ON committee_decisions(period, id);
+        CREATE TABLE IF NOT EXISTS committee_meeting_dates (
+            id INTEGER PRIMARY KEY, decision_id INTEGER NOT NULL REFERENCES committee_decisions(id),
+            meeting_date TEXT NOT NULL, owner TEXT NOT NULL, recorded_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS committee_date_history ON committee_meeting_dates(decision_id,id);
+        CREATE TRIGGER IF NOT EXISTS committee_dates_no_update BEFORE UPDATE ON committee_meeting_dates
+          BEGIN SELECT RAISE(ABORT, 'Meeting date history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS committee_dates_no_delete BEFORE DELETE ON committee_meeting_dates
+          BEGIN SELECT RAISE(ABORT, 'Meeting date history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS committee_dates_no_update BEFORE UPDATE ON committee_meeting_dates
+          BEGIN SELECT RAISE(ABORT, 'Meeting date history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS committee_dates_no_delete BEFORE DELETE ON committee_meeting_dates
+          BEGIN SELECT RAISE(ABORT, 'Meeting date history is immutable'); END;
+        CREATE VIEW IF NOT EXISTS committee_dates AS
+            SELECT d.id, h.meeting_date, COALESCE(h.id,0) AS date_revision,
+                   COALESCE(h.meeting_date,substr(d.recorded_at,1,10)) AS effective_day
+            FROM committee_decisions d LEFT JOIN committee_meeting_dates h ON h.id=(
+                SELECT MAX(id) FROM committee_meeting_dates WHERE decision_id=d.id);
         CREATE TABLE IF NOT EXISTS committee_amounts (
             decision_id INTEGER NOT NULL REFERENCES committee_decisions(id),
             model_key TEXT NOT NULL, brand TEXT NOT NULL, model TEXT NOT NULL,
@@ -49,8 +67,18 @@ def plan_months(current_month, plan_end, sales, plans):
     return month_range(first_month[:4] + "-01", plan_end)
 
 
+def validate_meeting_date(value, latest_day):
+    try:
+        day = date.fromisoformat(value)
+    except (ValueError, TypeError):
+        raise ValidationError("请填写有效的实际决议日期。") from None
+    if day.isoformat() != value or value > latest_day:
+        raise ValidationError("实际决议日期须为 YYYY-MM-DD，且不能晚于原结论录入日期。")
+    return value
+
+
 def validate_request(value, store, sales, current_month, plan_end):
-    fields = {"level", "period", "scope", "brands", "model_keys", "base_revision", "start_month", "end_month"}
+    fields = {"level", "period", "meeting_date", "scope", "brands", "model_keys", "base_revision", "start_month", "end_month"}
     if not isinstance(value, dict) or set(value) - fields:
         raise ValidationError("计委决策格式无效。")
     level = value.get("level")
@@ -90,7 +118,8 @@ def validate_request(value, store, sales, current_month, plan_end):
     months = plan_months(current_month, plan_end, sales, store.view_plans(sales))
     if start_month not in months or end_month not in months:
         raise ValidationError(f"计委决策月份须在开放计划范围 {months[0]} 至 {months[-1]} 内。")
-    return {"level": level, "period": period, "scope": scope, "brands": brands, "model_keys": model_keys,
+    meeting_date = validate_meeting_date(value["meeting_date"], store.clock().astimezone(TZ).date().isoformat()) if "meeting_date" in value else None
+    return {"level": level, "period": period, "meeting_date": meeting_date, "scope": scope, "brands": brands, "model_keys": model_keys,
             "start_month": start_month, "end_month": end_month}
 
 
@@ -165,6 +194,11 @@ def capture(store, request, before, sales, owner, recorded_at, *, operation_id):
         json.dumps(request["brands"], ensure_ascii=False), json.dumps(model_keys, ensure_ascii=False),
         len(model_keys), owner, recorded_at, json.dumps(payload, ensure_ascii=False), operation_id))
     decision_id = cursor.lastrowid
+    metadata["date_revision"] = 0
+    if request["meeting_date"]:
+        metadata["date_revision"] = store.db.execute("""INSERT INTO committee_meeting_dates
+            (decision_id, meeting_date, owner, recorded_at) VALUES (?,?,?,?)""",
+            (decision_id, request["meeting_date"], owner, recorded_at)).lastrowid
     store.db.executemany("""INSERT INTO committee_amounts
         (decision_id, model_key, brand, model, month, sop) VALUES (?, ?, ?, ?, ?, ?)""",
         ((decision_id, key, products[0]["brand"], products[0]["model"], month,
@@ -174,7 +208,7 @@ def capture(store, request, before, sales, owner, recorded_at, *, operation_id):
 
 
 def matching_plans(store, month, products, cutoffs):
-    """Resolve confirmed quantities in recording order, up to each elapsed Sunday."""
+    """Use the latest meeting held by each elapsed Sunday, including backfilled dates."""
     keys = {_model_key(p) for p in products}
     keys_by_id = {p["id"]: _model_key(p) for p in products}
 
@@ -186,14 +220,15 @@ def matching_plans(store, month, products, cutoffs):
 
     latest = {}
     history = iter(store.db.execute("""
-        SELECT d.id, d.recorded_at, a.model_key, a.sop FROM committee_amounts a
+        SELECT d.id, t.effective_day, a.model_key, a.sop FROM committee_amounts a
         JOIN committee_decisions d ON d.id=a.decision_id
-        WHERE a.month=? AND d.recorded_at < ? ORDER BY d.recorded_at, d.id
-    """, (month, max(cutoffs, default=""))))
+        JOIN committee_dates t ON t.id=d.id
+        WHERE a.month=? AND t.effective_day < ? ORDER BY t.effective_day, d.recorded_at, d.id
+    """, (month, max(cutoffs, default="")[:10])))
     row = next(history, None)
     weeks = {}
     for cutoff in cutoffs:
-        while row and row["recorded_at"] < cutoff:
+        while row and row["effective_day"] < cutoff[:10]:
             key = row["model_key"]
             if key not in keys:
                 # A catalog rename retains the product IDs frozen at confirmation.
@@ -216,8 +251,9 @@ def state(store, current_period, base_revision, months):
     rows = store.db.execute("""
         SELECT level, model_key, brand, model, month, sop FROM (
           SELECT d.level, a.model_key, a.brand, a.model, a.month, a.sop,
-            ROW_NUMBER() OVER (PARTITION BY d.level, a.model_key, a.month ORDER BY d.id DESC) AS rn
+            ROW_NUMBER() OVER (PARTITION BY d.level, a.model_key, a.month ORDER BY t.effective_day DESC, d.recorded_at DESC, d.id DESC) AS rn
           FROM committee_decisions AS d JOIN committee_amounts AS a ON a.decision_id=d.id
+          JOIN committee_dates AS t ON t.id=d.id
           WHERE d.period=?
         ) WHERE rn=1 ORDER BY level, model_key, month
         """, (previous_period,))
@@ -235,8 +271,9 @@ def _metadata(row):
 def list_decisions(store):
     # Stored amount rows describe the exact coverage of old and new decisions.
     rows = store.db.execute("""SELECT d.id, d.period, d.level, d.scope, d.brands, d.model_keys, d.model_count,
-        d.owner, d.recorded_at, MIN(a.month) AS start_month, MAX(a.month) AS end_month
+        d.owner, d.recorded_at, t.meeting_date, t.date_revision, MIN(a.month) AS start_month, MAX(a.month) AS end_month
         FROM committee_decisions AS d LEFT JOIN committee_amounts AS a ON a.decision_id=d.id
+        JOIN committee_dates AS t ON t.id=d.id
         GROUP BY d.id ORDER BY d.id DESC""")
     return {"items": [_metadata(row) for row in rows]}
 
@@ -248,8 +285,9 @@ def get_decision(store, decision_id):
         raise ValidationError("计委决策编号无效。") from None
     if not 0 < decision_id <= 2**63 - 1:
         raise ValidationError("计委决策编号无效。")
-    row = store.db.execute("""SELECT id, period, level, scope, brands, model_keys, model_count, owner, recorded_at, payload
-                              FROM committee_decisions WHERE id=?""", (decision_id,)).fetchone()
+    row = store.db.execute("""SELECT d.id, period, level, scope, brands, model_keys, model_count, owner, recorded_at, payload,
+                              t.meeting_date, t.date_revision FROM committee_decisions d
+                              JOIN committee_dates t ON t.id=d.id WHERE d.id=?""", (decision_id,)).fetchone()
     if not row:
         raise ValidationError("计委决策不存在。")
     metadata = _metadata(row)
@@ -259,3 +297,28 @@ def get_decision(store, decision_id):
     months = {item["month"] for item in amounts}
     metadata.update(start_month=min(months, default=None), end_month=max(months, default=None))
     return {"decision": metadata, "amounts": amounts, **payload}
+
+
+def save_meeting_date(store, body):
+    owner = text_field(body.get("owner"), "维护人", 100)
+    base = body.get("date_revision")
+    if not owner or type(base) is not int or base < 0:
+        raise ValidationError("请填写维护人并从计委记录选择结论。")
+    with store.lock:
+        store.db.execute("BEGIN IMMEDIATE")
+        try:
+            detail = get_decision(store, body.get("id"))
+            decision = detail["decision"]
+            day = validate_meeting_date(body.get("meeting_date"), decision["recorded_at"][:10])
+            if day != decision["meeting_date"]:
+                if base != decision["date_revision"]:
+                    raise ConflictError([{"message": "实际决议日期已更新，请重新打开该记录。"}])
+                revision = store.db.execute("""INSERT INTO committee_meeting_dates
+                    (decision_id, meeting_date, owner, recorded_at) VALUES (?,?,?,?)""",
+                    (decision["id"], day, owner, stamp(store.clock()))).lastrowid
+                decision.update(meeting_date=day, date_revision=revision)
+            store.db.execute("COMMIT")
+        except Exception:
+            store.db.execute("ROLLBACK")
+            raise
+    return detail
