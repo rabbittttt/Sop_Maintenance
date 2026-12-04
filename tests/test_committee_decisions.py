@@ -118,9 +118,34 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual(rows["2026-11-15"]["decision_ids"], [initial])
         for day in ("2026-11-22", "2026-11-29"):
             self.assertEqual((rows[day]["plan"], rows[day]["decision_ids"]), (340, [initial, revised]))
-        version = weeks(product_id="r7-pro")
-        self.assertEqual([version[d]["plan"] for d in ("2026-11-15", "2026-11-22")], [80, 280])
+        legacy_scope = weeks(product_id="r7-pro")
+        self.assertEqual([legacy_scope[d]["plan"] for d in ("2026-11-15", "2026-11-22")], [100, 300])
         self.assertIsNone(weeks(brand="享界")["2026-11-29"]["plan"])
+
+    def test_shipment_import_and_sop_receipt_share_model_month(self):
+        self.now = datetime(2027, 1, 1, tzinfo=TZ)
+        model = "R7 2026款"
+        def row():
+            return next(r for r in self.store.state()["shipment_actuals"]
+                        if (r["model_key"], r["month"]) == (self.older_r7, self.target))
+
+        self.assertIsNone(self.store.matching(self.target, model=model)["actual"])
+        self.store.save_grid_batch(self.body(historical_receipt_correction="2027-01", entries=[{
+            "client_id":"total", "brand":"智界", "model":model, "plan_level":"model",
+            "plans":[{"month":self.target,"sop":120}]}]))
+        self.assertEqual((row()["quantity"], row()["source"]), (120, "SOP入库"))
+        self.assertEqual(self.store.matching(self.target, model=model)["actual"], 120)
+        change = {"model_key":self.older_r7, "month":self.target, "revision":row()["revision"],
+                  "quantity":0, "source":"IoC", "status":"settled", "batch":"Dec"}
+        another = {**change, "model_key":self.s9, "quantity":17, "revision":0}
+        body = {"scope":"model","owner":"Test","changes":[change,another]}
+        self.assertEqual(self.store.save_shipments(body)["saved_count"], 2)
+        self.assertEqual(row()["quantity"], 0)
+        self.assertEqual(self.store.matching(self.target, model=model)["actual"], 0)
+        with self.assertRaises(ConflictError):
+            self.store.save_shipments({**body, "changes":[{**another,"revision":next(r["revision"] for r in
+                self.store.state()["shipment_actuals"] if r["model_key"]==self.s9),"quantity":777},change]})
+        self.assertEqual(self.store.matching(self.target, model="S9 2026款")["actual"], 17)
 
     def test_latest_scope_only_replaces_its_models_in_the_same_period_and_level(self):
         state = self.store.state()["committee"]

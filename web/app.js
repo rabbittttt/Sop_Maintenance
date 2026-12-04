@@ -149,10 +149,10 @@ const committeeLevels = ['普通保存','一级计委','二级计委','三级计
 let bulkExpansion = {versions:null,generations:null}, rowExpansion = new Map();
 let selected = null, snapshotList = [], currentSnapshot = null;
 const expansionActions = {'expand-versions':'versions','expand-generations':'generations'};
-let planIndex = new Map(), salesIndex = new Map(), shipmentIndex = new Map();
+let planIndex = new Map(), salesIndex = new Map(), modelShipments = new Map();
 let committeeIndex = new Map(), currentCommitteeDecision = null;
 let owner = frameAccount ? '' : localStorage.getItem('sop-owner') || '';
-let matchMonth = '', matchProduct = '', activeRequest = 0;
+let matchMonth = '', activeRequest = 0;
 let generationSwitchPending = false, generationViewError = '', generationErrorKind = 'rules';
 let gridDraft=null, viewsRestored=false, viewNameDraft=null;
 const modelPlanLabel='车型总量（不分版本）';
@@ -611,7 +611,11 @@ async function api(path, body) {
 function indexData() {
   planIndex = new Map(allPlans().map(p=>[key(p.product_id,p.month),p]));
   salesIndex = new Map(allSales().map(p=>[`${key(p.product_id,p.month)}|${p.metric}`,p.value]));
-  shipmentIndex = new Map((state.shipments || []).map(p=>[key(p.product_id,p.month),p]));
+  modelShipments = new Map();
+  for(const record of state.shipment_actuals||[]){
+    if(!modelShipments.has(record.model_key))modelShipments.set(record.model_key,new Map());
+    modelShipments.get(record.model_key).set(record.month,record);
+  }
   committeeIndex = new Map((state.committee?.amounts||[]).map(r=>[
     committeeKey(r.level,r.model_key||modelGroupKey(r),r.month),r.sop,
   ]));
@@ -666,7 +670,7 @@ async function changeGenerationMode(value,control) {
   try {
     const result=await api('/api/settings',{generation_mode:value});
     if(result.ok===false)throw new Error(result.error||result.message||'代际范围切换失败');
-    model='';query='';selected=null;matchProduct='';rowExpansion.clear();
+    model='';query='';selected=null;rowExpansion.clear();
     await load();
     toast(`已切换为${generationModeLabel()}`);
   } catch(error) {
@@ -921,11 +925,24 @@ function demandRow(ps,level,visibleMonths,nameCell='',rowClass='') {
 }
 function planRow(ps,label,level,id,visibleMonths,isOpen=false) {
   const committeeLevelRows=level==='model'&&ps.length&&state.committee?visibleCommitteeLevels():[];
-  const rowSpan=(showLocks?2:1)+(showDemand?1:0)+committeeLevelRows.length;
+  const shipments=level==='model'?modelShipments.get(id):null;
+  const rowSpan=(showLocks?2:1)+(showDemand?1:0)+committeeLevelRows.length+(shipments?1:0);
   const locks=showLocks?planMetricRow(ps,label,level,id,visibleMonths,'locks',{isOpen,rowSpan}):'';
   return locks+(showDemand?planMetricRow(ps,label,level,id,visibleMonths,'demand',{isOpen,showName:!showLocks,rowSpan}):'')+
     planMetricRow(ps,label,level,id,visibleMonths,'sop',{isOpen,showName:!showLocks&&!showDemand,rowSpan})+
+    (shipments?shipmentRow(shipments,visibleMonths):'')+
     (committeeLevelRows.length?committeeRows(id,visibleMonths,committeeLevelRows):'');
+}
+function shipmentRow(records,visibleMonths){
+  const yearCell=year=>{
+    const values=yearMonths(year).map(m=>records.get(m)?.quantity).filter(v=>v!=null);
+    return `<td class="annual-total number" title="已录入月份合计">${values.length?fmt(values.reduce((a,b)=>a+b,0)):'—'}</td>`;
+  };
+  const cells=visibleMonths.map(m=>{
+    const r=records.get(m);
+    return `<td class="number" title="${esc(r?.source||'')}">${fmt(r?.quantity)}</td>${range==='rolling'&&m.endsWith('-12')?yearCell(m.slice(0,4)):''}`;
+  }).join('');
+  return `<tr class="model-row" data-plan-metric="shipment"><td class="sticky-metric">实际发货量</td>${cells}${range==='rolling'?'':yearCell(planYear)}</tr>`;
 }
 function planVersionRows(ps,visibleMonths) {
   return (showLocks?['locks','sop']:['sop']).map(field=>ps.filter(p=>!isModelPlan(p)&&!productHidden(p)).map((p,i)=>
@@ -1205,10 +1222,9 @@ function exportCSV(name,header,rows) {
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
 }
 async function matchingPage() {
-  if(matchProduct&&!products().some(p=>p.id===matchProduct))matchProduct='';
   syncProductScope();
   const request=++activeRequest;
-  const params=new URLSearchParams({month:matchMonth,brand,model,product_id:matchProduct});
+  const params=new URLSearchParams({month:matchMonth,brand,model});
   $('#app').innerHTML='<div class="loading-state" role="status">正在读取匹配率…</div>';
   let d;
   try{d=await api('/api/matching?'+params);}catch(error){
@@ -1217,16 +1233,14 @@ async function matchingPage() {
     $('[data-action="retry-matching"]').onclick=()=>matchingPage();return;
   }
   if(request!==activeRequest||page!=='matching')return;
-  const ps=products();
   $('#app').innerHTML=pageHeading('matching')+
     `<div class="plan-controls matching-controls"><div class="annual-toolbar">
       <div class="annual-filters">
         <label class="field inline-field">考核月份<input id="match-month" type="month" value="${esc(matchMonth)}"></label>
-        <label class="field inline-field">考核版本<select id="match-product">${opt('','当前范围合计',matchProduct)}${ps.map(p=>opt(p.id,`${p.model} · ${p.version}`,matchProduct)).join('')}</select></label>
       </div>
       <div class="toolbar plan-actions">${button('维护发货实绩','edit-shipments','primary')}</div>
     </div></div>`+
-    `<div class="stats matching-summary"><div class="stat-card"><div class="stat-label">综合匹配率 P${planToolIcon('target')}</div><div class="stat-number">${pct(d.score)}</div><div class="stat-foot">${esc(statusText(d.status)||'待数据齐全')}</div></div><div class="stat-card"><div class="stat-label">考核月实际发货量 Y${planToolIcon('shipment')}</div><div class="stat-number">${fmt(d.actual)}<span class="unit">辆</span></div><div class="stat-foot">${esc(statusText(d.actual_status)||'待维护')} · 来源SP / IoC</div></div><div class="stat-card"><div class="stat-label">计划周次完整度${planToolIcon('weeks')}</div><div class="stat-number">${d.complete_weeks??0}<span class="unit">/ 14</span></div></div><div class="stat-card"><div class="stat-label">提前0周 · 业务日期${planToolIcon('calendar')}</div><div class="stat-number date-number">${esc(d.zero_week||'—')}</div><div class="stat-foot">周日24:00 · 北京时间</div></div></div>`+
+    `<div class="stats matching-summary"><div class="stat-card"><div class="stat-label">综合匹配率 P${planToolIcon('target')}</div><div class="stat-number">${pct(d.score)}</div><div class="stat-foot">${esc(statusText(d.status)||'待数据齐全')}</div></div><div class="stat-card"><div class="stat-label">考核月实际发货量 Y${planToolIcon('shipment')}</div><div class="stat-number">${fmt(d.actual)}<span class="unit">辆</span></div><div class="stat-foot">${esc(statusText(d.actual_status)||'待维护')}${d.actual_source?' · '+esc(d.actual_source):''}</div></div><div class="stat-card"><div class="stat-label">计划周次完整度${planToolIcon('weeks')}</div><div class="stat-number">${d.complete_weeks??0}<span class="unit">/ 14</span></div></div><div class="stat-card"><div class="stat-label">提前0周 · 业务日期${planToolIcon('calendar')}</div><div class="stat-number date-number">${esc(d.zero_week||'—')}</div><div class="stat-foot">周日24:00 · 北京时间</div></div></div>`+
     `<section class="card"><div class="panel-head"><div><h2>14周计划与发货对照</h2><p>${shortMonth(matchMonth)} · 全月计划</p></div><div class="legend"><span><i class="legend-square sop"></i>计委确认量</span><span><i class="legend-line"></i>实际发货</span></div></div><div class="match-chart" tabindex="0" role="region" aria-label="14周计划与发货对照，可横向滚动">${matchingChart(d)}</div></section>`+
     `<section class="card page-section"><div class="panel-head"><div><h2>匹配率计算明细</h2><p>Pi = min(Y, Mi) ÷ max(Y, Mi) × 100%</p></div>${button('导出考核明细','export-match')}</div><div class="table-scroll"><table class="detail-table"><thead><tr><th>提前周次</th><th>规定取数日（24点）</th><th>采用的计委结论</th><th>计委确认量 Mi</th><th>实际发货 Y</th><th>单周匹配率</th><th>权重</th><th>加权贡献</th><th>状态</th></tr></thead><tbody>${d.rows.map(r=>`<tr><td><span class="week-label">W${r.week}</span></td><td>${r.business_date}</td><td>${r.decision_ids.map(id=>`<button class="text-button" data-match-decision="${esc(id)}">结论 #${esc(id)}</button>`).join(" ")||"—"}</td><td>${fmt(r.plan)}</td><td>${fmt(r.actual)}</td><td>${pct(r.match)}</td><td>${fmt(r.weight*100)}%</td><td>${r.contribution==null?'—':Number(r.contribution).toFixed(2)+' pp'}</td><td><span class="badge ${r.match!=null?'good':'warn'}">${esc(statusText(r.status))}</span></td></tr>`).join('')}</tbody></table></div><div class="table-footer">W13–W9：每周2%　·　W8–W5：每周7.5%　·　W4–W1：每周10%　·　W0：20%</div></section>`;
   window.currentMatching=d;
@@ -1238,16 +1252,22 @@ function matchingChart(d) {
   const x=i=>45+i*70,y=v=>height-30-v/max*(height-55);
   return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="14周计委确认量与实际发货对照"><line x1="30" x2="980" y1="150" y2="150" class="chart-baseline"/>${d.actual!=null?`<line x1="30" x2="980" y1="${y(d.actual)}" y2="${y(d.actual)}" class="chart-actual" stroke-width="2" stroke-dasharray="6 5"/><text x="970" y="${Math.max(12,y(d.actual)-8)}" text-anchor="end" class="chart-actual-label" font-size="12">发货 ${fmt(d.actual)}</text>`:''}${d.rows.map((r,i)=>`${r.plan!=null?`<rect x="${x(i)}" y="${y(r.plan)}" width="30" height="${150-y(r.plan)}" class="chart-plan" rx="5"><title>W${r.week}：${r.plan}辆</title></rect>`:''}<text x="${x(i)+15}" y="173" text-anchor="middle" class="chart-week" font-size="12">W${r.week}</text>`).join('')}</svg>`;
 }
-function editShipments(id=matchProduct||products().find(p=>!p.read_only)?.id) {
-  const p=allProducts().find(p=>p.id===id);if(!p)return toast('当前筛选没有可维护版本，请切换至单代际',true);
-  if(p.read_only)return toast('自动汇总的版本行只读，请展开单代际维护成员计划',true);
-  const r=shipmentIndex.get(key(id,matchMonth))||{};
-  openDialog(`<form id="shipment-form"><h2>维护实际发货量</h2><div class="form-grid"><label class="field full">版本<select id="ship-product">${editorOptions(id,products())}</select></label><label class="field">考核月份<input id="ship-month" type="month" value="${matchMonth}" required></label><label class="field">实际发货量（辆）<input id="ship-quantity" type="number" min="0" step="1" value="${r.quantity??''}" required></label><label class="field">来源<select id="ship-source">${['SP','IoC'].map(s=>opt(s,s,r.source||'SP')).join('')}</select></label><label class="field">结算状态<select id="ship-status">${[['pending','待结算'],['settled','已结算'],['corrected','已更正']].map(([v,l])=>opt(v,l,r.status||'pending')).join('')}</select></label><label class="field">维护人<input id="ship-owner" value="${esc(owner)}" required></label><label class="field">实绩批次<input id="ship-batch" value="${esc(r.batch||'')}" placeholder="如 SP-202609" required></label></div><div id="form-error" class="inline-error" role="alert"></div><div class="dialog-actions">${button('取消','close-dialog')}<button type="submit" class="button primary">保存实绩</button></div></form>`);
-  const refill=()=>{const r=shipmentIndex.get(key($('#ship-product').value,$('#ship-month').value))||{};$('#ship-quantity').value=r.quantity??'';$('#ship-source').value=r.source||'SP';$('#ship-status').value=r.status||'pending';$('#ship-batch').value=r.batch||''};
-  $('#ship-product').onchange=refill;$('#ship-month').onchange=refill;
-  $('#shipment-form').onsubmit=async e=>{e.preventDefault();const save=$('button[type="submit"]',e.target);save.disabled=true;try {const pid=$('#ship-product').value,m=$('#ship-month').value;
-    await api('/api/shipments',{changes:[{product_id:pid,month:m,quantity:Number($('#ship-quantity').value),source:$('#ship-source').value,status:$('#ship-status').value,batch:$('#ship-batch').value,revision:shipmentIndex.get(key(pid,m))?.revision||0}],owner:$('#ship-owner').value.trim()});owner=$('#ship-owner').value.trim();localStorage.setItem('sop-owner',owner);closeDialog();await load();toast('发货实绩已保存');
-  }catch(err){$('#form-error').textContent=err.message;save.disabled=false;}};
+async function editShipments() {
+  const catalog=new Map();
+  for(const p of allProducts().filter(p=>!p.read_only)){
+    const key=modelGroupKey(p);
+    if(!catalog.has(key))catalog.set(key,{key,brand:p.brand,model:p.model,parent_generation:p.parent_generation});
+  }
+  const models=[...catalog.values()];
+  if(!models.length)return toast('没有可维护的车型',true);
+  const initial=models.find(p=>(!brand||p.brand===brand)&&(!model||p.model===model))||models[0];
+  const {openShipmentEditor}=await import('./shipment-editor.mjs');
+  openShipmentEditor({models,initial:initial.key,records:state.shipment_actuals||[],month:matchMonth,
+    owner,esc,opt,openDialog,exportCSV,save:async body=>{
+      await api('/api/shipments',body);
+      owner=body.owner;localStorage.setItem('sop-owner',owner);
+      closeDialog();await load();toast(`已保存 ${body.changes.length} 条发货实绩`);
+    }});
 }
 let reconcilePage;
 async function renderReconcilePage() {
@@ -1472,7 +1492,6 @@ document.addEventListener('change',async e=>{
     if(e.target.id==='history-range'){historyRange=e.target.value;planning();}
     if(e.target.id==='metric-filter'){metric=e.target.value;planning();}
     if(e.target.id==='match-month'){if(!e.target.value)return;matchMonth=e.target.value;await matchingPage();}
-    if(e.target.id==='match-product'){matchProduct=e.target.value;await matchingPage();}
   }catch(err){toast(err.message,true);}
 });
 if(typeof MutationObserver!=='undefined'){const accessObserver=new MutationObserver(()=>applyAccessControls());for(const selector of ['#app','#dialog-content']){const region=$(selector);if(region)accessObserver.observe(region,{childList:true,subtree:true});}}

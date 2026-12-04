@@ -1,5 +1,5 @@
 /* The scope survives navigation. Free text is a page-local filter; a model choice
-   carries its brand and year. Matching applies a version only when selected. */
+   carries its brand and year. */
 let optionSearch = '';
 let scopeRefreshTimer;
 let productScopeControl;
@@ -28,7 +28,7 @@ function scopeChoices(available, term) {
       if (matches(product.brand, product.model))
         options.push({label, brand:product.brand, model:product.model});
     }
-    if (page === 'option-split' || isModelPlan(product)) continue;
+    if (page !== 'planning' || isModelPlan(product)) continue;
     const versionLabel = label + ' · ' + product.version;
     if (matches(product.brand, product.model, product.version))
       options.push({label:versionLabel, brand:product.brand, model:product.model, version:product.version, id:product.id});
@@ -39,10 +39,6 @@ function scopeChoices(available, term) {
 function scopeValue() {
   if (page === 'planning' && query) return model ? model + ' · ' + query : query;
   if (page === 'option-split' && optionSearch) return optionSearch;
-  if (page === 'matching' && matchProduct) {
-    const chosen = state.products.find(p => p.id === matchProduct);
-    if (chosen) return chosen.model + ' · ' + chosen.version;
-  }
   return model;
 }
 
@@ -52,7 +48,6 @@ function applyScopeChoice(choice) {
   model = choice.model;
   query = page === 'planning' ? choice.version || '' : '';
   optionSearch = '';
-  matchProduct = page === 'matching' ? choice.id || '' : '';
   selected = null;
   return renderPage();
 }
@@ -112,7 +107,7 @@ function mountProductScope(host) {
     suggest(value);
     clear.hidden = !value;
     if (page === 'matching') return;
-    model = ''; matchProduct = ''; selected = null;
+    model = ''; selected = null;
     if (page === 'option-split') { optionSearch = value; query = ''; }
     else { query = value; optionSearch = ''; }
     clearTimeout(scopeRefreshTimer);

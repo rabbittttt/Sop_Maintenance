@@ -841,6 +841,7 @@ class SOPStore:
     def state(self):
         from . import committee
         from . import demand
+        from .shipment_actuals import actuals
 
         with self.lock:
             self.ensure_daily_snapshots()
@@ -860,6 +861,7 @@ class SOPStore:
             plans = self.view_plans(data)
             data.update({
                 **demand.state(self),
+                "shipment_actuals": list(actuals(self, data).values()),
                 "plans": plans,
                 "shipments": [dict(row) for row in self.db.execute("SELECT * FROM shipments ORDER BY product_id,month,source,batch") if row["product_id"] in visible_ids],
                 "settings": settings, "now": stamp(current), "current_month": month, "plan_end": end,
@@ -1054,6 +1056,9 @@ class SOPStore:
         return import_workbook_plans(self, body, before_commit=before_commit)
 
     def save_shipments(self, body):
+        if isinstance(body, dict) and body.get("scope") == "model":
+            from .shipment_actuals import save_models
+            return save_models(self, body)
         return self._save(body, "shipment")
 
     def _save(self, body, entity):
@@ -1254,7 +1259,8 @@ class SOPStore:
         return anchor
 
     def matching(self, month, brand="", model="", product_id="", zero_week_date=""):
-        from .committee import matching_plans
+        from .committee import _model_key, matching_plans
+        from .shipment_actuals import actuals, combined
 
         validate_month(month)
         with self.lock:
@@ -1262,19 +1268,20 @@ class SOPStore:
             existing_ids = {row["product_id"] for row in self.db.execute("SELECT product_id FROM plans WHERE month=? AND (forecast IS NOT NULL OR sop IS NOT NULL) UNION SELECT product_id FROM shipments WHERE month=?", (month, month))}
             selection = sales["products"]
             member_products = sales.get("generation_members", {}).get("products", [])
-            if product_id and any(p["id"] == product_id for p in member_products):
+            if product_id:
+                chosen = next((p for p in selection + member_products if p["id"] == product_id), None)
+                if not chosen or (brand and brand != chosen["brand"]) or (model and model != chosen["model"]):
+                    raise ValidationError("没有符合筛选条件的车型。")
+                brand, model = chosen["brand"], chosen["model"]
+                if chosen.get("parent_generation"):
+                    selection = member_products
+            if model and not any(p.get("model") == model for p in selection):
                 selection = member_products
-            elif model and not any(p.get("model") == model for p in selection):
-                selection = member_products
+            amounts = actuals(self, sales, month)
             products = [p for p in selection if (not brand or p.get("brand") == brand)
-                        and (not model or p.get("model") == model) and (not product_id or p["id"] == product_id)
-                        and (p["id"] in existing_ids or ((not p.get("start_month") or month >= p["start_month"])
+                        and (not model or p.get("model") == model)
+                        and ((_model_key(p), month) in amounts or p["id"] in existing_ids or ((not p.get("start_month") or month >= p["start_month"])
                              and (not p.get("end_month") or month <= p["end_month"])))]
-            product_ids = {pid for p in products for pid in ([p["id"], *p["summary_member_product_ids"]] if "summary_member_product_ids" in p else p.get("model_member_product_ids", p.get("member_product_ids", [p["id"]])))}
-            missing_groups = {p.get("summary_generation") for p in products if p.get("missing_member_generations")}
-            def incomplete_groups(chosen):
-                covered = {p.get("summary_generation") for p in chosen if is_model_plan(p) and not p.get("read_only")}
-                return bool(missing_groups - covered)
             if not products:
                 raise ValidationError("没有符合筛选条件的产品。")
             configured = zero_week_date or self.settings().get("zero_week_anchor", "month_week_majority")
@@ -1284,23 +1291,15 @@ class SOPStore:
                 zero = sunday_before(month)
             else:
                 zero = self._validate_sunday(configured)
-            shipment_rows = [dict(r) for r in self.db.execute("SELECT * FROM shipments WHERE month=?", (month,)) if r["product_id"] in product_ids]
-            scoped_catalog = {p["id"]: p for p in sales["products"] + member_products if not p.get("read_only")}
-            raw_products = [scoped_catalog.get(p["id"], p) for p in self._catalog_items() if p["id"] in product_ids]
-            shipment_index = {}
-            for row in shipment_rows:
-                item = shipment_index.setdefault((row["product_id"], month), {"sop": 0})
-                item["sop"] += row["quantity"]
-            actual_products = effective_products(raw_products, month, shipment_index)
-            actual_ids = {p["id"] for p in actual_products}
-            covered = {r["product_id"] for r in shipment_rows}
-            actual = plan_total(actual_products, month, shipment_index) if actual_products and all(p["id"] in covered for p in actual_products) and not incomplete_groups(actual_products) else None
+            actual_record = combined([amounts.get((k, month)) for k in {_model_key(p) for p in products}])
+            actual = actual_record["quantity"]
             current_month = self.clock().astimezone(TZ).strftime("%Y-%m")
-            actual_status = "missing" if actual is None else "pending" if any(r["status"] == "pending" for r in shipment_rows if r["product_id"] in actual_ids) else "in_progress" if month >= current_month else "settled"
+            actual_status = ("missing" if actual is None else "pending" if actual_record["status"] == "pending"
+                             else "in_progress" if month >= current_month else "settled")
             days = [(week, zero - timedelta(weeks=week)) for week in range(13, -1, -1)]
             now = self.clock()
             cutoffs = [stamp(cutoff_for(day)) for _, day in days if cutoff_for(day) <= now]
-            confirmed = matching_plans(self, month, products, products[0] if product_id else None, cutoffs)
+            confirmed = matching_plans(self, month, products, cutoffs)
             rows = []
             for week, day in days:
                 cutoff = cutoff_for(day)
@@ -1322,6 +1321,7 @@ class SOPStore:
             scored = sum(r["status"] == "complete" for r in rows)
             official = scored == 14 and actual_status == "settled"
             return {"month": month, "zero_week": zero.isoformat(), "actual": actual, "actual_status": actual_status,
+                    "actual_source": actual_record["source"],
                     "complete_weeks": complete, "scored_weeks": scored,
                     "score": sum(r["contribution"] for r in rows) if official else None,
                     "status": "official" if official else "incomplete", "rows": rows,

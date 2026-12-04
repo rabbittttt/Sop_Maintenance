@@ -111,12 +111,10 @@ async function checkModuleControls(page) {
   assert.equal(matchScope.get('model'),'R7 2026款');
   await page.locator('#match-month').waitFor();
   await model.fill('Pro');
-  const version=scope.getByRole('option').filter({hasText:'Pro'}).first();
-  await version.waitFor();
-  const picked=matchRequest();
-  await version.click();
-  assert.equal(new URL((await picked).url()).searchParams.get('product_id'),'x');
-  await page.locator('#match-month').waitFor();
+  assert.equal(await scope.getByRole('option').count(),0);
+  assert.equal(await page.locator('#match-product').count(),0);
+  assert.equal(matchScope.has('product_id'),false);
+  await model.press('Escape');
   await capture('matching');
 
   await tab('资料对账').click();

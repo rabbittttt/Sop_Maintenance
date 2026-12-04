@@ -75,7 +75,7 @@ def _event(row, catalog_at):
     entity = row["entity"]
     after = json.loads(row["after_json"])
     before = json.loads(row["before_json"] or "{}")
-    if entity == "demand":
+    if entity == "demand" or after.get("scope") == "model":
         subject = " ".join((after["brand"], after["model"]))
     else:
         product = catalog_at(row["recorded_at"], row["operation_id"]).get(row["product_id"], {})

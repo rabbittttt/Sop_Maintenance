@@ -36,7 +36,7 @@ assert.equal(run("exportScope({allProducts:true})"),'全部品牌 · 全部车�
 // Mode changes serialize edits and only render the server's replacement scope.
 let release;
 post=()=>new Promise(resolve=>{release=resolve;});
-run("model='M9';query='Max';selected='member';matchProduct='member'");
+run("model='M9';query='Max';selected='member'");
 context.control=control;
 const changing=run("changeGenerationMode('summary',control)");
 assert.equal(control.disabled,true);assert.equal(app.inert,true);assert.equal(app.attrs['aria-busy'],'true');
@@ -49,7 +49,7 @@ serverState={...structuredClone(base),settings:{generation_mode:'summary'},
   plans:[{product_id:'group',month:'2026-10',sop:300}]};
 release({ok:true});await changing;
 assert.equal(control.disabled,false);assert.equal(app.inert,false);assert.equal(control.value,'summary');
-assert.equal(control.focusCount,1);assert.equal(run('model'),'');assert.equal(run('matchProduct'),'');
+assert.equal(control.focusCount,1);assert.equal(run('model'),'');
 assert.doesNotMatch(app.innerHTML,/汇总代际计划由成员单代际自动相加/);
 assert.match(app.innerHTML,/部分成员暂无销量/);
 assert.equal(run("canEditProduct(state.products[0],'2026-10')"),false);

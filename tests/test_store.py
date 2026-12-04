@@ -22,7 +22,7 @@ class StoreTest(unittest.TestCase):
         self.sales_path.write_text(json.dumps({
             "meta": {"data_through": "2026-08-18"},
             "products": [{"id": "a", "brand": "A", "model": "M", "version": "2026"},
-                         {"id": "b", "brand": "A", "model": "M", "version": "2025"}],
+                         {"id": "b", "brand": "A", "model": "N", "version": "2025"}],
             "sales": [{"product_id": "a", "month": "2026-08", "metric": "locked_orders", "value": 123}],
             "sources": [],
         }), encoding="utf-8")
