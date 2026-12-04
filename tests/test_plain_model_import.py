@@ -90,6 +90,29 @@ class PlainModelImportTest(unittest.TestCase):
         self.assertEqual(receipts(before), [])
         self.assertEqual(receipts(self.f.store.manual_snapshot('确认后')['snapshot']['id']), [0, 30])
 
+    def test_outdated_plans_only_import_current_and_future(self):
+        self.f.store.clock = lambda: datetime(2026, 12, 1, tzinfo=TZ)
+        upload = self.f.service.import_content
+        pid = self.f.model_id('Together 2026款')
+        original = self.table([['智界', 'Together 2026款', 35]])
+        token = upload(original)['confirmation_token']
+        self.assertTrue(upload(original, receipt_token=token)['ok'])
+        old_row = tuple(self.f.store.db.execute("SELECT * FROM plans WHERE product_id=? AND month='2026-10'", (pid,)).fetchone())
+        self.f.save(pid, 25, '2026-12')
+        content = self.table([['智界', 'Together 2026款', 999, 12, None, 0], ['智界', '历史车型 2026款', 5]])
+        self.assertEqual(upload(content)['status'], 'confirm_receipts')
+        conflict = upload(content, skip_history=True)
+        self.assertEqual([c['month'] for c in conflict['conflicts']], ['2026-12'])
+        result = upload(content, 'workbook', skip_history=True, confirmation_token=conflict['confirmation_token'])
+        self.assertEqual((result['imported'], result['skipped_months']), (2, ['2026-10']))
+        self.assertEqual(self.f.value(pid, '2026-12'), 12)
+        self.assertEqual(self.f.value(pid, '2027-03'), 0)
+        self.assertIsNone(self.f.model_id('历史车型 2026款'))
+        self.assertEqual(old_row, tuple(self.f.store.db.execute("SELECT * FROM plans WHERE product_id=? AND month='2026-10'", (pid,)).fetchone()))
+        revision = self.f.store.data_revision()
+        self.assertEqual(upload(original, skip_history=True)['imported'], 0)
+        self.assertEqual(self.f.store.data_revision(), revision)
+
     def test_receipt_confirmation_is_independent_from_overwrite_and_rechecked_after_changes(self):
         pid = self.f.create_model(value=80)
         self.f.store.clock = lambda: datetime(2026, 12, 1, tzinfo=TZ)
@@ -226,6 +249,18 @@ class PlainModelImportTest(unittest.TestCase):
             self.assertEqual(response.status, 200, payload)
             self.assertEqual(payload['source'], 'model_table')
             self.assertEqual(self.f.value(self.f.model_id('Together 2026款')), 123)
+            self.f.store.clock = lambda: datetime(2026, 12, 1, tzinfo=TZ)
+            revised = self.table([['智界', 'Together 2026款', 800, 42]])
+            body = {'filename': '车型计划.xlsx', 'content_base64': base64.b64encode(revised).decode()}
+            for skip, expected_status in ((False, 409), (True, 200)):
+                connection.request('POST', '/api/plans/import-xlsx', json.dumps({**body, 'skip_history': skip}),
+                                   {'Content-Type': 'application/json'})
+                response = connection.getresponse()
+                payload = json.loads(response.read())
+                self.assertEqual(response.status, expected_status, payload)
+            self.assertEqual(payload['skipped_months'], ['2026-10'])
+            self.assertEqual(self.f.value(self.f.model_id('Together 2026款')), 123)
+            self.assertEqual(self.f.value(self.f.model_id('Together 2026款'), '2026-12'), 42)
             connection.close()
         finally:
             service.shutdown(); thread.join(); service.server_close()

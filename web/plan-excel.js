@@ -133,9 +133,9 @@ async function readPlanImportFile(file) {
   });
   return {filename:file.name,content_base64};
 }
-async function submitPlanImport(payload,choice,confirmationToken,receiptToken) {
+async function submitPlanImport(payload,choice,confirmationToken,receiptToken,skipHistory=false) {
   if(choice!==undefined&&!['db','workbook'].includes(choice))throw new Error('请选择冲突项的处理方式');
-  const body={filename:payload.filename,content_base64:payload.content_base64,...(receiptToken?{receipt_token:receiptToken}:{}),...(choice?{choice,confirmation_token:confirmationToken}:{})};
+  const body={filename:payload.filename,content_base64:payload.content_base64,...(skipHistory?{skip_history:true}:{}),...(receiptToken?{receipt_token:receiptToken}:{}),...(choice?{choice,confirmation_token:confirmationToken}:{})};
   const response=await serviceFetch('/api/plans/import-xlsx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   let data;
   try{data=await response.json();}catch{throw new Error('未能确认导入结果，请刷新看板检查后重试');}
@@ -169,7 +169,7 @@ function exportDemandPlans(){
 function importPlans(kind='sop') {
   openDialog(`<form id="import-plan-form"><h2>导入</h2>${excelKindSelector(kind)}<div id="import-error" class="inline-error" role="alert" tabindex="-1"></div><label class="field import-file-field">Excel文件（.xlsx，最大 12 MB）<input id="import-plan-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required></label><p id="import-progress" class="import-progress" role="status" aria-live="polite"></p><div id="import-conflicts"></div><div class="dialog-actions">${button('取消','close-dialog')}<button id="import-save" type="submit" class="button primary" disabled>导入计划</button></div></form>`);
   const form=$('#import-plan-form'),input=$('#import-plan-file'),save=$('#import-save'),error=$('#import-error'),progress=$('#import-progress'),conflicts=$('#import-conflicts'),dialog=$('#edit-dialog'),close=$('[data-close]',dialog);
-  let prepared=null,pending=false,valid=false,hasConflicts=false,confirmationToken=null,receiptToken=null;
+  let prepared=null,pending=false,valid=false,hasConflicts=false,confirmationToken=null,receiptToken=null,skipHistory=false;
   let demandBase=state.demand_revision;$('#excel-kind').onchange=e=>importPlans(e.target.value);
   const cancel=e=>{if(pending)e.preventDefault();};
   dialog.addEventListener('cancel',cancel);
@@ -177,7 +177,7 @@ function importPlans(kind='sop') {
   const showError=message=>{error.textContent=message;error.focus();};
   const setBusy=busy=>{pending=busy;form.setAttribute('aria-busy',String(busy));$$('input,select,button',form).forEach(el=>el.disabled=busy);close.disabled=busy;save.disabled=busy||!valid;save.hidden=hasConflicts;save.textContent=busy?'正在导入…':'导入计划';progress.textContent=busy?'正在检查表格并合并计划，请稍候…':'';};
   input.onchange=()=>{
-    prepared=null;confirmationToken=null;receiptToken=null;valid=false;hasConflicts=false;conflicts.innerHTML='';error.textContent='';
+    prepared=null;confirmationToken=null;receiptToken=null;skipHistory=false;valid=false;hasConflicts=false;conflicts.innerHTML='';error.textContent='';
     try{validatePlanImportFile(input.files[0]);valid=true;}catch(err){if(input.files.length)showError(err.message);}
     setBusy(false);
   };
@@ -186,10 +186,10 @@ function importPlans(kind='sop') {
     error.textContent='';setBusy(true);
     try{
       prepared||=await readPlanImportFile(input.files[0]);
-      const result=kind==='demand'?await api('/api/demand/import',{...prepared,base_revision:demandBase,owner:access.user||owner}):await submitPlanImport(prepared,choice,confirmationToken,receiptToken);
+      const result=kind==='demand'?await api('/api/demand/import',{...prepared,base_revision:demandBase,owner:access.user||owner}):await submitPlanImport(prepared,choice,confirmationToken,receiptToken,skipHistory);
       if(kind==='demand'){showDemand=true;writeBrowserPreference(demandPreferenceKey,'true');}
       closeDialog();
-      const message=result.imported||result.created||result.catalog_updated?`已导入 ${result.imported||0} 项计划${result.created?`，新增 ${result.created} 行`:''}${result.catalog_updated?`，更新 ${result.catalog_updated} 个版本`:''}${result.deactivated?`（其中停用 ${result.deactivated} 个）`:''}`:'计划已核对，没有需要导入的新修改';
+      const message=result.skipped_months?.length?`已跳过历史月份，已导入 ${result.imported} 项当月及以后计划`:result.imported||result.created||result.catalog_updated?`已导入 ${result.imported||0} 项计划${result.created?`，新增 ${result.created} 行`:''}${result.catalog_updated?`，更新 ${result.catalog_updated} 个版本`:''}${result.deactivated?`（其中停用 ${result.deactivated} 个）`:''}`:'计划已核对，没有需要导入的新修改';
       try{await load();toast(result.warning?`${message}；${result.warning}`:message,!!result.warning);}catch{toast(`${message}；页面刷新失败，请点击刷新查看${result.warning?`。${result.warning}`:''}`,true);}
     }catch(err){
       if($('#import-plan-form')!==form){toast(err.message,true);return;}
@@ -211,9 +211,9 @@ function importPlans(kind='sop') {
         };
       }else if(err.status===409&&err.data?.status==='confirm_receipts'){
         hasConflicts=true;confirmationToken=null;receiptToken=null;
-        conflicts.innerHTML=`<p>历史月份　${err.data.months.map(esc).join('、')}</p><div class="dialog-actions import-conflict-actions"><button type="button" class="button" id="receipt-cancel">过时计划，取消本次导入</button><button type="button" class="button primary" id="receipt-confirm">确认是实际入库量，继续导入</button></div>`;
-        $('#receipt-cancel').onclick=()=>{if(!pending)closeDialog();};
-        $('#receipt-confirm').onclick=()=>{if(pending)return;receiptToken=err.data.confirmation_token;return submit();};
+        conflicts.innerHTML=`<p>历史月份　${err.data.months.map(esc).join('、')}</p><div class="dialog-actions import-conflict-actions"><button type="button" class="button" id="receipt-skip">过时计划，仅导入当月及以后</button><button type="button" class="button primary" id="receipt-confirm">确认是实际入库量，继续导入</button></div>`;
+        $('#receipt-skip').onclick=()=>{if(pending)return;skipHistory=true;return submit();};
+        $('#receipt-confirm').onclick=()=>{if(pending)return;skipHistory=false;receiptToken=err.data.confirmation_token;return submit();};
       }else if(err.status===409&&Array.isArray(err.data?.conflicts)&&err.data.conflicts.length){
         hasConflicts=true;confirmationToken=err.data.confirmation_token;conflicts.innerHTML=planImportConflictsHtml(err.data.conflicts);
         $$('[data-import-choice]',conflicts).forEach(el=>el.onclick=()=>submit(el.dataset.importChoice));

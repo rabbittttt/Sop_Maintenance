@@ -75,7 +75,7 @@ class Element {
   get innerHTML(){return this.html;}
 }
 function setupDialog(){
-  const ids=['excel-kind','receipt-cancel','receipt-confirm','demand-recheck','import-plan-form','import-plan-file','import-save','import-error','import-progress','import-conflicts','edit-dialog'];
+  const ids=['excel-kind','receipt-skip','receipt-confirm','demand-recheck','import-plan-form','import-plan-file','import-save','import-error','import-progress','import-conflicts','edit-dialog'];
   const map=new Map(ids.map(id=>['#'+id,new Element()]));
   const form=map.get('#import-plan-form'),input=map.get('#import-plan-file'),save=map.get('#import-save'),conflicts=map.get('#import-conflicts'),dialog=map.get('#edit-dialog');
   Object.defineProperty(input,'value',{get(){return this.fileValue||'';},set(value){this.fileValue=value;if(value==='')this.files=[];}});
@@ -102,8 +102,9 @@ for(const accept of [false,true]){
   await receiptUi.form.onsubmit(submitEvent);
   assert.equal(requests.length,before);
   responseHandler=()=>({ok:true,json:async()=>({ok:true,imported:1})});
-  await context.document.querySelector(accept?'#receipt-confirm':'#receipt-cancel').onclick();
-  assert.equal(requests.length,before+Number(accept));
+  await context.document.querySelector(accept?'#receipt-confirm':'#receipt-skip').onclick();
+  assert.equal(requests.length,before+1);
+  assert.equal(requests.at(-1).body.skip_history,accept?undefined:true);
   if(accept)assert.equal(requests.at(-1).body.receipt_token,'receipt-1');
   assert.equal(receiptUi.dialog.open,false);
 }

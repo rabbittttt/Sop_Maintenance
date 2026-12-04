@@ -35,6 +35,15 @@ def _key(pid, month):
     return json.dumps([pid, month], ensure_ascii=False, separators=(",", ":"))
 
 
+def _entries_from_month(entries, first_month, *, changed_only=False):
+    selected = []
+    for entry in entries:
+        plans = [plan for plan in entry["plans"] if plan["month"] >= first_month]
+        if plans and (changed_only or any(plan["sop"] is not None or plan.get("baseline_sop") is not None for plan in plans)):
+            selected.append({**entry, "plans": plans})
+    return selected
+
+
 def _sum_known(values):
     known = [v for v in values if v is not None]
     return sum(known) if known else None
@@ -550,9 +559,11 @@ class PlanRoundtrip:
                 entries.append({**labels, "plans": plans})
             return token, expected, values, entries
 
-    def import_content(self, content, choice=None, *, actor=None, confirmation_token=None, receipt_token=None):
+    def import_content(self, content, choice=None, *, actor=None, confirmation_token=None, receipt_token=None, skip_history=False):
         from .import_guard import ImportGuard
 
+        if type(skip_history) is not bool or (skip_history and receipt_token is not None):
+            raise ValidationError("历史月份只能选择一种处理方式。")
         if choice not in {None, "db", "workbook"}:
             raise ValidationError("请选择保留网页值或使用表格值。")
         if not isinstance(content, bytes) or not 0 < len(content) <= MAX_UPLOAD_BYTES:
@@ -571,15 +582,27 @@ class PlanRoundtrip:
             months.update(plan["month"] for entry in [*entries, *exported.get("_model_entries", [])]
                           for plan in entry["plans"] if plan["sop"] is not None and plan["month"] < current)
             receipt = None
-            if months:
+            if skip_history:
+                # A quantity-only import must not rename or deactivate catalog rows from an old file.
+                values = {key: value for key, value in values.items() if exported["baseline"][key]["month"] >= current}
+                entries = _entries_from_month(entries, current)
+                exported["_model_entries"] = _entries_from_month(exported.get("_model_entries", []), current, changed_only=True)
+                exported["_catalog_changes"] = []
+                if not (values or entries or exported["_model_entries"]):
+                    return {"ok": True, "status": "imported", "imported": 0, "created": 0, "skipped_months": sorted(months)}
+                if exported.get("_plain_model_table"):
+                    exported["_plain_model_table"] = "skip-history:" + exported["_plain_model_table"]
+                parsed = (parsed[0], exported, values, entries)
+            elif months:
                 # Receipt classification and conflict resolution are separate approvals.
                 receipt = ImportGuard(self.store, b"actual-receipt\x00" + content, actor, receipt_token)
                 if receipt.result is not None:
                     return receipt.result
                 if not receipt.confirmed:
                     return receipt.preview({"ok": False, "status": "confirm_receipts", "months": sorted(months),
-                                            "message": "请确认历史月份填写的是已核对的实际入库量。"})
-            guard = ImportGuard(self.store, content, actor, confirmation_token)
+                                            "message": "请选择历史月份数量的性质。"})
+            conflict_content = b"skip-history\x00" + content if skip_history else content
+            guard = ImportGuard(self.store, conflict_content, actor, confirmation_token)
             if choice is not None and guard.result is not None:
                 return guard.result
 
@@ -596,6 +619,8 @@ class PlanRoundtrip:
                                           receipt_month=current if receipt else None, before_commit=check)
             if result.get("status") == "conflict":
                 return guard.preview(result)
+            if skip_history:
+                result["skipped_months"] = sorted(months)
             for token in (receipt_token if receipt else None, confirmation_token if guard.confirmed else None):
                 if token:
                     self.store.db.execute("UPDATE plan_import_confirmations SET result=? WHERE token=?",

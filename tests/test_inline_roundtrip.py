@@ -127,6 +127,17 @@ class InlineRoundtripTest(unittest.TestCase):
     def quantity(self, pid, month):
         return self.store.db.execute("SELECT sop FROM plans WHERE product_id=? AND month=?", (pid, month)).fetchone()[0]
 
+    def test_skip_history_in_version_export_preserves_old_quantity_and_receipt(self):
+        self.export()
+        self.row("a")[3:5] = [99, 0]
+        self.store.clock = lambda: datetime(2026, 12, 1, tzinfo=TZ)
+        self.assertEqual(self.apply()["status"], "confirm_receipts")
+        result = self.service.import_content(self.path.read_bytes(), skip_history=True)
+        self.assertEqual((result["imported"], result["skipped_months"]), (1, ["2026-10"]))
+        self.assertEqual(self.quantity("a", "2026-12"), 0)
+        row = self.store.db.execute("SELECT sop,actual_receipt FROM plans WHERE product_id='a' AND month='2026-10'").fetchone()
+        self.assertEqual(tuple(row), (10, None))
+
     def test_version_receipts_roll_up_for_reconciliation_without_counting_locks(self):
         from sop.reconcile_baseline import capture_baseline
 
