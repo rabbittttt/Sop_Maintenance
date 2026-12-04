@@ -1,7 +1,7 @@
 /** Conservative, browser-local evidence extraction. Never confirms a candidate. */
 const LABELS = Object.freeze({
-  locked_orders: '交车锁单', sop_plan: 'SOP计划量', sales_actual: '实际销量', sales_plan: '销量预测/计划', supply_plan: '供应计划',
-  transit: '在途量', inbound_forecast: '预计入库', inbound_actual: '实际入库', outbound_actual: '实际出库',
+  locked_orders: '交车锁单量', sop_plan: 'SOP计划量', demand_plan: '要货计划', supply_plan: '供应计划',
+  transit: '在途量', inbound_forecast: '预计入库', inbound_actual: '实际入库量',
   opening_stock: '期初库存', closing_stock: '期末库存', adjustments: '库存调整',
 });
 export function metricLabel(key) { return LABELS[key] || '待选择口径'; }
@@ -28,7 +28,7 @@ const fieldMatchers = {
 const metricRules = [
   ['sop_plan', /S\s*&?\s*OP\s*(?:计划(?:量)?|数量|量)/i],
   ['locked_orders', /交车锁单(?:量|数)?|锁单(?:量|数)?/],
-  ['sales_plan', /销量预测|销售预测|预测销量|销量计划|销售计划|计划销量|预计销量|预计销售|计划销售/],
+  ['demand_plan', /要货计划|计划要货|计划销量/],
   ['supply_plan', /供应计划|供货计划|计划供应|计划供货|预计供应|预计供货|供应承诺|可供应|排产计划|计划排产|排产|供应量|供货量|供应|供货/],
   ['transit', /在途(?:数量|车辆|量)?/],
   ['opening_stock', /期初库存|周初库存|月初库存|初始库存|期初/],
@@ -36,15 +36,16 @@ const metricRules = [
   ['adjustments', /库存调整|调整量|调整数量|盘盈|盘亏/],
   ['inbound_forecast', /预计入库|计划入库|预测入库|预估入库|入库预测|入库计划|入库预计|入库预估/],
   ['inbound_actual', /实际入库|入库实绩|已入库|完成入库|入库实际|入库量|入库/],
-  ['outbound_actual', /实际出库|出库实绩|已出库|完成出库|出库实际|出库量|出库/],
-  ['sales_actual', /实际销量|实际销售|销量实绩|销售实绩|已销售|已售|销量|销售量/],
+  ['locked_orders', /实际销量|实际销售|销量实绩|销售实绩|已销售|已售|销量|销售量/],
 ];
-function metricFrom(value) {
+function metricFrom(value, labels = LABELS) {
   const text = clean(value);
-  if (Object.hasOwn(LABELS, text)) return text;
-  if (text === LABELS.sales_plan) return 'sales_plan';
+  if (Object.hasOwn(labels, text)) return text;
+  const exact = Object.entries(labels).find(([, label]) => text === label);
+  if (exact) return exact[0];
+  if (/销量预测|销售预测|预测销量|预计销量/.test(text)) return '';
   for (const [key, pattern] of metricRules) if (pattern.test(text)) {
-    if (['inbound_actual', 'outbound_actual', 'sales_actual'].includes(key) && /预计|计划|预测|拟|承诺|目标|待|将/.test(text)) return key === 'inbound_actual' && /预计|计划|预测|预估/.test(text) ? 'inbound_forecast' : '';
+    if (['inbound_actual', 'locked_orders'].includes(key) && /预计|计划|预测|拟|承诺|目标|待|将/.test(text)) return key === 'inbound_actual' && /预计|计划|预测|预估/.test(text) ? 'inbound_forecast' : '';
     return key;
   }
   return '';
@@ -143,7 +144,7 @@ function candidate(context, fields = {}) {
   };
   record.warnings = unique([
     ...record.warnings, !record.model && '车型缺失，请补全', !record.period && '周期缺失，请补全',
-    !Object.hasOwn(LABELS, record.metric) && '业务口径未明确，请选择',
+    !Object.hasOwn(context.metrics || LABELS, record.metric) && '业务口径未明确，请选择',
     record.quantity == null && '数量尚未明确',
   ]);
   return record;
@@ -184,7 +185,7 @@ export async function readWorkbook(file) {
   });
 }
 
-export function suggestMapping(rows) {
+export function suggestMapping(rows, labels = LABELS) {
   if (!Array.isArray(rows) || !rows.length) return { headerRow: 0, layout: 'long', columns: {}, warnings: ['工作表为空'] };
   let best = null;
   for (let r = 0; r < Math.min(rows.length, 40); r++) {
@@ -193,7 +194,7 @@ export function suggestMapping(rows) {
       const header = compact(value);
       for (const [field, matcher] of Object.entries(fieldMatchers)) if (matcher.test(header) && columns[field] == null) columns[field] = c;
       if (looksLikePeriod(value)) periodColumns.push(c);
-      const metric = metricFrom(value); if (metric && !Object.values(columns).includes(c)) metricColumns.push({ c, metric });
+      const metric = metricFrom(value, labels); if (metric && !Object.values(columns).includes(c)) metricColumns.push({ c, metric });
     });
     const score = Object.keys(columns).length * 4 + periodColumns.length * 3 + metricColumns.length * 2 + (columns.model != null ? 4 : 0) + (columns.quantity != null ? 3 : 0);
     if (!best || score > best.score) best = { headerRow: r, columns, periodColumns, metricColumns, score };
@@ -205,7 +206,7 @@ export function suggestMapping(rows) {
   if (!suggestedMetric) {
     const title = rows.slice(0, headerRow + 1).flat().map(clean).filter(Boolean).join(' ');
     const metrics = unique(metricRules.filter(([, pattern]) => pattern.test(title)).map(([metric]) => metric));
-    if (metrics.length === 1) suggestedMetric = metricFrom(title);
+    if (metrics.length === 1) suggestedMetric = metricFrom(title, labels);
   }
   if (score < 8) warnings.push('未可靠识别标题行，请手动选择标题行与列映射');
   if (columns.model == null) warnings.push('未识别车型列，请手动指定或填写默认车型');
@@ -256,7 +257,7 @@ export function extractRows(rows, mapping = {}, context = {}) {
     const model = field('model') || clean(context.model), sourceVariant = field('variant');
     const variant = modelTotal ? '' : sourceVariant, location = field('location') || clean(context.location), batch = field('batch');
     const metricValue = field('metric');
-    const metric = metricValue ? metricFrom(metricValue) : context.metric || mapping.suggestedMetric || '';
+    const metric = metricValue ? metricFrom(metricValue, context.metrics) : context.metric || mapping.suggestedMetric || '';
     const periodValue = field('period') || context.period || '';
     if (metricValue && !metric) rowWarnings.push(`原指标“${metricValue}”未可靠匹配，请手动选择`);
     const numberColumns = mapping.layout === 'wide' ? selectedPeriods : [columns.quantity];
@@ -298,8 +299,14 @@ function namedModels(text) {
   return unique([...labels, ...codes.filter(code => !labels.some(label =>
     label.start <= code.start && code.end <= label.end))].map(model => model.name));
 }
-function allMetricHits(text) {
+function allMetricHits(text, labels) {
   const hits = [];
+  for (const [metric, label] of Object.entries(labels || {})) {
+    if (!label) continue;
+    for (let index = text.indexOf(label); index >= 0; index = text.indexOf(label, index + label.length)) {
+      hits.push({metric, index, text: label});
+    }
+  }
   for (const [metric, pattern] of metricRules) for (const match of text.matchAll(new RegExp(pattern.source, pattern.flags + 'g'))) hits.push({ metric, index: match.index, text: match[0] });
   hits.sort((a, b) => a.index - b.index || b.text.length - a.text.length);
   return hits.filter((hit, index, all) => !all.slice(0, index).some(previous => hit.index >= previous.index && hit.index < previous.index + previous.text.length));
@@ -307,8 +314,8 @@ function allMetricHits(text) {
 
 const explicitAmountPattern = /(?<![\d.+\-−－])(?<!\d[,，])[+-]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?\s*(?:万\s*)?(?:辆|台车|台|单)(?![A-Za-z])/g;
 
-function defaultAmount(segment, metric) {
-  if (!Object.hasOwn(LABELS, metric) || /约|大概|左右|上下|可能|暂估|待确认|至少|至多|不少于|不超过|以上|以下|以内|[<>≤≥]/.test(segment)) return null;
+function defaultAmount(segment, metric, labels = LABELS) {
+  if (!Object.hasOwn(labels, metric) || /约|大概|左右|上下|可能|暂估|待确认|至少|至多|不少于|不超过|以上|以下|以内|[<>≤≥]/.test(segment)) return null;
   if (metric === 'adjustments' && /盘亏|减少|扣减|调减|减去/.test(segment)) return null;
   const amounts = [...segment.matchAll(explicitAmountPattern)];
   if (amounts.length !== 1) return null;
@@ -329,15 +336,15 @@ export function extractText(text, context = {}) {
     const dateTokens = line.match(/\d{4}[-/.年]\d{1,2}(?:[-/.月]\d{1,2}(?:日|号)?)?|\d{1,2}月\d{1,2}日|本周|下周|上周|本月|下月|上月|今天|明天|昨天/g) || [];
     const linePeriodSafe = unique(dateTokens).length <= 1;
     const segments = line.split(/[；;。]|(?<!\d)[，,]|[，,](?!\d{3}(?:\D|$))/).map(clean).filter(Boolean);
-    const lineHasOneAmount = Object.hasOwn(LABELS, context.metric) &&
+    const lineHasOneAmount = Object.hasOwn(context.metrics || LABELS, context.metric) &&
       segments.reduce((count, segment) => count + [...segment.matchAll(explicitAmountPattern)].length, 0) === 1;
-    const lineHasMetric = segments.length > 1 && allMetricHits(line).length > 0;
+    const lineHasMetric = segments.length > 1 && allMetricHits(line, context.metrics).length > 0;
     for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex++) {
       const segment = segments[segmentIndex], localModels = namedModels(segment);
       const model = localModels.length === 1 ? localModels[0] : localModels.length ? '' : lineModels.length === 1 ? lineModels[0] : clean(context.model);
       const localPeriod = periodFrom(segment, context);
       const resolvedPeriod = localPeriod.period || localPeriod.warnings.length ? localPeriod : linePeriodSafe && linePeriod.period ? linePeriod : periodFrom(context.period || '', context);
-      const hits = allMetricHits(segment);
+      const hits = allMetricHits(segment, context.metrics);
       const baseWarnings = [...resolvedPeriod.warnings];
       const variant = segment.match(/配置\s*[:：]\s*([^\s，,；;。]+)/)?.[1] || '';
       const location = segment.match(/(?:仓库|库位|地点)\s*[:：]\s*([^\s，,；;。]+)/)?.[1] || clean(context.location);
@@ -347,7 +354,7 @@ export function extractText(text, context = {}) {
       if (localModels.length > 1) baseWarnings.push('同一片段包含多个车型，数量归属需手动确认');
       if (!linePeriodSafe && !localPeriod.period) baseWarnings.push('原行包含多个日期，此片段周期未自动继承');
       if (hits.length === 0) {
-        const amount = model && lineHasOneAmount && (linePeriodSafe || localPeriod.period) ? defaultAmount(segment, context.metric) : null;
+        const amount = model && lineHasOneAmount && (linePeriodSafe || localPeriod.period) ? defaultAmount(segment, context.metric, context.metrics) : null;
         const label = segment.match(/^车型\s*[:：]\s*(.*)$/)?.[1].replace(/\s+/g, ' ');
         if (!amount && localModels.length === 1 && label === localModels[0] && (lineHasMetric || lineHasOneAmount)) continue;
         records.push(candidate(context, {
@@ -367,11 +374,11 @@ export function extractText(text, context = {}) {
         const hitPeriod = prefixPeriod.period ? prefixPeriod : linePeriodSafe ? resolvedPeriod : { period: '', granularity: context.granularity || 'week', warnings: ['同一行包含多个日期且当前数值周期不明确，请手动归属'] };
         warnings.push(...hitPeriod.warnings);
         const planned = /预计|计划|预测|预估|拟|承诺|目标|待|将/.test(prefix) || /^(?:入库|出库|销量|销售量)\s*(?:预计|计划|预测|目标)/.test(fragment);
-        if (['inbound_actual', 'outbound_actual', 'sales_actual'].includes(metric) && planned) {
-          metric = metric === 'sales_actual' ? 'sales_plan' : metric === 'inbound_actual' && /预计|计划|预测|预估/.test(`${prefix}${fragment}`) ? 'inbound_forecast' : '';
+        if (['inbound_actual', 'locked_orders'].includes(metric) && planned) {
+          metric = metric === 'inbound_actual' && /预计|计划|预测|预估/.test(`${prefix}${fragment}`) ? 'inbound_forecast' : '';
           warnings.push('计划/预计入出库与实际发生分开记录；请人工确认口径');
         }
-        if (['inbound_actual', 'outbound_actual', 'sales_actual'].includes(metric) && !/实际|实绩|已|完成/.test(hit.text)) warnings.push('原文未明确“实际”，请确认口径后再使用');
+        if (['inbound_actual', 'locked_orders'].includes(metric) && !/实际|实绩|已|完成/.test(hit.text)) warnings.push('原文未明确“实际”，请确认口径后再使用');
         const after = fragment.slice(hit.text.length).replace(/^\s*(?:(?:数量|台数|辆数|数|量)\s*)?[:：为是=]?\s*/, '');
         const amount = after.match(/^((?:约|大概|至少|至多)?\s*[+-]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?\s*(?:[-~～至到—/]\s*\d+(?:\.\d+)?)?\s*(?:万)?\s*(?:辆|台车|台|单)?\s*(?:左右|以上|以下|待确认)?)/);
         const quantity = parseQuantity(amount?.[1] || '', metric);

@@ -25,7 +25,7 @@ class ReconcileEngineTests(unittest.TestCase):
         issue, = result["issues"]
         self.assertEqual(group["supply_gap"], 400)
         self.assertEqual(group["values"]["locked_orders"], 3500)
-        self.assertIsNone(group["values"]["sales_actual"])
+        self.assertNotIn("sales_actual", group["values"])
         self.assertEqual(issue["record_ids"], ["plan", "supply"])
         self.assertEqual(issue["type"], "supply_gap")
         self.assertEqual(json.loads(issue["group_key"]), ["r7-2027", "", "2026-11", "month"])
@@ -82,7 +82,7 @@ class ReconcileEngineTests(unittest.TestCase):
         evidence = [
             record(metric, metric, quantity, location="全部仓库")
             for metric, quantity in (("opening_stock", 100), ("inbound_actual", 30),
-                                     ("outbound_actual", 20), ("closing_stock", 105))
+                                     ("locked_orders", 20), ("closing_stock", 105))
         ]
         result = reconcile(evidence)
         self.assertEqual(result["issues"], [])

@@ -11,20 +11,21 @@ import re
 
 METRICS = {
     "sop_plan": "SOP计划量",
-    "locked_orders": "交车锁单",
-    "sales_actual": "实际销量",
-    "sales_plan": "计划销量",
+    "locked_orders": "交车锁单量",
+    "demand_plan": "要货计划",
     "supply_plan": "供应计划",
     "transit": "在途车辆",
     "inbound_forecast": "预计入库",
-    "inbound_actual": "实际入库",
-    "outbound_actual": "实际出库",
+    "inbound_actual": "实际入库量",
     "opening_stock": "期初库存",
     "closing_stock": "期末库存",
     "adjustments": "库存调整",
 }
-BALANCE_INPUTS = ("opening_stock", "inbound_actual", "outbound_actual", "adjustments")
-STOCK_METRICS = (*BALANCE_INPUTS, "closing_stock")
+FORMULAS = {
+    "supply_gap": {"label": "供应缺口", "terms": ["+sop_plan", "-supply_plan"]},
+    "expected_closing": {"label": "计算期末库存", "terms": ["+opening_stock", "+inbound_actual", "-locked_orders", "+adjustments"]},
+}
+STOCK_METRICS = ("opening_stock", "inbound_actual", "adjustments", "closing_stock")
 GRAINS = {"day": "日", "week": "周", "month": "月"}
 STATUSES = ("pending", "confirmed", "excluded")
 MAX_SAFE_INTEGER = 2**53 - 1
@@ -45,7 +46,7 @@ def _period_start(period, granularity):
         return None
 
 
-def validate_record(record):
+def validate_record(record, labels=METRICS):
     """Return field errors that prevent a record from being confirmed."""
     if not isinstance(record, dict):
         return ["记录格式无效"]
@@ -60,7 +61,7 @@ def validate_record(record):
         if not _text(record.get(field)):
             errors.append(message)
     metric = _text(record.get("metric"))
-    if metric not in METRICS:
+    if metric not in labels:
         errors.append("指标未识别")
     quantity = record.get("quantity")
     if quantity is None or quantity == "":
@@ -83,12 +84,12 @@ def validate_record(record):
         errors.append("请选择合计或明细")
     if record.get("status") not in STATUSES:
         errors.append("确认状态无效")
-    if metric in STOCK_METRICS and not _text(record.get("location")):
+    if metric in STOCK_METRICS and not record.get("baseline") and not _text(record.get("location")):
         errors.append("库存及出入库指标须明确库区，可填写“全部仓库”")
     return errors
 
 
-def _metric_value(rows, metric, add_issue):
+def _metric_value(rows, label, add_issue):
     """Return a comparable value and its coverage, or flag ambiguity."""
     if not rows:
         return None, None
@@ -110,10 +111,9 @@ def _metric_value(rows, metric, add_issue):
                 elif "" not in batches:
                     coverage = ("detail", frozenset(batches))
             return quantity, coverage
-        add_issue("numeric_overflow", f"{METRICS[metric]}合计超出整数范围", "该指标未计入对账。", rows)
+        add_issue("numeric_overflow", f"{label}合计超出整数范围", "该指标未计入对账。", rows)
         return None, None
 
-    label = METRICS[metric]
     same_quantity = len({row["quantity"] for row in rows}) == 1
     if (
         len(rows) == 2 and scopes == {"total"} and same_quantity and len(sources) == 2
@@ -144,7 +144,7 @@ def _period_interval(group):
     return start.toordinal(), start.toordinal() + length
 
 
-def _period_issues(groups, records_by_id, add_issue):
+def _period_issues(groups, records_by_id, add_issue, labels):
     """Flag overlaps within a metric without treating different grains as sums."""
     by_metric = defaultdict(list)
     for group in groups:
@@ -162,41 +162,25 @@ def _period_issues(groups, records_by_id, add_issue):
                 rows = [records_by_id[id_] for current in (old, group) for id_ in current["record_ids"][metric]]
                 first = f'{old["period"]}（{GRAINS[old["granularity"]]}）'
                 second = f'{group["period"]}（{GRAINS[group["granularity"]]}）'
-                add_issue("overlapping_periods", f"{METRICS[metric]}期间重叠", f"{first}与{second}存在交叠。",
+                add_issue("overlapping_periods", f"{labels[metric]}期间重叠", f"{first}与{second}存在交叠。",
                           rows, group["key"], "warning")
             active.append((end, group))
 
 
-def _balance(values, coverage, metrics, add_issue):
-    result = {
-        "expected_closing": None,
-        "actual_closing": values["closing_stock"],
-        "difference": None,
-        "missing": [metric for metric in STOCK_METRICS if values[metric] is None],
-    }
-    if not _same_coverage(coverage, BALANCE_INPUTS):
-        return result
-    expected = values["opening_stock"] + values["inbound_actual"] - values["outbound_actual"] + values["adjustments"]
-    if abs(expected) > MAX_SAFE_INTEGER:
-        rows = [row for metric in BALANCE_INPUTS for row in metrics[metric]]
-        add_issue("numeric_overflow", "计算期末库存超出整数范围", "请检查库存数量。", rows)
-        return result
-    result["expected_closing"] = expected
-    if not _same_coverage(coverage, STOCK_METRICS):
-        return result
-    difference = values["closing_stock"] - expected
-    if difference:
-        rows = [row for metric in STOCK_METRICS for row in metrics[metric]]
-        if abs(difference) > MAX_SAFE_INTEGER:
-            add_issue("numeric_overflow", "库存差额超出整数范围", "请检查库存数量。", rows)
-            return result
-        add_issue("balance_mismatch", "期末库存存在差额",
-                  f'记录期末 {values["closing_stock"]} 辆，计算期末 {expected} 辆，相差 {difference} 辆。', rows)
-    result["difference"] = difference
-    return result
+def _formula_value(rule, values, coverage, evidence, issue):
+    terms = rule["terms"]
+    keys = [term[1:] for term in terms]
+    if not _same_coverage(coverage, keys):
+        return None
+    amount = sum(values[key] * (1 if term[0] == "+" else -1) for term, key in zip(terms, keys))
+    if abs(amount) <= MAX_SAFE_INTEGER:
+        return amount
+    issue("numeric_overflow", rule["label"] + "超出整数范围", "请核对指标数量。",
+          [row for key in keys for row in evidence[key]])
+    return None
 
 
-def reconcile(records):
+def reconcile(records, labels=METRICS, formulas=FORMULAS):
     """Calculate evidence groups and retain links to every supporting record."""
     issues = []
 
@@ -221,7 +205,7 @@ def reconcile(records):
     for record in active:
         if record.get("status") != "confirmed":
             continue
-        errors = validate_record(record)
+        errors = validate_record(record, labels)
         id_ = _text(record.get("id"))
         if errors or ids[id_] > 1:
             invalid += 1
@@ -230,6 +214,8 @@ def reconcile(records):
             continue
         clean_record = {field: value.strip() if isinstance(value, str) else value for field, value in record.items()}
         identity = tuple(_text(record.get(field)) for field in ("target_id", "location", "period", "granularity"))
+        if identity[1] == "全部仓库":
+            identity = (identity[0], "", *identity[2:])
         grouped[identity].append(clean_record)
         records_by_id[id_] = clean_record
 
@@ -240,21 +226,37 @@ def reconcile(records):
         def group_issue(kind, title, detail, evidence, severity="error"):
             add_issue(kind, title, detail, evidence, group_key, severity)
 
-        metrics = {metric: [] for metric in METRICS}
+        metrics = {metric: [] for metric in labels}
         for row in rows:
             metrics[row["metric"]].append(row)
         baseline = [row for row in rows if row.get("baseline") is True]
         values = {}
         coverage = {}
         for metric, evidence in metrics.items():
-            values[metric], coverage[metric] = _metric_value(evidence, metric, group_issue)
+            values[metric], coverage[metric] = _metric_value(evidence, labels[metric], group_issue)
 
-        gap = None
-        if _same_coverage(coverage, ("sop_plan", "supply_plan")):
-            gap = values["sop_plan"] - values["supply_plan"]
-            if gap > 0:
-                group_issue("supply_gap", "供应计划低于SOP计划",
-                            f"同口径供应缺口 {gap} 辆。", metrics["sop_plan"] + metrics["supply_plan"], "warning")
+        calculated = {key: _formula_value(rule, values, coverage, metrics, group_issue)
+                      for key, rule in formulas.items()}
+
+        def operands(key):
+            return [term[1:] for term in formulas[key]["terms"]]
+
+        gap = calculated["supply_gap"]
+        if gap is not None and gap > 0:
+            group_issue("supply_gap", formulas["supply_gap"]["label"] + "为正",
+                        f"同口径差额 {gap} 辆。", [r for key in operands("supply_gap") for r in metrics[key]], "warning")
+        expected = calculated["expected_closing"]
+        keys = operands("expected_closing") + ["closing_stock"]
+        difference = None
+        if expected is not None and _same_coverage(coverage, keys):
+            difference = values["closing_stock"] - expected
+            evidence = [r for key in keys for r in metrics[key]]
+            if abs(difference) > MAX_SAFE_INTEGER:
+                group_issue("numeric_overflow", "库存差额超出整数范围", "请核对库存数量。", evidence)
+                difference = None
+            elif difference:
+                group_issue("balance_mismatch", "期末库存存在差额",
+                            f"记录期末 {values['closing_stock']} 辆，计算期末 {expected} 辆，相差 {difference} 辆。", evidence)
 
         groups.append({
             "key": group_key, "target_id": target, "model": (baseline or rows)[0]["model"], "location": location,
@@ -263,10 +265,12 @@ def reconcile(records):
             "partial_baseline_metrics": [row["metric"] for row in baseline if row.get("partial") is True],
             "record_ids": {metric: [row["id"] for row in evidence] for metric, evidence in metrics.items()},
             "conflicts": [metric for metric, evidence in metrics.items() if evidence and values[metric] is None],
-            "balance": _balance(values, coverage, metrics, group_issue),
+            "calculated": calculated,
+            "balance": {"expected_closing": expected, "actual_closing": values["closing_stock"],
+                        "difference": difference, "missing": [key for key in keys if values[key] is None]},
         })
 
-    _period_issues(groups, records_by_id, add_issue)
+    _period_issues(groups, records_by_id, add_issue, labels)
     return {"groups": groups, "issues": issues, "stats": {
         "total_records": len(all_records), "confirmed_records": statuses["confirmed"],
         "pending_records": statuses["pending"], "excluded_records": statuses["excluded"],

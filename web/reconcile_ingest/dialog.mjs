@@ -49,7 +49,7 @@ function applyProfile(sheet, mapping, metrics) {
   if (!profile || !['long', 'wide'].includes(profile.layout) || !profile.columns ||
       !Object.values(profile.columns).every(inBounds) || !Array.isArray(profile.periodColumns) ||
       !profile.periodColumns.every(inBounds)) return mapping;
-  const columnMetric = profile.layout === 'long' ? metricFromHeader(sheet.rows[mapping.headerRow][profile.columns.quantity]) : '';
+  const columnMetric = profile.layout === 'long' ? metricFromHeader(sheet.rows[mapping.headerRow][profile.columns.quantity], metrics) : '';
   return {
     ...mapping, layout: profile.layout, columns: profile.columns, periodColumns: profile.periodColumns,
     suggestedMetric: columnMetric || (Object.hasOwn(metrics, profile.metric) ? profile.metric : ''),
@@ -67,7 +67,7 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
   const sharedPath = '/api/reconcile/shared';
   const draft = {
     kind: kinds.some(([kind]) => kind === initialKind) ? initialKind : 'excel',
-    owner: owner || '', context: { ...contextDefaults }, text: '', shared: null,
+    owner: owner || '', context: { ...contextDefaults, metrics }, text: '', shared: null,
     shared_id: '', file: null, sheets: [], sheetIndex: 0, mapping: null, mappingOpen: false,
     imports: null, busy: false, saving: false, error: '', progress: '', controller: null,
   };
@@ -173,15 +173,15 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
   function chooseSheet(index, headerIndex) {
     draft.sheetIndex = index;
     const selected = sheet();
-    const mapping = headerIndex === undefined ? suggestMapping(selected.rows)
-      : { ...suggestMapping([selected.rows[headerIndex] || []]), headerRow: headerIndex };
+    const mapping = headerIndex === undefined ? suggestMapping(selected.rows, metrics)
+      : { ...suggestMapping([selected.rows[headerIndex] || []], metrics), headerRow: headerIndex };
     draft.mapping = applyProfile(selected, mapping, metrics);
     draft.context.metric = Object.hasOwn(metrics, draft.mapping.suggestedMetric) ? draft.mapping.suggestedMetric : '';
   }
 
   function syncQuantityMetric() {
     const {layout, headerRow, columns} = draft.mapping;
-    const metric = layout === 'long' ? metricFromHeader(sheet().rows[headerRow][columns.quantity]) : '';
+    const metric = layout === 'long' ? metricFromHeader(sheet().rows[headerRow][columns.quantity], metrics) : '';
     draft.context.metric = Object.hasOwn(metrics, metric) ? metric : '';
     draft.mapping.suggestedMetric = draft.context.metric;
   }
@@ -357,7 +357,7 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
     if (button.dataset.importKind && button.dataset.importKind !== draft.kind) {
       resetContent();
       draft.kind = button.dataset.importKind;
-      draft.context = { ...contextDefaults };
+      draft.context = { ...contextDefaults, metrics };
       draft.error = '';
       showKind();
     } else if (button.dataset.importCommand === 'ocr' && draft.file) {

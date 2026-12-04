@@ -10,11 +10,29 @@ from .store import month_range, stamp
 from .plan_scope import generation_model_groups
 
 
+def _restore_legacy_receipts(store, plans, start, end, cutoff, last_event):
+    legacy = {(row["product_id"], row["month"]): row for row in plans
+              if "actual_receipt" not in row and start <= row["month"] <= end and row.get("sop") is not None}
+    if not legacy:
+        return
+    events = store.db.execute("""SELECT product_id,month,json_extract(after_json,'$.sop') AS amount
+        FROM events WHERE entity='plan' AND reason='按实际入库量修正' AND month BETWEEN ? AND ?
+        AND month < substr(recorded_at,1,7) AND recorded_at <= ? AND (? IS NULL OR id <= ?)
+        AND json_extract(after_json,'$.sop') IS NOT json_extract(before_json,'$.sop') ORDER BY id DESC""",
+        (start, end, cutoff, last_event, last_event))
+    for event in events:
+        row = legacy.pop((event["product_id"], event["month"]), None)
+        if row and row["sop"] == event["amount"]:
+            row["actual_receipt"] = event["amount"]
+
+
 def capture_baseline(store, start, end, snapshot_id=None):
     if snapshot_id is None:
         sales = store.read_sales()
         plans = store.view_plans(sales) + sales.get("generation_members", {}).get("plans", [])
+        demand_rows = store.db.execute("SELECT brand,model,month,quantity FROM demand_plans WHERE month BETWEEN ? AND ?", (start, end))
         captured = stamp(store.clock())
+        last_event = None
     else:
         frozen = store.get_snapshot(snapshot_id)
         groups = frozen.get("generation_rules", {}).get("groups", {})
@@ -24,8 +42,12 @@ def capture_baseline(store, start, end, snapshot_id=None):
         else:
             sales, _ = project_generation_sources(frozen, "detail", rules)
         plans = frozen["plans"]
+        demand_rows = frozen.get("demand_plans", [])
         captured = frozen["snapshot"]["cutoff_at"]
+        last_event = frozen.get("meta", {}).get("history_event_id") or 0
 
+    _restore_legacy_receipts(store, plans, start, end, captured, last_event)
+    demand = {(r["brand"], r["model"], r["month"]): r["quantity"] for r in demand_rows}
     members = sales.get("generation_members", {})
     products = [p for p in [*sales["products"], *members.get("products", [])] if not p.get("read_only")]
     by_id = {p["id"]: p for p in products}
@@ -82,6 +104,14 @@ def capture_baseline(store, start, end, snapshot_id=None):
         if not summary and len(source_generations) == 1:
             generation = next(iter(source_generations))
         for month in months:
+            quantity = demand.get((brand, model, month))
+            partial_demand = False
+            if quantity is None and linked:
+                children = {(p["brand"], p["model"]) for p in linked}
+                amounts = [demand[key + (month,)] for key in sorted(children) if key + (month,) in demand]
+                quantity = sum(amounts) if amounts else None
+                partial_demand = len(amounts) < len(children) or bool(summary.get("missing_member_generations"))
+            add(model_target, month, "demand_plan", quantity, f"要货计划 / {base_label} / {month}", partial_demand)
             contributing = group + linked
             chosen = effective_products(contributing, month, plan_index)
             chosen = [p for p in chosen if (not p.get("start_month") or p["start_month"] <= month)
@@ -92,6 +122,18 @@ def capture_baseline(store, start, end, snapshot_id=None):
             partial = bool(parent_row.get("partial") or (parent_row.get("sop") is None and parent_row.get("auto_partial")))
             value = sum(plan_value(plan_index[p["id"], month]) for p in known) if known else None
             add(model_target, month, "sop_plan", value, f"SOP计划 / {base_label} / {month}", partial or len(known) < len(chosen))
+            receipt_rows = effective_products(contributing, month, plan_index, "actual_receipt")
+            expected = [p for p in receipt_rows if (not p.get("start_month") or p["start_month"] <= month)
+                        and (not p.get("end_month") or month <= p["end_month"])
+                        or plan_index.get((p["id"], month), {}).get("actual_receipt") is not None]
+            receipts = [plan_index.get((p["id"], month), {}).get("actual_receipt") for p in expected]
+            known_receipts = [amount for amount in receipts if amount is not None]
+            if known_receipts:
+                partial_receipt = (len(known_receipts) < len(expected) or
+                                   (parent_row.get("actual_receipt") is None and
+                                    bool((summary or {}).get("missing_member_generations"))))
+                add(model_target, month, "inbound_actual", sum(known_receipts),
+                    f"已确认实际入库量 / {base_label} / {month}", partial_receipt)
             if summary or len(source_generations) <= 1:
                 evidence = [row for member in (summary or {}).get("member_generations", [])
                             for row in model_locks[normalize_generation(member), month]]
@@ -106,6 +148,7 @@ def capture_baseline(store, start, end, snapshot_id=None):
             for month in months:
                 row = plan_index.get((product["id"], month), {})
                 add(target, month, "sop_plan", plan_value(row), f"SOP计划 / {target['label']} / {month}")
+                add(target, month, "inbound_actual", row.get("actual_receipt"), f"已确认实际入库量 / {target['label']} / {month}")
                 add_lock(target, month, version_locks[product["id"], month])
     targets.sort(key=lambda t: (brand_order_key(t["brand"]), t["level"] == "version", t["label"], t["id"]))
     return {"captured_at": captured, "targets": targets, "records": records}

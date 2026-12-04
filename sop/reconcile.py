@@ -9,12 +9,13 @@ from datetime import date, timedelta
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 from uuid import uuid4
 
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
 from .reconcile_baseline import capture_baseline
-from .reconcile_engine import METRICS, reconcile, validate_record
+from .reconcile_engine import FORMULAS, METRICS, reconcile, validate_record
 from .source_rules import normalize_generation
 from .store import ConflictError, ValidationError, month_range, stamp, text_field as store_text_field, validate_month
 
@@ -81,6 +82,7 @@ class Reconciliation:
                     payload TEXT NOT NULL, UNIQUE(source_id, fingerprint)
                 );
                 CREATE INDEX IF NOT EXISTS reconcile_records_round ON reconcile_records(round_id);
+                CREATE TABLE IF NOT EXISTS reconcile_rules (round_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS reconcile_audit (
                     round_id TEXT NOT NULL, revision INTEGER NOT NULL, action TEXT NOT NULL,
                     payload TEXT NOT NULL, created_at TEXT NOT NULL, owner TEXT NOT NULL,
@@ -104,8 +106,8 @@ class Reconciliation:
             rounds = [dict(row) for row in self.db.execute("SELECT * FROM reconcile_rounds ORDER BY created_at DESC, rowid DESC")]
             snapshots = [dict(row) for row in self.db.execute(
                 "SELECT id,label,cutoff_at AS cutoff FROM snapshots ORDER BY cutoff_at DESC, id DESC")]
-        return {"rounds": rounds, "snapshots": snapshots, "current_month": self.store.clock().strftime("%Y-%m"),
-                "metrics": METRICS}
+            return {"rounds": rounds, "snapshots": snapshots, "current_month": self.store.clock().strftime("%Y-%m"),
+                    "metrics": self._rules("")["metrics"]}
 
     def _round(self, round_id, body=None):
         row = self.db.execute("SELECT * FROM reconcile_rounds WHERE id=?", (round_id,)).fetchone()
@@ -119,14 +121,72 @@ class Reconciliation:
         return json.loads(self.db.execute("SELECT payload FROM reconcile_baselines WHERE round_id=? AND version=?",
                                          (row["id"], row["baseline_version"])).fetchone()[0])
 
+    def _rules(self, round_id):
+        row = self.db.execute("SELECT payload FROM reconcile_rules WHERE round_id=?", (round_id,)).fetchone()
+        return json.loads(row[0]) if row else {"metrics": METRICS, "formulas": FORMULAS}
+
+    def update_rules(self, round_id, body):
+        owner = _owner(body)
+        labels, formulas = body.get("metrics"), body.get("formulas")
+        if not isinstance(labels, dict) or not METRICS.keys() <= labels.keys() or len(labels) > 64:
+            raise ValidationError("须保留基础指标，最多可设置64个指标。")
+        if not isinstance(formulas, dict) or not FORMULAS.keys() <= formulas.keys() or len(formulas) > 32:
+            raise ValidationError("须保留供应缺口与计算期末库存公式，最多可设置32个公式。")
+        names = set()
+        for key, label in [*labels.items(), *((k, v.get("label") if isinstance(v, dict) else None) for k, v in formulas.items())]:
+            if key not in METRICS and key not in FORMULAS and not re.fullmatch(r"custom_[a-z0-9]{1,40}", key):
+                raise ValidationError("指标编号无效。")
+            if not isinstance(label, str) or not label.strip() or len(label) > 40 or any(c in label for c in "+-＋－\n\r"):
+                raise ValidationError("指标名称须为1至40个字符，不能含加减号或换行。")
+            if label != label.strip() or label in names or label == "库存差额":
+                raise ValidationError("指标名称重复或含首尾空格。")
+            names.add(label)
+        if labels.keys() & formulas.keys():
+            raise ValidationError("指标编号重复。")
+        for key, formula in formulas.items():
+            terms = formula.get("terms")
+            if not isinstance(terms, list) or not 1 <= len(terms) <= 32 or not all(
+                isinstance(t, str) and t[:1] in {"+", "-"} and t[1:] in labels for t in terms
+            ):
+                raise ValidationError(formula["label"] + "的公式须由基础指标和加减号组成。")
+            if key == "expected_closing" and any(t[1:] == "closing_stock" for t in terms):
+                raise ValidationError("计算期末库存不能引用实盘期末库存。")
+        rules = {"metrics": labels, "formulas": formulas}
+        with self._transaction():
+            row = self._round(round_id, body)
+            removed = self._rules(round_id)["metrics"].keys() - labels.keys()
+            if removed and any(r["metric"] in removed for r in self._records(round_id)):
+                raise ValidationError("已有资料使用该指标，请保留指标。")
+            payload = _encode(rules)
+            self.db.execute("INSERT OR REPLACE INTO reconcile_rules VALUES (?,?)", (round_id, payload))
+            if body.get("use_as_default") is True:
+                self.db.execute("INSERT OR REPLACE INTO reconcile_rules VALUES ('',?)", (payload,))
+            revision = row["revision"] + 1
+            self.db.execute("UPDATE reconcile_rounds SET revision=? WHERE id=?", (revision, round_id))
+            self._audit(round_id, revision, "metrics", {**rules, "use_as_default": body.get("use_as_default") is True},
+                        stamp(self.store.clock()), owner)
+        return self.detail(round_id)
+
+    @staticmethod
+    def _canonical_record(record):
+        if record["metric"] == "sales_actual":
+            return {**record, "metric": "locked_orders"}
+        if record["metric"] in {"sales_plan", "outbound_actual"}:
+            # Legacy forecast and outbound evidence must be reviewed under the new definitions.
+            metric = "demand_plan" if record["metric"] == "sales_plan" else ""
+            return {**record, "metric": metric, "status": "excluded" if record["status"] == "excluded" else "pending",
+                    "warnings": [*record.get("warnings", []), "旧指标口径已变更，请重新核对原文。"]}
+        return record
+
     def _records(self, round_id):
-        return [json.loads(row[0]) for row in self.db.execute(
+        return [self._canonical_record(json.loads(row[0])) for row in self.db.execute(
             "SELECT payload FROM reconcile_records WHERE round_id=? ORDER BY rowid", (round_id,))]
 
     def detail(self, round_id, *, include_baseline=False):
         with self.store.lock:
             row = self._round(round_id)
             baseline = self._baseline(row)
+            rules = self._rules(round_id)
             records = self._records(round_id)
             sources = [dict(item) for item in self.db.execute("""
                 SELECT id,name,type,created_at,as_of,owner,previous_id,content IS NOT NULL AS has_file
@@ -134,13 +194,13 @@ class Reconciliation:
             """, (round_id,))]
         labels = {t["id"]: t["label"] for t in baseline["targets"]}
         candidates = [{**r, "model": labels.get(r["target_id"], r["model"])} for r in records]
-        result = reconcile(baseline["records"] + candidates)
+        result = reconcile(baseline["records"] + candidates, rules["metrics"], rules["formulas"])
         issue_record_ids = {rid for issue in result["issues"] for rid in issue["record_ids"]}
-        review = [{**record, "confirmation_errors": self._confirmation_errors(candidate, row)}
+        review = [{**record, "confirmation_errors": self._confirmation_errors(candidate, row, rules["metrics"])}
                   if record["status"] != "confirmed" else record for record, candidate in zip(records, candidates)]
         return {**row, "sources": sources, "records": (baseline["records"] + records if include_baseline else review),
                 "targets": [{key: t[key] for key in ("id", "label", "level")} for t in baseline["targets"]],
-                "result": result, "baseline_count": len(baseline["records"]), "metrics": METRICS,
+                "result": result, "baseline_count": len(baseline["records"]), **rules,
                 "baseline_records": [r for r in baseline["records"] if r["id"] in issue_record_ids]}
 
     @staticmethod
@@ -174,6 +234,7 @@ class Reconciliation:
             with self._transaction():
                 self.db.execute("INSERT INTO reconcile_rounds VALUES (?,?,?,?,?,?,?,?,?,?)", (
                     round_id, name, start, end, 1, 1, baseline["captured_at"], now, owner, snapshot_id))
+                self.db.execute("INSERT INTO reconcile_rules VALUES (?,?)", (round_id, _encode(self._rules(""))))
                 self._write_baseline(round_id, 1, baseline, snapshot_id, now, owner)
                 self._audit(round_id, 1, "create", {"baseline_version": 1}, now, owner)
         return {"id": round_id}
@@ -388,8 +449,8 @@ class Reconciliation:
         return end[:7] <= row["end_month"]
 
     @classmethod
-    def _confirmation_errors(cls, record, row):
-        errors = validate_record(record)
+    def _confirmation_errors(cls, record, row, labels):
+        errors = validate_record(record, labels)
         if not errors and not cls._period_in_scope(record, row):
             errors.append("记录期间须完整落在本轮月份范围内。")
         return errors
@@ -403,6 +464,7 @@ class Reconciliation:
             row = self._round(round_id, body)
             baseline = self._baseline(row)
             targets = {target["id"]: target for target in baseline["targets"]}
+            labels = self._rules(round_id)["metrics"]
             edits = []
             seen = set()
             for change in changes:
@@ -414,7 +476,7 @@ class Reconciliation:
                 if not stored:
                     raise ValidationError("待更新记录不存在。")
                 before = json.loads(stored["payload"])
-                merged = {**before, **change}
+                merged = {**self._canonical_record(before), **change}
                 record = {**before, **self._record_fields(merged), "status": merged["status"]}
                 if record["status"] not in ("pending", "confirmed", "excluded"):
                     raise ValidationError("确认状态无效。")
@@ -422,7 +484,7 @@ class Reconciliation:
                 if record["target_id"] and target is None:
                     raise ValidationError("所选车型不在本轮基准目录中。")
                 if record["status"] == "confirmed":
-                    errors = self._confirmation_errors({**record, "model": target["label"] if target else record["model"]}, row)
+                    errors = self._confirmation_errors({**record, "model": target["label"] if target else record["model"]}, row, labels)
                     if errors:
                         raise ValidationError(f"{record['source_ref']}：" + "；".join(errors))
                 if record != before:

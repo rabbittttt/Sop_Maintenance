@@ -46,13 +46,14 @@ def workbook_bytes(detail):
     groups = {item["key"]: item for item in result["groups"]}
     records = {item["id"]: item for item in detail["records"]}
     sources["baseline"] = "SOP基准"
+    formulas = detail["formulas"]
     _table(workbook, "对账结果", ["车型", "期间", "粒度", "库区", *metrics.values(), "SOP基准量", "锁单基准量",
-                               "供应缺口（辆）", "库存差额（辆）", "部分基准"],
+                               *(rule["label"] for rule in formulas.values()), "库存差额（辆）", "部分基准"],
            ((group["model"], group["period"], GRAIN_LABELS[group["granularity"]], group["location"],
              *(group["values"].get(key) for key in metrics), group["baseline_values"].get("sop_plan"),
-             group["baseline_values"].get("locked_orders"), group["supply_gap"], group["balance"]["difference"],
+             group["baseline_values"].get("locked_orders"), *(group["calculated"][key] for key in formulas), group["balance"]["difference"],
              "、".join(metrics[key] for key in group["partial_baseline_metrics"])) for group in groups.values()),
-           [34, 16, 10, 20, *([15] * len(metrics)), 16, 16, 20, 20, 24])
+           [34, 16, 10, 20, *([15] * len(metrics)), 16, 16, *([20] * len(formulas)), 20, 24])
     _table(workbook, "异常", ["类型", "车型", "期间", "说明", "来源位置", "记录编号"],
            ((issue["title"], groups.get(issue["group_key"], {}).get("model"), groups.get(issue["group_key"], {}).get("period"),
              issue["detail"], "；".join(f"{sources.get(records[rid]['source_id'], '')} / {records[rid]['source_ref']}"

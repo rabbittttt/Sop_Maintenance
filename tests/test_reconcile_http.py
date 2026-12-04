@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 import openpyxl
 
@@ -105,6 +106,52 @@ class ReconcileHTTPTest(unittest.TestCase):
             self.assertTrue(any("期间" in error for error in record["confirmation_errors"]))
             self.api(http, path + "/records", {"revision": detail["revision"],
                 "changes": [{"id": record["id"], "status": "confirmed"}]}, expected=400)
+
+    def test_historical_receipt_correction_is_frozen_in_baseline(self):
+        with self.running() as (http, store):
+            view = store.generation_view()
+            def correct(amount, revision):
+                store.save_grid_batch({"request_id": str(uuid4()), "owner": "测试",
+                    "generation_mode": view["mode"], "generation_rule_signature": view["rule_signature"],
+                    "historical_receipt_correction": "2026-11", "changes": [{
+                        "product_id": "max", "month": "2026-10", "sop": amount, "revision": revision}]})
+            correct(37, 0)
+            snapshot = store.manual_snapshot("实际入库")["snapshot"]["id"]
+            correct(0, 1)
+            for source, expected in ((snapshot, 37), (None, 0)):
+                created = self.api(http, body={"name": "入库核对", "start_month": "2026-10",
+                                               "end_month": "2026-10", "snapshot_id": source})
+                groups = self.api(http, "/" + created["id"])["result"]["groups"]
+                self.assertEqual({g["values"]["inbound_actual"] for g in groups}, {expected})
+                self.assertEqual(len(groups), 2)
+
+    def test_editable_formulas_demand_and_export(self):
+        with self.running() as (http, store):
+            model = next(p["model"] for p in store.read_sales()["products"] if p["id"] == "max")
+            store.db.execute("INSERT INTO demand_plans VALUES (?,?,?,?,?,?,?,?)",
+                             ("test", "智界", model, "2026-11", 0, 1, "测试", "2026-11-01"))
+            create = {"name": "基准验证", "start_month": "2026-11", "end_month": "2026-11"}
+            path = "/" + self.api(http, body=create)["id"]
+            detail = self.api(http, path)
+            group = next(g for g in detail["result"]["groups"] if g["values"]["demand_plan"] is not None)
+            self.assertEqual(group["values"]["demand_plan"], 0)
+            self.assertIsNone(group["values"]["inbound_actual"])
+            rules = {**detail["formulas"], "custom_difference": {
+                "label": "要货差额", "terms": ["+demand_plan", "-locked_orders"]}}
+            body = {"revision": detail["revision"], "metrics": detail["metrics"], "formulas": rules, "use_as_default": True}
+            self.api(http, path + "/metrics", {**body, "formulas": {**rules, "custom_bad": {
+                "label": "无效引用", "terms": ["+unknown"]}}}, expected=400)
+            updated = self.api(http, path + "/metrics", body)
+            group = next(g for g in updated["result"]["groups"] if g["values"]["demand_plan"] is not None)
+            self.assertEqual(group["calculated"]["custom_difference"], -1500)
+            self.api(http, path + "/metrics", body, expected=409)
+            _, _, blob = request(http, "/sop/api/reconcile" + path + "/export")
+            book = openpyxl.load_workbook(BytesIO(blob), read_only=True)
+            rows = list(book["对账结果"].values)
+            self.assertIn(-1500, [r[rows[0].index("要货差额")] for r in rows[1:]])
+            book.close()
+            inherited = self.api(http, "/" + self.api(http, body=create)["id"])
+            self.assertEqual(inherited["formulas"], rules)
 
     def test_shared_choices_ignore_campaign_workbook(self):
         for directory in (self.orders, self.docs):

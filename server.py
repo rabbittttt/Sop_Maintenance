@@ -200,6 +200,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             parts = path.removeprefix("/api/reconcile/").split("/")
             if len(parts) == 2:
                 round_id, action = parts
+                if action == "metrics":
+                    self._json(service.update_rules(round_id, body))
+                    return
                 if action == "baseline":
                     self._json(service.update_baseline(round_id, body))
                     return

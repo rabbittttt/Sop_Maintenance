@@ -22,7 +22,7 @@ def effective_products(products, month, plans, field="sop"):
         if not parent.get("summary_generation") or parent.get("read_only"):
             continue
         row = plans.get((parent["id"], month), {})
-        if field == "sop" and plan_value(row, field) is not None:
+        if field in {"sop", "actual_receipt"} and plan_value(row, field) is not None:
             removed.update(parent.get("summary_member_product_ids", []))
         elif parent.get("summary_member_product_ids"):
             removed.add(parent["id"])
@@ -36,7 +36,7 @@ def effective_products(products, month, plans, field="sop"):
     for members in groups.values():
         totals = [p for p in members if is_model_plan(p)
                   and plan_value(plans.get((p["id"], month), {}), field) is not None]
-        selected.extend(totals if field == "sop" and totals else [p for p in members if not is_model_plan(p)])
+        selected.extend(totals if field in {"sop", "actual_receipt"} and totals else [p for p in members if not is_model_plan(p)])
     return selected
 
 

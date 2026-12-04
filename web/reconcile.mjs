@@ -4,11 +4,11 @@ const statusNames = {pending:'待确认', confirmed:'已确认', excluded:'已�
 const sourceNames = {excel:'Excel', text:'消息', image:'截图', shared:'共享 Excel'};
 const grainNames = {month:'月', week:'周', day:'日'};
 const targetLevels = {summary:'汇总车型', model:'单代际', generation:'单代际', version:'版本'};
-const stockFields = ['opening_stock', 'inbound_actual', 'outbound_actual', 'adjustments', 'closing_stock'];
-const preferredMetrics = ['sop_plan', 'locked_orders', 'supply_plan', 'inbound_actual', 'sales_actual', 'sales_plan', 'transit', 'inbound_forecast', 'opening_stock', 'outbound_actual', 'adjustments', 'closing_stock'];
+const stockFields = ['opening_stock', 'inbound_actual', 'locked_orders', 'adjustments', 'closing_stock'];
+const preferredMetrics = ['sop_plan', 'locked_orders', 'supply_plan', 'inbound_actual', 'demand_plan', 'transit', 'inbound_forecast', 'opening_stock', 'adjustments', 'closing_stock'];
 const importEntries = [['shared', '共享 Excel'], ['excel', '本地 Excel'], ['text', '粘贴消息'], ['image', '导入截图']];
 const resultViews = {
-  locks: {label:'计划与锁单', metrics:['sop_plan', 'locked_orders']},
+  locks: {label:'计划与锁单', metrics:['sop_plan', 'demand_plan', 'locked_orders', 'inbound_actual']},
   supply: {label:'计划与供应', metrics:['sop_plan', 'supply_plan']},
   stock: {label:'库存平衡', metrics:stockFields},
   all: {label:'全部指标'},
@@ -192,30 +192,35 @@ export function createReconcilePage({
   }
 
   function groupsTable() {
-    const scope = resultViews[resultFilter].metrics;
+    const viewMetrics = resultViews[resultFilter].metrics;
+    const rule = resultFilter === 'stock' ? detail?.formulas?.expected_closing : resultFilter === 'supply' ? detail?.formulas?.supply_gap : null;
+    const scope = rule ? [...new Set([...viewMetrics, ...rule.terms.map(term => term.slice(1))])] : viewMetrics;
     const hasMetric = (group, key) => group.record_ids?.[key]?.length ||
       group.values?.[key] != null || group.baseline_values?.[key] != null;
     const groups = (detail?.result?.groups || []).filter(group =>
       (!resultTarget || group.target_id === resultTarget) && (!scope || scope.some(key => hasMetric(group, key))));
     const byTarget = new Map((detail?.targets || []).map(target => [target.id, target.label]));
     const labels = detail?.metrics || metrics;
-    const metricKeys = scope || [...new Set([...preferredMetrics, ...Object.keys(labels)])].filter(key => key in labels &&
+    const metricKeys = scope?.filter(key => key in labels) || [...new Set([...preferredMetrics, ...Object.keys(labels)])].filter(key => key in labels &&
       (['sop_plan', 'locked_orders', 'supply_plan'].includes(key) || groups.some(group => hasMetric(group, key))));
     const showGap = resultFilter === 'all' || resultFilter === 'supply';
     const showStock = resultFilter === 'stock' || (resultFilter === 'all' &&
       groups.some(group => stockFields.some(key => hasMetric(group, key))));
     function gapNote(group) {
       if (resultFilter !== 'supply' || group.supply_gap != null || !hasMetric(group, 'supply_plan')) return '';
-      const fields = ['sop_plan', 'supply_plan'];
+      const fields = (detail.formulas?.supply_gap?.terms || ['+sop_plan', '-supply_plan']).map(term => term.slice(1));
       if (fields.some(key => group.conflicts?.includes(key))) return '数值待核对';
-      if (!hasMetric(group, 'sop_plan')) return '缺少同口径 SOP';
+      const missing = fields.filter(key => !hasMetric(group, key));
+      if (missing.length) return '缺少同口径 ' + missing.map(key => labels[key]).join('、');
       if (fields.some(key => group.partial_baseline_metrics?.includes(key))) return '基准部分覆盖';
       return '合计范围不一致';
     }
+    const formulas = detail?.formulas || {};
+    const extra = resultFilter === 'all' ? Object.keys(formulas).filter(key => !['supply_gap', 'expected_closing'].includes(key)) : [];
     const rows = visiblePage(groups).map(group => '<tr>' +
       cell(byTarget.get(group.target_id) || group.model) +
       cell(group.period + (group.granularity === 'month' ? '' : ' · ' + (grainNames[group.granularity] || ''))) +
-      cell(group.location || '—') +
+      cell(group.location || '全部仓库') +
       metricKeys.map(key => {
         const value = group.values?.[key], baseline = group.baseline_values?.[key];
         const partial = group.partial_baseline_metrics?.includes(key);
@@ -225,9 +230,9 @@ export function createReconcilePage({
       }).join('') +
       (showGap ? '<td class="rec-number' + (group.supply_gap > 0 ? ' rec-shortfall' : '') + '">' +
       esc(fmt(group.supply_gap)) + (gapNote(group) ? '<small>' + esc(gapNote(group)) + '</small>' : '') + '</td>' : '') +
-      (showStock ? numericCell(group.balance?.expected_closing) + numericCell(group.balance?.difference) : '') + '</tr>');
-    return table(['车型', '期间', '库区', ...metricKeys.map(key => labels[key]), ...(showGap ? ['供应缺口'] : []),
-      ...(showStock ? ['计算期末库存', '库存差额'] : [])], rows, detail ? '暂无可对账数据' : '暂无对账批次') + pager(groups.length);
+      (showStock ? numericCell(group.balance?.expected_closing) + numericCell(group.balance?.difference) : '') + extra.map(key => numericCell(group.calculated?.[key])).join('') + '</tr>');
+    return table(['车型', '期间', '库区', ...metricKeys.map(key => labels[key]), ...(showGap ? [formulas.supply_gap?.label || '供应缺口'] : []),
+      ...(showStock ? [formulas.expected_closing?.label || '计算期末库存', '库存差额'] : []), ...extra.map(key => formulas[key].label)], rows, detail ? '暂无可对账数据' : '暂无对账批次') + pager(groups.length);
   }
 
   function issuesTable() {
@@ -292,6 +297,7 @@ export function createReconcilePage({
       (detail ? '<span class="rec-period">' + esc(detail.start_month === detail.end_month ? detail.start_month :
         detail.start_month + ' 至 ' + detail.end_month) + '</span>' : '') +
       workflow(activeView) + '<div class="rec-actions">' + action('new', '新建批次', {write:true}) +
+      (detail ? action('metrics', '指标维护', {write:true}) : '') +
       (detail ? action('export', '导出Excel') : '') + '</div></div>';
     const panels = {sources:inbox, records:recordsTable, results:resultsTable, issues:issuesTable};
     host.innerHTML = primary + '<section class="card rec-card">' + panels[activeView]() + '</section>';
@@ -326,7 +332,7 @@ export function createReconcilePage({
   }
 
   function snapshotPicker(value) {
-    return '<label class="field">SOP 基准<select name="snapshot_id">' + option('', '当前计划与锁单', value) +
+    return '<label class="field">SOP 基准<select name="snapshot_id">' + option('', '当前 SOP 数据', value) +
       snapshots.map(item => option(item.id, (item.label || '历史快照') + ' · ' + date(item.cutoff), value)).join('') +
       '</select></label>';
   }
@@ -387,6 +393,63 @@ export function createReconcilePage({
       clearSelection();
       await load();
       toast('对账批次已创建');
+    });
+  }
+
+  function editMetrics() {
+    const {metrics: labels, formulas} = detail;
+    const url = roundPath() + '/metrics', revision = detail.revision;
+    const newKey = () => 'custom_' + Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(36)).join('');
+    function row(key, label, expression) {
+      const formula = expression !== undefined;
+      return '<div class="rec-rule-row" data-rule="' + esc(key) + '"><label class="field">' +
+        (formula ? '计算指标' : '基础指标') + '<input data-label required maxlength="40" value="' + esc(label) + '"></label>' +
+        (formula ? '<label class="field">公式<input data-expr required aria-label="加减公式" placeholder="指标名称 + 指标名称" value="' +
+          esc(expression) + '"></label>' : '') +
+        (key.startsWith('custom_') ? '<button type="button" class="button small" data-remove>移除</button>' : '') + '</div>';
+    }
+    const formulaRows = Object.entries(formulas).map(([key, rule]) => row(key, rule.label, rule.terms.map((term, i) =>
+      (i === 0 && term[0] === '+' ? '' : term[0] + ' ') + labels[term.slice(1)]).join(' '))).join('');
+    const group = (id, title, rows) => '<fieldset class="rec-rule-group"><legend>' + title + '</legend><div id="' +
+      id + '">' + rows + '</div><button type="button" class="button" data-add="' + id + '">新增' + title + '</button></fieldset>';
+    const fields = group('rec-base', '基础指标', Object.entries(labels).map(([key, label]) => row(key, label)).join('')) +
+      group('rec-formulas', '计算指标', formulaRows) +
+      '<label class="checkbox-label"><input type="checkbox" name="template">用作新批次默认值</label>' + ownerInput();
+    formDialog('指标维护', fields, '保存', async values => {
+      const metrics = {}, nextFormulas = {};
+      for (const item of form.querySelectorAll('#rec-base [data-rule]')) {
+        metrics[item.dataset.rule] = item.querySelector('[data-label]').value.trim();
+      }
+      const names = new Map(Object.entries(metrics).map(([key, name]) => [name, key]));
+      // Keep formula references intact when a base metric is renamed in this edit.
+      for (const [key, previous] of Object.entries(labels)) {
+        if (key in metrics && !names.has(previous)) names.set(previous, key);
+      }
+      for (const item of form.querySelectorAll('#rec-formulas [data-rule]')) {
+        const label = item.querySelector('[data-label]').value.trim();
+        let expression = item.querySelector('[data-expr]').value.trim().replaceAll('＋', '+').replaceAll('－', '-');
+        if (!/^[+-]/.test(expression)) expression = '+' + expression;
+        const parts = [...expression.matchAll(/([+-])([^+-]+)/g)];
+        if (!parts.length || parts.map(part => part[0]).join('') !== expression ||
+            parts.some(part => !names.has(part[2].trim()))) {
+          item.querySelector('[data-expr]').focus();
+          throw new Error(label + '的公式须使用上方的基础指标名称，以 + 或 - 连接。');
+        }
+        nextFormulas[item.dataset.rule] = {label, terms:parts.map(part => part[1] + names.get(part[2].trim()))};
+      }
+      detail = await api(url, {owner:values.owner, revision, metrics, formulas:nextFormulas, use_as_default:values.template === 'on'});
+      render();
+      toast('指标已保存');
+    });
+    const form = document.getElementById('rec-form');
+    form.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (button?.hasAttribute('data-remove')) button.closest('[data-rule]').remove();
+      if (button?.dataset.add) {
+        const list = form.querySelector('#' + button.dataset.add);
+        list.insertAdjacentHTML('beforeend', row(newKey(), '', button.dataset.add === 'rec-base' ? undefined : ''));
+        list.lastElementChild.querySelector('input').focus();
+      }
     });
   }
 
@@ -571,6 +634,7 @@ export function createReconcilePage({
     try {
       if (rec === 'retry') await load();
       else if (rec === 'new') newRound();
+      else if (rec === 'metrics') editMetrics();
       else if (rec === 'baseline') changeBaseline();
       else if (rec === 'import') await addSource(id);
       else if (rec === 'source') await sourceDialog(id);
