@@ -41,12 +41,21 @@ def freeze_summary_plans(payload, groups):
 def compare_plans(a, b):
     before = {(r["product_id"], r["month"]): r for r in a["plans"]}
     after = {(r["product_id"], r["month"]): r for r in b["plans"]}
+    def product_labels(snapshot):
+        return {p["id"]: " / ".join(p[k] for k in ("brand", "model", "version") if p.get(k))
+                for p in snapshot.get("products", [])}
+
+    before_labels, after_labels = product_labels(a), product_labels(b)
     items = []
     for pid, month in sorted(before.keys() | after.keys()):
         aa, bb = before.get((pid, month), {}), after.get((pid, month), {})
-        if all(aa.get(field) == bb.get(field) for field in ("forecast", "sop", "owner", "reason", "notes")):
+        changed = [field for field in ("forecast", "sop") if aa.get(field) != bb.get(field)]
+        changed.extend(field for field in ("owner", "reason", "notes")
+                       if (aa.get(field) or "") != (bb.get(field) or ""))
+        if not changed:
             continue
-        item = {"product_id": pid, "month": month}
+        item = {"product_id": pid, "month": month, "changed_fields": changed,
+                "label_before": before_labels.get(pid), "label_after": after_labels.get(pid)}
         for field in ("forecast", "sop", "owner", "reason", "notes", "revision"):
             item[f"{field}_before"] = aa.get(field)
             item[f"{field}_after"] = bb.get(field)

@@ -284,7 +284,7 @@ def write_snapshot_workbook(payload: dict) -> None:
     detail.sheet_properties.tabColor = "FF7890AE"
 
     sources = frozen.get("sources") if isinstance(frozen.get("sources"), list) and frozen["sources"] else meta.get("source_files") if isinstance(meta.get("source_files"), list) else []
-    kind = {"daily": "每日快照", "sunday": "周日考核快照", "manual": "会议快照"}.get(snapshot.get("kind"), snapshot.get("kind") or "未记录")
+    kind = {"daily": "每日快照", "sunday": "周日快照", "manual": "手动快照"}.get(snapshot.get("kind"), snapshot.get("kind") or "未记录")
     info_rows = [
         ["快照ID", snapshot.get("id")], ["快照类型", kind], ["快照名称", snapshot.get("label")],
         ["业务日期", snapshot.get("business_date")], ["规定截点", _coalesce(snapshot.get("cutoff_at"), meta.get("snapshot_cutoff_at"))],

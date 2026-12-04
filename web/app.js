@@ -1325,10 +1325,7 @@ async function handleAction(action,el) {
   if(action==='detail-edit'){closeDialog();return editInGrid(el.dataset.product);}
   if(action==='edit-shipments')return editShipments();
   if(action==='refresh-backups')return historyPage();
-  if(action==='create-snapshot') {
-    openDialog(`<form id="snapshot-form"><h2>保存会议快照</h2><label class="field">快照名称<input id="snapshot-label" value="${state.current_month} SOP会议" required maxlength="100"></label><div id="form-error" class="inline-error"></div><div class="dialog-actions">${button('取消','close-dialog')}<button class="button primary" type="submit">保存快照</button></div></form>`);
-    $('#snapshot-form').onsubmit=async e=>{e.preventDefault();const save=$('button[type="submit"]',e.target);save.disabled=true;try{const saved=await api('/api/snapshots',{label:$('#snapshot-label').value});currentSnapshot=saved;currentCommitteeDecision=null;closeDialog();await historyPage();toast(saved.excel_backup?.status==='ready'?'会议快照与Excel备份已保存':'快照已保存，Excel备份正在生成或等待重试',saved.excel_backup?.status==='error');}catch(err){$('#form-error').textContent=err.message;save.disabled=false;}};return;
-  }
+  if(action==='create-snapshot')return openSnapshotForm();
   if(action==='compare-snapshots')return compareSnapshots();
   if(action==='export-snapshot') {
     const s=currentSnapshot.snapshot,originalText=el.textContent;el.disabled=true;el.textContent='正在准备Excel…';

@@ -14,7 +14,7 @@
 .history-backup-warning { margin: 0 0 8px; color: var(--amber); overflow-wrap: anywhere; }
 .history-archive-body {
   display: grid; grid-template-columns: minmax(225px, 26%) minmax(0, 1fr);
-  gap: 10px; align-items: start;
+  gap: 10px;
 }
 .history-archive-nav, #snapshot-detail { min-width: 0; }
 .history-archive .snapshot-list { max-height: min(42vh, 480px); overflow: auto; padding: 4px; }
@@ -31,6 +31,14 @@
 #snapshot-comparison .table-scroll { max-height: 45vh; }
 #snapshot-comparison .dialog-actions { margin: 10px 0 0; }
 dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
+
+@media (min-width: 761px) {
+  .history-archive-nav, #snapshot-detail, #snapshot-detail > .card {
+    display: flex; flex-direction: column;
+  }
+  .history-archive-nav > .card:last-child, #snapshot-detail > .card { flex-grow: 1; }
+  #snapshot-detail .table-footer { margin-top: auto; }
+}
 
 /* Reconciliation stages and source actions */
 .rec-toolbar { gap: 4px 12px; margin-bottom: 8px; }

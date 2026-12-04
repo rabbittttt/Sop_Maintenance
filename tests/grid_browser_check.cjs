@@ -53,6 +53,28 @@ function fixture(mode='detail') {
   return data;
 }
 
+async function checkSnapshotComparison(page) {
+  await page.locator('[data-snapshot="2"]').click();
+  await page.locator('#snapshot-detail h2').filter({hasText:'测试快照2'}).waitFor();
+  await page.getByRole('button',{name:'比较快照',exact:true}).click();
+  assert.equal(await page.getByLabel('基准快照').inputValue(),'1');
+  assert.equal(await page.getByLabel('对比快照').inputValue(),'2');
+  await page.getByRole('button',{name:'查看变化'}).click();
+  const result=page.locator('#comparison-result');
+  await result.getByText('2 条计划有变化').waitFor();
+  assert.match(await result.innerText(),/旧款 → 新款/);
+  for(const [field,before,after] of [
+    ['维护人','甲','乙'],['调整原因','原原因','新原因'],['调整说明','—','<已复核>'],['SOP计划量','待维护','0'],
+  ]) {
+    const row=result.getByRole('row').filter({has:page.getByRole('cell',{name:field,exact:true})});
+    assert.deepEqual((await row.getByRole('cell').allTextContents()).slice(-2),[before,after]);
+  }
+  await page.getByLabel('基准快照').selectOption('2');
+  assert.equal(await page.getByRole('button',{name:'查看变化'}).isDisabled(),true);
+  assert.equal(await result.innerText(),'');
+  await page.getByRole('dialog').press('Escape');
+}
+
 async function checkModuleControls(page) {
   const tab=name=>page.locator('.top-nav').getByRole('button',{name,exact:true});
   const header=page.locator('.app-header');
@@ -104,13 +126,11 @@ async function checkModuleControls(page) {
   await capture('reconcile');
 
   await tab('历史快照').click();
-  await page.getByRole('button',{name:'保存会议快照',exact:true}).waitFor();
+  await page.getByRole('button',{name:'保存当前计划快照',exact:true}).waitFor();
   assert.equal(await scope.isVisible(),false);
   assert.equal(await page.locator('#snapshot-left').isVisible(),false);
   await capture('history');
-  await page.getByRole('button',{name:'比较快照',exact:true}).click();
-  await page.locator('#snapshot-left').waitFor();
-  await page.getByRole('dialog').press('Escape');
+  await checkSnapshotComparison(page);
 
   await tab('SOP计划').click();
   await brand.waitFor();
@@ -151,9 +171,18 @@ async function main() {
       }});
       if(url.pathname==='/api/matching')return route.fulfill({json:{rows:[],actual:null}});
       if(url.pathname==='/api/reconcile')return route.fulfill({json:{rounds:[],snapshots:[],current_month:state.current_month}});
-      if(url.pathname==='/api/backups/status')return route.fulfill({json:{ready:2,total:2}});
+      if(url.pathname==='/api/backups/status')return route.fulfill({json:{ready:3,total:3}});
+      if(url.pathname==='/api/compare'){
+        assert.equal(url.searchParams.get('left'),'1');
+        assert.equal(url.searchParams.get('right'),'2');
+        return route.fulfill({json:{items:[
+          {product_id:'x',month:'2026-10',label_before:'旧款',label_after:'新款',changed_fields:['owner','reason','notes'],
+            owner_before:'甲',owner_after:'乙',reason_before:'原原因',reason_after:'新原因',notes_before:'',notes_after:'<已复核>'},
+          {product_id:'b',month:'2026-11',label_before:'历史版本',changed_fields:['sop'],sop_before:null,sop_after:0},
+        ]}});
+      }
       if(url.pathname.startsWith('/api/snapshots')){
-        const items=[2,1].map(id=>({id,kind:'manual',label:'测试快照'+id,business_date:'2026-10-2'+id,
+        const items=[3,2,1].map(id=>({id,kind:'manual',label:'测试快照'+id,business_date:'2026-10-2'+id,
           cutoff_at:'2026-10-2'+id+'T08:00:00+08:00',excel_backup:{status:'ready'}}));
         const snapshot=items.find(item=>url.pathname==='/api/snapshots/'+item.id);
         return route.fulfill({json:snapshot?{snapshot,products:state.products,plans:state.plans}:{items}});
@@ -270,6 +299,13 @@ async function main() {
       return;
     }
     await page.goto(origin+'/');
+    if(process.argv.includes('--check-snapshot-comparison')){
+      await page.locator('.top-nav').getByRole('button',{name:'历史快照',exact:true}).click();
+      await checkSnapshotComparison(page);
+      assert.deepEqual(errors,[]);
+      console.log('历史快照比较验收通过');
+      return;
+    }
     if(!origin.includes('127.0.0.1')) {
       assert.equal(await page.evaluate(()=>window.isSecureContext),false,'Use real insecure HTTP browser semantics');
       assert.equal(await page.evaluate(()=>typeof crypto.randomUUID),'undefined','Exercise UUID fallback without the native method');

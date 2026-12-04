@@ -1,5 +1,42 @@
 function snapshotBackupLabel(backup) {
-  return ({ready:'Excel已备份',error:'Excel待重试',pending:'Excel生成中'})[backup?.status]||'Excel待生成';
+  return ({ready:'Excel已备份',error:'Excel备份异常',pending:'Excel待完成'})[backup?.status]||'Excel状态未知';
+}
+function openSnapshotForm() {
+  openDialog(`<form id="snapshot-form"><h2>保存当前计划快照</h2>
+    <label class="field">快照名称<input id="snapshot-label" value="${esc(state.current_month)} SOP计划" required maxlength="200"></label>
+    <div class="inline-error" role="alert"></div>
+    <div class="dialog-actions">${button('取消','close-dialog')}<button class="button primary" type="submit">保存快照</button></div></form>`);
+  const form=$('#snapshot-form'), label=$('#snapshot-label',form), save=$('button[type="submit"]',form);
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(save.disabled)return;
+    if(!label.value.trim()){
+      $('.inline-error',form).textContent='请输入快照名称';
+      label.focus();
+      return;
+    }
+    save.disabled=true;
+    save.textContent='正在保存…';
+    let saved;
+    try{
+      saved=await api('/api/snapshots',{label:label.value.trim()});
+    }catch(error){
+      if(form.isConnected&&$('#edit-dialog').open)$('.inline-error',form).textContent=error.message;
+      else toast(error.message,true);
+      save.disabled=!access.canWrite;
+      save.textContent='保存快照';
+      return;
+    }
+    const selectSaved=form.isConnected&&$('#edit-dialog').open;
+    if(selectSaved)closeDialog();
+    const status=saved.excel_backup?.status;
+    try{
+      await historyPage(selectSaved?saved:null);
+      toast(status==='ready'?'快照和 Excel 备份已保存':status==='error'?'快照已保存，Excel 备份异常':'快照已保存',status==='error');
+    }catch(error){
+      toast(`快照已保存，档案刷新失败：${error.message}`,true);
+    }
+  };
 }
 function committeeModelName(modelKey){
   if(modelKey.startsWith('[')){
@@ -19,9 +56,9 @@ function committeeHistoryMonths({start_month,end_month}){
   if(!start_month||!end_month)return '';
   return ` · 计划月份 ${start_month===end_month?start_month:`${start_month}—${end_month}`}`;
 }
-function committeeHistory(items){
+function committeeHistory(items,selectedId){
   if(!state.committee)return '';
-  const records=items.map(item=>`<button class="snapshot-item${item.id===currentCommitteeDecision?.decision.id?' active':''}" type="button" data-committee-decision="${esc(item.id)}"><div><strong>${esc(item.period)} · ${committeeLevels[item.level]}</strong><span class="badge neutral">${item.model_count} 个车型</span></div><p>${esc(committeeScopeName(item)+committeeHistoryMonths(item))}</p><small>${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`).join('');
+  const records=items.map(item=>`<button class="snapshot-item${item.id===selectedId?' active':''}" type="button" data-committee-decision="${esc(item.id)}"><div><strong>${esc(item.period)} · ${committeeLevels[item.level]}</strong><span class="badge neutral">${item.model_count} 个车型</span></div><p>${esc(committeeScopeName(item)+committeeHistoryMonths(item))}</p><small>${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`).join('');
   return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2></div>${records?`<div class="snapshot-list">${records}</div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
 }
 function renderCommitteeDecision(detail){
@@ -38,10 +75,13 @@ function renderCommitteeDecision(detail){
   $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail"><div class="panel-head"><div><h2>${esc(decision.period)} · ${committeeLevels[decision.level]}</h2><p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div></div>${table}${details}</section>`;
 }
 function openSnapshotComparison() {
+  if(snapshotList.length<2)return;
+  const index=snapshotList.findIndex(s=>s.id===currentSnapshot?.snapshot?.id);
+  const newerIndex=Math.max(0,Math.min(index,snapshotList.length-2));
   const options=selected=>snapshotList.map(s=>opt(String(s.id),`${s.label||s.business_date} · ${dateText(s.cutoff_at)}`,String(selected))).join('');
   openDialog(`<section id="snapshot-comparison"><h2>比较快照</h2>
-    <div class="form-grid"><label class="field">比较基准<select id="snapshot-left">${options(snapshotList[1]?.id)}</select></label>
-    <label class="field">当前快照<select id="snapshot-right">${options(snapshotList[0]?.id)}</select></label></div>
+    <div class="form-grid"><label class="field">基准快照<select id="snapshot-left">${options(snapshotList[newerIndex+1].id)}</select></label>
+    <label class="field">对比快照<select id="snapshot-right">${options(snapshotList[newerIndex].id)}</select></label></div>
     <div class="dialog-actions">${button('查看变化','compare-snapshots','primary')}</div>
     <div id="comparison-result" aria-live="polite"></div></section>`);
   const refresh=()=>{
@@ -51,7 +91,7 @@ function openSnapshotComparison() {
   $('#snapshot-left').onchange=refresh;
   $('#snapshot-right').onchange=refresh;
 }
-async function historyPage() {
+async function historyPage(saved=null) {
   if(page!=='history')return;
   const request=++activeRequest;
   const [archive,backups,committees]=await Promise.all([
@@ -59,38 +99,63 @@ async function historyPage() {
   ]);
   if(page!=='history'||request!==activeRequest)return;
   snapshotList=[...archive.items].sort((a,b)=>String(b.cutoff_at).localeCompare(String(a.cutoff_at))||b.id-a.id);
-  const snapshotId=currentCommitteeDecision?null:(currentSnapshot?.snapshot?.id??snapshotList[0]?.id);
+  if(saved){
+    currentSnapshot=saved;
+    currentCommitteeDecision=null;
+  }
+  const selectedDecision=committees.items.find(item=>item.id===currentCommitteeDecision?.decision.id);
+  const decisionId=selectedDecision?.id??(!snapshotList.length?committees.items[0]?.id:null);
+  const snapshotId=decisionId==null?(snapshotList.find(item=>item.id===currentSnapshot?.snapshot.id)??snapshotList[0])?.id:null;
   const rows=snapshotList.map(s=>`<button type="button" class="snapshot-item${s.id===snapshotId?' active':''}" data-snapshot="${esc(s.id)}">
-    <div><strong>${esc(s.label||s.business_date)}</strong><span class="badge ${s.kind==='manual'?'good':'neutral'}">${s.kind==='sunday'?'周日考核':s.kind==='daily'?'每日快照':'会议快照'}</span></div>
+    <div><strong>${esc(s.label||s.business_date)}</strong><span class="badge ${s.kind==='manual'?'good':'neutral'}">${s.kind==='sunday'?'周日快照':s.kind==='daily'?'每日快照':'手动快照'}</span></div>
     <small>${esc(dateText(s.cutoff_at))} · ${s.plan_count??0} 条计划 · ${snapshotBackupLabel(s.excel_backup)}</small></button>`).join('');
-  const backupWarning=backups.failed?`<p class="history-backup-warning" role="status">${backups.failed} 份备份待重试${backups.last_error?' · '+esc(backups.last_error):''}</p>`:'';
+  const backupWarning=backups.failed?`<p class="history-backup-warning" role="status">${backups.failed} 份 Excel 备份异常${backups.last_error?' · '+esc(backups.last_error):''}</p>`:'';
   $('#app').innerHTML=pageHeading('history')+`<section class="history-archive">
     <div class="history-archive-head"><h2>快照档案</h2>
-      <span class="history-backups" title="${esc(backups.directory)}">Excel备份 ${backups.ready}/${backups.total}${backups.pending?' · 生成中':''}
+      <span class="history-backups" title="${esc(backups.directory)}">Excel备份 ${backups.ready}/${backups.total}${backups.pending?` · ${backups.pending} 份待完成`:''}
       ${button('↻','refresh-backups','small','aria-label="刷新备份状态" title="刷新备份状态"')}</span>
       <div class="toolbar"><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled':''}>比较快照</button>
-        ${button('保存会议快照','create-snapshot','primary small')}</div></div>${backupWarning}
+        ${button('保存当前计划快照','create-snapshot','primary small')}</div></div>${backupWarning}
     <div class="history-archive-body"><div class="history-archive-nav"><section class="card" aria-label="快照列表">
       ${rows?`<div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
-    </section>${committeeHistory(committees.items)}</div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
+    </section>${committeeHistory(committees.items,decisionId)}</div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
   $('#open-snapshot-comparison').onclick=openSnapshotComparison;
-  if(currentCommitteeDecision){renderCommitteeDecision(currentCommitteeDecision);return;}
-  if(snapshotId==null)return;
+  if(selectedDecision){renderCommitteeDecision(currentCommitteeDecision);return;}
+  currentCommitteeDecision=null;
+  if(snapshotId!=null&&snapshotId===currentSnapshot?.snapshot.id){renderSnapshot(currentSnapshot);return;}
+  currentSnapshot=null;
+  if(snapshotId==null&&decisionId==null)return;
   const detailHost=$('#snapshot-detail');
-  detailHost.innerHTML='<div class="empty-state compact" role="status">正在读取快照明细…</div>';
+  detailHost.innerHTML='<div class="empty-state compact" role="status">正在读取记录明细…</div>';
   try{
-    const detail=await api(`/api/snapshots/${encodeURIComponent(snapshotId)}`);
+    const detail=await api(decisionId==null?`/api/snapshots/${snapshotId}`:`/api/committee-decisions/${decisionId}`);
     if(page!=='history'||request!==activeRequest)return;
-    currentSnapshot=detail;
-    renderSnapshot(detail);
+    if(decisionId==null){currentSnapshot=detail;renderSnapshot(detail);}
+    else{currentCommitteeDecision=detail;renderCommitteeDecision(detail);}
   }catch(error){
     if(page==='history'&&request===activeRequest)detailHost.innerHTML=`<div class="empty-state compact" role="alert">${esc(error.message)}</div>`;
   }
 }
-function renderSnapshot(d) {
-  const s=d.snapshot; const prods=snapshotProducts(d),list=snapshotRows(d);
-  const lookup=new Map(prods.map(p=>[p.id,p]));
-  $('#snapshot-detail').innerHTML=`<div class="card page-section"><div class="panel-head"><div><h2>${esc(s.label||s.business_date)} · 快照明细</h2><p>截点 ${dateText(s.cutoff_at)} · 实际生成 ${dateText(s.created_at)} · 历史只读</p></div>${button('下载Excel备份','export-snapshot')}</div><div class="table-scroll"><table class="detail-table"><thead><tr><th>品牌 / 车型</th><th>版本</th><th>目标月</th><th>预测销量</th><th>SOP计划量</th><th>维护人</th><th>调整说明</th></tr></thead><tbody>${list.length?list.map(v=>{const p=lookup.get(v.product_id)||{};return `<tr><td>${esc(p.brand)} / ${esc(p.model)}</td><td>${esc(p.version||v.product_id)}</td><td>${v.month}</td><td>${v.forecast==null?'待维护':fmt(v.forecast)}</td><td>${v.sop==null?'待维护':fmt(v.sop)}</td><td>${esc(v.owner)}</td><td>${esc(v.notes)}</td></tr>`}).join(''):'<tr><td colspan="7" class="empty-state">此截点尚无已维护计划，所有版本均为待维护。</td></tr>'}</tbody></table></div><div class="table-footer">已冻结销量参考数据：${esc(d.meta?.data_through||s.meta?.data_through||'见快照导出')} · 不随之后刷新改变</div></div>`;
+function renderSnapshot(detail) {
+  const snapshot=detail.snapshot, meta=detail.meta||snapshot.meta||{};
+  const lookup=new Map(snapshotProducts(detail).map(product=>[product.id,product]));
+  const rows=snapshotRows(detail).map(plan=>{
+    const product=lookup.get(plan.product_id);
+    return `<tr><td>${esc(product.brand)} / ${esc(product.model)}</td><td>${esc(product.version||plan.product_id)}</td>
+      <td>${esc(plan.month)}</td><td>${plan.forecast==null?'待维护':fmt(plan.forecast)}</td><td>${plan.sop==null?'待维护':fmt(plan.sop)}</td>
+      <td>${esc(plan.owner)}</td><td>${esc(plan.reason)}</td><td>${esc(plan.notes)}</td></tr>`;
+  }).join('');
+  const through=meta.data_through_label||meta.data_through;
+  const salesDate=meta.sales_available_at_cutoff===false?'截点时暂无销量参考数据':
+    through?`销量参考数据截至 ${through}`:'销量参考数据截止时间未记录';
+  $('#snapshot-detail').innerHTML=`<div class="card page-section"><div class="panel-head"><div>
+    <h2>${esc(snapshot.label||snapshot.business_date)} · 快照明细</h2>
+    <p>截点 ${dateText(snapshot.cutoff_at)} · 实际生成 ${dateText(snapshot.created_at)} · 历史只读</p></div>
+    ${button('下载Excel备份','export-snapshot')}</div>
+    <div class="table-scroll" tabindex="0" aria-label="快照计划明细"><table class="detail-table"><thead><tr>
+      <th>品牌 / 车型</th><th>版本</th><th>目标月</th><th>预测销量</th><th>SOP计划量</th><th>维护人</th><th>调整原因</th><th>调整说明</th>
+    </tr></thead><tbody>${rows||'<tr><td colspan="8" class="empty-state">此截点暂无计划明细</td></tr>'}</tbody></table></div>
+    <div class="table-footer">${esc(salesDate)}</div></div>`;
 }
 function snapshotProducts(d) {
   const prods=[...(d.products||[])],ids=new Set(prods.map(p=>p.id));
@@ -110,6 +175,16 @@ async function compareSnapshots() {
   const result=$('#comparison-result');
   const response=await api(`/api/compare?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`);
   if(!result.isConnected||!$('#edit-dialog').open||$('#snapshot-left').value!==left||$('#snapshot-right').value!==right)return;
-  const changed=response.items.filter(v=>v.forecast_before!==v.forecast_after||v.sop_before!==v.sop_after);
-  result.innerHTML=changed.length?`<p class="form-help">${changed.length} 项数量发生变化</p><div class="table-scroll"><table class="detail-table"><thead><tr><th>版本 / 月份</th><th>预测 前→后</th><th>SOP 前→后</th></tr></thead><tbody>${changed.map(v=>{const p=state.products.find(x=>x.id===v.product_id);return `<tr><td>${esc(p?.model||'')} ${esc(p?.version||v.product_id)}<small>${v.month}</small></td><td>${fmt(v.forecast_before)} → ${fmt(v.forecast_after)}</td><td>${fmt(v.sop_before)} → ${fmt(v.sop_after)}</td></tr>`}).join('')}</tbody></table></div>`:'<div class="empty-state compact">两份快照的计划数量没有变化。</div>';
+  const fields={forecast:'预测销量',sop:'SOP计划量',owner:'维护人',reason:'调整原因',notes:'调整说明'};
+  const display=(field,value)=>{
+    if(field==='forecast'||field==='sop')return value==null?'待维护':fmt(value);
+    return esc(value||'—');
+  };
+  const rows=response.items.map(item=>{
+    const names=[...new Set([item.label_before,item.label_after].filter(Boolean))];
+    const name=names.join(' → ')||item.product_id;
+    return item.changed_fields.map((field,i)=>`<tr>${i===0?`<td rowspan="${item.changed_fields.length}">${esc(name)}<small>${esc(item.month)}</small></td>`:''}
+      <td>${fields[field]}</td><td>${display(field,item[field+'_before'])}</td><td>${display(field,item[field+'_after'])}</td></tr>`).join('');
+  }).join('');
+  result.innerHTML=rows?`<p class="form-help">${response.items.length} 条计划有变化</p><div class="table-scroll" tabindex="0" aria-label="计划变化"><table class="detail-table"><thead><tr><th>车型 / 版本 · 月份</th><th>变更字段</th><th>基准值</th><th>对比值</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty-state compact">两份快照的计划数量、维护人、调整原因和说明均相同。</div>';
 }

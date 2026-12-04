@@ -177,6 +177,25 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.store.db.execute("DELETE FROM snapshots")
 
+    def test_snapshot_comparison_uses_frozen_names_and_all_plan_fields(self):
+        self.save(self.plan(pid="a"), self.plan(pid="b", sop=None))
+        first = self.store.manual_snapshot("开会前")
+        self.current += timedelta(seconds=1)
+        product = next(p for p in first["products"] if p["id"] == "a")
+        self.store.save_products({"owner": "李", "changes": [
+            {"id": "a", "revision": product["revision"], "version": "新版"}]})
+        self.store.save_plans({"owner": "李", "reason": "复核", "notes": "已确认",
+                               "changes": [self.plan(revision=1)]})
+        self.save(self.plan(pid="b", sop=0, forecast=0, revision=1))
+        second = self.store.manual_snapshot("会议定稿")
+        items = self.store.compare(first["snapshot"]["id"], second["snapshot"]["id"])["items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["changed_fields"], ["owner", "reason", "notes"])
+        self.assertEqual(items[0]["label_before"], "A / M / 2026")
+        self.assertEqual(items[0]["label_after"], "A / M / 新版")
+        self.assertEqual(items[1]["changed_fields"], ["forecast", "sop"])
+        self.assertEqual((items[1]["sop_before"], items[1]["sop_after"]), (None, 0))
+
     def test_matching_aggregates_before_ratio_and_requires_all_weeks(self):
         self.save(self.plan(sop=200), self.plan(pid="b", sop=20))
         confirm_month(self.store, "2026-10")
