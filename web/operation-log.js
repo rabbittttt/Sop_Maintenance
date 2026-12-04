@@ -14,16 +14,33 @@ function pollOperationLog() {
   }
 }
 
-function operationLogTable(items) {
-  if (!items.length) return '<div class="empty-state">暂无操作记录</div>';
-  const rows = items.map(item => `<tr>
+function operationLogRow(item) {
+  const changes = item.changes?.length ? item.changes : [item];
+  const values = key => [...new Set(changes.map(change => change[key] || ''))];
+  const subjects = values('subject'), months = values('month'), actions = values('action');
+  const reasons = values('reason');
+  const subject = subjects.length === 1 ? subjects[0] : `${subjects.length} 个对象`;
+  const month = months.length === 1 ? months[0] : '';
+  const reason = reasons.length === 1 ? reasons[0] : '';
+  const details = changes.map(change => {
+    const context = [actions.length > 1 && change.action, subjects.length > 1 && change.subject,
+      months.length > 1 && change.month].filter(Boolean).join(' · ');
+    const note = reasons.length > 1 && change.reason;
+    return `<li>${context ? `<strong>${esc(context)}</strong> ` : ''}${esc(change.detail || '—')}${note ? ` <span class="muted">（${esc(note)}）</span>` : ''}</li>`;
+  }).join('');
+  return `<tr>
     <td>${esc(dateText(item.recorded_at))}</td>
     <td>${esc(item.owner || '—')}</td>
-    <td>${esc(item.action)}</td>
-    <td>${esc(item.subject || '—')}${item.month ? `<small>${esc(item.month)}</small>` : ''}</td>
-    <td>${esc(item.detail || '—')}${item.reason ? `<small>${esc(item.reason)}</small>` : ''}</td>
-  </tr>`).join('');
-  return `<div class="table-scroll" tabindex="0" aria-label="操作记录"><table class="detail-table" aria-label="操作记录">
+    <td>${esc(actions.length === 1 ? actions[0] : '批量维护')}</td>
+    <td>${esc(subject || '—')}${month ? `<small>${esc(month)}</small>` : ''}</td>
+    <td><ul class="operation-changes">${details}</ul>${reason ? `<small>${esc(reason)}</small>` : ''}</td>
+  </tr>`;
+}
+
+function operationLogTable(items) {
+  if (!items.length) return '<div class="empty-state">暂无操作记录</div>';
+  const rows = items.map(operationLogRow).join('');
+  return `<div class="table-scroll" tabindex="0" aria-label="操作记录"><table class="detail-table operation-log-table" aria-label="操作记录">
     <thead><tr>${['操作时间','维护账号','操作','对象 / 月份','变更内容'].map(col => `<th scope="col">${col}</th>`).join('')}</tr></thead>
     <tbody>${rows}</tbody></table></div>`;
 }

@@ -154,9 +154,10 @@ def import_workbook_plans(store, body, *, before_commit=None):
             prepared, owner, reason, notes = store._changes(
                 {"changes": combined, "owner": owner, "reason": reason, "notes": notes},
                 "plan", products=catalog, allow_empty=True)
-            saved = store._apply_changes(prepared, "plan", owner, reason, notes)
+            operation_id = uuid.uuid4().hex
+            saved = store._apply_changes(prepared, "plan", owner, reason, notes, operation_id=operation_id)
             if created or catalog_updated:
-                store._record_catalog(owner, "表格维护车型与版本")
+                store._record_catalog(owner, "表格维护车型与版本", operation_id=operation_id)
             products = [catalog[pid] for pid in resolved]
             if entry_tracking_token is not None:
                 # Downloads keep no server-writable file after import. Remember

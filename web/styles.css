@@ -1298,7 +1298,26 @@ body,
 }
 .operation-log-toolbar .field { margin: 0; min-width: 0; }
 .operation-log-card .table-scroll { border-radius: 0; }
+.operation-log-table { table-layout: fixed; }
+.operation-log-table :is(th, td) { padding: 8px 12px; vertical-align: top; }
+.operation-log-table td { overflow-wrap: anywhere; }
+.operation-log-table th:nth-child(1) { width: 155px; }
+.operation-log-table th:nth-child(2) { width: 10%; }
+.operation-log-table th:nth-child(3) { width: 12%; }
+.operation-log-table th:nth-child(4) { width: 17%; }
+.operation-changes { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; }
+.operation-changes li { max-width: 100%; }
+.operation-changes li:not(:only-child) { background: var(--surface-soft); border-radius: 4px; padding: 1px 6px; }
+.operation-changes strong { font-weight: 600; }
 @media (max-width: 700px) {
+  .operation-log-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .operation-log-table, .operation-log-table tbody { display: block; }
+  .operation-log-table tbody tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; padding: 10px 12px; }
+  .operation-log-table tr + tr { border-top: 1px solid var(--border); }
+  .operation-log-table td, .operation-log-table td:first-child { min-width: 0; padding: 0; border: 0; }
+  .operation-log-table td:nth-child(-n+2) { color: var(--muted); font-size: var(--type-note); }
+  .operation-log-table td:nth-child(4) small { display: inline; margin-left: 6px; }
+  .operation-log-table td:last-child { grid-column: 1 / -1; margin-top: 4px; }
   .scope-filters { justify-content: flex-start; gap: 4px 8px; }
   .header-actions { max-width: 100%; white-space: normal; }
   .scope-model-input { width: clamp(140px, 30vw, 190px); }

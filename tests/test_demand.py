@@ -60,10 +60,15 @@ class DemandTest(unittest.TestCase):
         self.assertTrue(second['replayed'])
         from sop.operations import list_operations
         records = list_operations(self.store, "demand")["items"]
-        self.assertEqual(len(records), 4)
-        self.assertTrue(all(row["owner"] == "张三" for row in records))
-        zero = next(row for row in records if row["subject"] == "智界 未来车 2027款" and row["month"] == "2026-12")
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["owner"], "张三")
+        changes = records[0]["changes"]
+        self.assertEqual(len(changes), 4)
+        zero = next(row for row in changes if row["subject"] == "智界 未来车 2027款" and row["month"] == "2026-12")
         self.assertEqual(zero["detail"], "要货计划量 — → 0")
+        imports = [item for item in list_operations(self.store)["items"] if item["owner"] == "张三"]
+        self.assertEqual(len(imports), 1)
+        self.assertCountEqual([change["action"] for change in imports[0]["changes"]], ["新增要货计划"] * 4 + ["更新车型目录"])
         change = self.table([['智界', '未来车 2027款', 120, None]])
         demand.import_content(self.store, change, base_revision=first['demand_revision'], owner='李四')
         values = {(row['model'], row['month']): row['quantity'] for row in demand.state(self.store)['demand_plans']}

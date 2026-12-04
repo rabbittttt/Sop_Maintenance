@@ -26,6 +26,19 @@ const context = vm.createContext({
 });
 vm.runInContext(source, context);
 const fixture = {recorded_at:'2026-10-22 20:00:00',owner:'张三',action:'修改计划',subject:'智界 R7',month:'2026-12',detail:'SOP计划量 100 → 0',reason:'<test>'};
+const renderTable = vm.runInContext('operationLogTable', context);
+const second = {...fixture, month:'2027-01', detail:'预测销量 — → 80'};
+const grouped = renderTable([{...fixture, changes:[fixture, second]}, fixture]);
+assert.equal(grouped.match(/<tbody>(.*?)<\/tbody>/s)[1].match(/<tr>/g).length, 2);
+assert.equal(grouped.match(/智界 R7/g).length, 2);
+assert.equal(grouped.match(/&lt;test>/g).length, 2);
+assert.match(grouped, /<li><strong>2026-12<\/strong> SOP计划量 100 → 0<\/li>/);
+assert.match(grouped, /<li><strong>2027-01<\/strong> 预测销量 — → 80<\/li>/);
+const mixed = renderTable([{...fixture, changes:[fixture,
+  {...second, action:'新增计划', subject:'智界 <S7>', reason:'新车型'}]}]);
+assert.match(mixed, /批量维护/);
+assert.match(mixed, /2 个对象/);
+assert.match(mixed, /新增计划 · 智界 &lt;S7> · 2027-01<\/strong> 预测销量 — → 80.*新车型/);
 const results = ()=>elements.get('#operation-log-results').innerHTML;
 const open = vm.runInContext('operationLogPage', context);
 let pending = open();

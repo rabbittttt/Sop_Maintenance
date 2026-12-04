@@ -136,7 +136,7 @@ def _selected_groups(request, before, after):
     return {key: products for key, products in after.items() if key in selected}
 
 
-def capture(store, request, before, sales, owner, recorded_at):
+def capture(store, request, before, sales, owner, recorded_at, *, operation_id):
     """Freeze effective monthly totals and the raw model/version inputs used by them."""
     groups = _model_groups(sales)
     selected = _selected_groups(request, _model_groups(before), groups)
@@ -159,11 +159,11 @@ def capture(store, request, before, sales, owner, recorded_at):
                 "owner": owner, "recorded_at": recorded_at}
     payload = {"products": list(frozen_products.values()), "plans": plans}
     cursor = store.db.execute("""INSERT INTO committee_decisions
-        (period, level, scope, brands, model_keys, model_count, owner, recorded_at, payload)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
+        (period, level, scope, brands, model_keys, model_count, owner, recorded_at, payload, operation_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
         request["period"], request["level"], request["scope"],
         json.dumps(request["brands"], ensure_ascii=False), json.dumps(model_keys, ensure_ascii=False),
-        len(model_keys), owner, recorded_at, json.dumps(payload, ensure_ascii=False)))
+        len(model_keys), owner, recorded_at, json.dumps(payload, ensure_ascii=False), operation_id))
     decision_id = cursor.lastrowid
     store.db.executemany("""INSERT INTO committee_amounts
         (decision_id, model_key, brand, model, month, sop) VALUES (?, ?, ?, ?, ?, ?)""",
@@ -261,7 +261,8 @@ def get_decision(store, decision_id):
         raise ValidationError("计委决策编号无效。") from None
     if not 0 < decision_id <= 2**63 - 1:
         raise ValidationError("计委决策编号无效。")
-    row = store.db.execute("SELECT * FROM committee_decisions WHERE id=?", (decision_id,)).fetchone()
+    row = store.db.execute("""SELECT id, period, level, scope, brands, model_keys, model_count, owner, recorded_at, payload
+                              FROM committee_decisions WHERE id=?""", (decision_id,)).fetchone()
     if not row:
         raise ValidationError("计委决策不存在。")
     metadata = _metadata(row)

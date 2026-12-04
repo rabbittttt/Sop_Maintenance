@@ -24,41 +24,61 @@ def _decode_cursor(value):
 
 
 def _page_keys(db, entity, cursor):
-    sources = [
-        "SELECT recorded_at, entity, id AS entry, '' AS batch FROM events",
-        "SELECT recorded_at, 'catalog' AS entity, id AS entry, '' AS batch FROM catalog_versions",
-        "SELECT recorded_at, 'committee' AS entity, id AS entry, '' AS batch FROM committee_decisions",
-    ]
+    sources, args = [], []
+    boundary = _decode_cursor(cursor) if cursor else None
+    if not entity or entity in EVENT_NAMES:
+        # Older bulk edits stamped every cell once per save. A repeated cell at that
+        # exact timestamp proves there were separate saves, so leave those rows alone.
+        sources.append("""SELECT e.recorded_at, e.entity, e.id AS entry, '' AS batch,
+            e.operation_id, e.owner, COALESCE(e.operation_id,
+                CASE WHEN legacy.first_id IS NULL THEN 'event:' || e.id
+                     ELSE 'legacy:' || legacy.first_id END) AS group_key
+            FROM events e LEFT JOIN (
+                SELECT recorded_at, entity, owner, MIN(id) AS first_id
+                FROM events WHERE operation_id IS NULL
+                GROUP BY recorded_at, entity, owner
+                HAVING COUNT(*) > 1 AND COUNT(DISTINCT entity_key) = COUNT(*)
+            ) legacy ON e.operation_id IS NULL AND e.recorded_at = legacy.recorded_at
+                    AND e.entity = legacy.entity AND e.owner = legacy.owner"""
+            + (" WHERE e.entity=?" if entity else ""))
+        if entity:
+            args.append(entity)
+    for kind, table in (("catalog", "catalog_versions"), ("committee", "committee_decisions")):
+        if not entity or entity == kind:
+            sources.append(f"""SELECT recorded_at, '{kind}' AS entity, id AS entry, '' AS batch,
+                operation_id, owner, COALESCE(operation_id, '{kind}:' || id) AS group_key FROM {table}""")
     # Reconciliation creates its tables only when first used.
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_audit'").fetchone():
+    if (not entity or entity == "reconcile") and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_audit'").fetchone():
         sources.append("SELECT created_at AS recorded_at, 'reconcile' AS entity, revision AS entry, "
-                       "round_id AS batch FROM reconcile_audit")
-    scope = " FROM (" + " UNION ALL ".join(sources) + ") WHERE 1=1"
-    args = []
-    if entity:
-        scope += " AND entity=?"
-        args.append(entity)
-    if cursor:
-        scope += " AND (recorded_at, entity, entry, batch) < (?,?,?,?)"
-        args.extend(_decode_cursor(cursor))
-    sql = "SELECT *" + scope + " ORDER BY recorded_at DESC, entity DESC, entry DESC, batch DESC LIMIT ?"
-    keys = db.execute(sql, [*args, PAGE_SIZE + 1]).fetchall()
-    count = len(keys)
-    if count > PAGE_SIZE:
-        # The same cursor excludes newer inserts while the reader browses older pages.
-        count = db.execute("SELECT COUNT(*)" + scope, args).fetchone()[0]
+                       "round_id AS batch, NULL AS operation_id, owner, "
+                       "'reconcile:' || revision || ':' || round_id AS group_key FROM reconcile_audit")
+    if not sources:
+        return [], 0
+    order = "recorded_at DESC, entity DESC, entry DESC, batch DESC"
+    sql = f"""WITH members AS ({" UNION ALL ".join(sources)}),
+              ranked AS (SELECT *, ROW_NUMBER() OVER members_in_order AS position,
+                             COUNT(*) OVER members_in_order AS member_count
+                         FROM members WINDOW members_in_order AS
+                             (PARTITION BY group_key ORDER BY {order}
+                              ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))
+              SELECT *, COUNT(*) OVER () AS remaining FROM ranked WHERE position=1"""
+    if boundary:
+        sql += " AND (recorded_at, entity, entry, batch) < (?,?,?,?)"
+        args.extend(boundary)
+    keys = db.execute(sql + f" ORDER BY {order} LIMIT ?", [*args, PAGE_SIZE]).fetchall()
+    count = keys[0]["remaining"] if keys else 0
     return keys, (count + PAGE_SIZE - 1) // PAGE_SIZE
 
 
-def _event(db, key, catalog_at):
-    row = db.execute("SELECT * FROM events WHERE id=?", (key["entry"],)).fetchone()
+def _event(row, catalog_at):
     entity = row["entity"]
     after = json.loads(row["after_json"])
     before = json.loads(row["before_json"] or "{}")
     if entity == "demand":
         subject = " ".join((after["brand"], after["model"]))
     else:
-        product = catalog_at(row["recorded_at"]).get(row["product_id"], {})
+        product = catalog_at(row["recorded_at"], row["operation_id"]).get(row["product_id"], {})
         subject = product.get("name") or row["product_id"]
     fields = {"plan": [("sop", "SOP计划量"), ("forecast", "预测销量"), ("notes", "备注")],
               "demand": [("quantity", "要货计划量")],
@@ -122,6 +142,45 @@ def _reconcile(db, batch, revision):
     return row["owner"], actions[action], row["name"], "", detail, ""
 
 
+def _operation(db, key, entity_filter, catalog_at, snapshot):
+    kind, entry = key["entity"], key["entry"]
+    single = key["member_count"] == 1
+    operation_id = key["operation_id"]
+    kinds = {kind} if single or not operation_id else ({entity_filter} if entity_filter else ENTITIES)
+    values = []
+    if kinds.intersection(EVENT_NAMES):
+        if single:
+            where, args = "id=?", (entry,)
+        elif not operation_id:
+            where = "operation_id IS NULL AND recorded_at=? AND owner=? AND entity=?"
+            args = (key["recorded_at"], key["owner"], kind)
+        else:
+            where, args = "operation_id=?", (operation_id,)
+            if entity_filter:
+                where += " AND entity=?"
+                args += (entity_filter,)
+        events = db.execute(f"SELECT * FROM events WHERE {where} ORDER BY id", args)
+        values.extend(_event(row, catalog_at) for row in events)
+    for member_kind, table in (("catalog", "catalog_versions"), ("committee", "committee_decisions")):
+        if member_kind in kinds:
+            entries = [entry] if single else [
+                row[0] for row in db.execute(f"SELECT id FROM {table} WHERE operation_id=? ORDER BY id", (operation_id,))]
+            for member in entries:
+                values.append(_catalog(db, member, snapshot) if member_kind == "catalog" else _committee(db, member))
+    if kind == "reconcile":
+        values.append(_reconcile(db, key["batch"], entry))
+    fields = ("owner", "action", "subject", "month", "detail", "reason")
+    item = dict(zip(fields, values[0]), entity=kind, recorded_at=key["recorded_at"])
+    if not single:
+        changes = [dict(zip(fields[1:], row[1:])) for row in values]
+        item["changes"] = changes
+        for field in ("action", "subject", "month", "reason"):
+            if any(change[field] != item[field] for change in changes):
+                item[field] = "批量维护" if field == "action" else ""
+        item["detail"] = ""
+    return item
+
+
 def list_operations(store, entity=None, cursor=None):
     if entity and entity not in ENTITIES:
         raise ValidationError("未知的操作类型。")
@@ -142,23 +201,20 @@ def list_operations(store, entity=None, cursor=None):
                          (stamp,)).fetchone()
         return row[0] if row else None
 
-    def catalog_at(stamp):
-        return snapshot(catalog_id_at(stamp))
+    @lru_cache(maxsize=PAGE_SIZE)
+    def operation_catalog(operation_id):
+        return db.execute("SELECT MAX(id) FROM catalog_versions WHERE operation_id=?", (operation_id,)).fetchone()[0]
+
+    def catalog_at(stamp, operation_id):
+        # Grid and workbook edits can record new product names just after the plan rows.
+        entry = operation_catalog(operation_id) if operation_id else None
+        return snapshot(entry or catalog_id_at(stamp))
 
     with store.lock:
         keys, remaining_pages = _page_keys(db, entity, cursor)
-        items = []
-        for key in keys[:PAGE_SIZE]:
-            kind, entry = key["entity"], key["entry"]
-            if kind in EVENT_NAMES:
-                values = _event(db, key, catalog_at)
-            elif kind == "catalog":
-                values = _catalog(db, entry, snapshot)
-            elif kind == "committee":
-                values = _committee(db, entry)
-            else:
-                values = _reconcile(db, key["batch"], entry)
-            items.append(dict(zip(("owner", "action", "subject", "month", "detail", "reason"), values),
-                              entity=kind, recorded_at=key["recorded_at"]))
-        next_cursor = json.dumps(tuple(keys[PAGE_SIZE - 1]), ensure_ascii=False) if len(keys) > PAGE_SIZE else None
+        items = [_operation(db, key, entity, catalog_at, snapshot) for key in keys]
+        next_cursor = None
+        if remaining_pages > 1:
+            next_cursor = json.dumps([keys[-1][field] for field in ("recorded_at", "entity", "entry", "batch")],
+                                     ensure_ascii=False)
         return {"items": items, "next_cursor": next_cursor, "remaining_pages": remaining_pages}

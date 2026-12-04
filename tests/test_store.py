@@ -285,7 +285,10 @@ class StoreTest(unittest.TestCase):
         from sop.operations import list_operations
 
         for rev in range(55):
-            self.save(self.plan(sop=rev, revision=rev))
+            changes = [self.plan(sop=rev, revision=rev)]
+            if rev == 5:  # The last operation on page one contains two cells.
+                changes.append({**self.plan(pid="b", sop=7), "reason": "补录"})
+            self.save(*changes)
         self.ship(value=0)
         first = list_operations(self.store, "plan")
         self.assertEqual(first["remaining_pages"], 2)
@@ -293,6 +296,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(first["items"][0]["detail"], "SOP计划量 53 → 54")
         self.assertEqual(first["items"][0]["owner"], "Test Owner")
         self.assertEqual(first["items"][0]["subject"], "A M 2026")
+        self.assertEqual([row["reason"] for row in first["items"][-1]["changes"]], ["test", "补录"])
         self.save(self.plan(sop=100, revision=55))
         rest = list_operations(self.store, "plan", first["next_cursor"])
         self.assertEqual(rest["remaining_pages"], 1)
@@ -306,6 +310,17 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name='reconcile_audit'").fetchone())
         with self.assertRaises(ValidationError):
             list_operations(self.store, cursor="[]")
+
+    def test_operations_for_legacy_batch_and_ambiguous_timestamps(self):
+        from sop.operations import list_operations
+
+        sql = """INSERT INTO events(entity,action,product_id,month,entity_key,before_json,after_json,
+                    owner,reason,notes,recorded_at) VALUES ('plan','create',?,'2026-10',?,NULL,'{"sop":1}',?,'','',?)"""
+        for pid, owner in (("a", "批量编辑"), ("b", "批量编辑"), ("a", "多次保存"), ("a", "多次保存")):
+            self.store.db.execute(sql, (pid, json.dumps([pid, "2026-10"]), owner, stamp(self.current)))
+        records = list_operations(self.store, "plan")["items"]
+        self.assertEqual([record["owner"] for record in records], ["多次保存", "多次保存", "批量编辑"])
+        self.assertEqual(len(records[-1]["changes"]), 2)
 
     def test_operations_include_existing_reconciliation_decisions(self):
         from sop.operations import list_operations

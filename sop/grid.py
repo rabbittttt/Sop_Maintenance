@@ -228,10 +228,11 @@ def save_grid_batch(store, body):
 
             prepared, _, _, _ = store._changes({"changes": ordinary, "owner": owner, "reason": reason, "notes": notes},
                                                "plan", products=catalog, allow_empty=True)
-            saved = store._apply_changes(prepared, "plan", owner, reason, notes,
+            operation_id = uuid.uuid4().hex
+            saved = store._apply_changes(prepared, "plan", owner, reason, notes, operation_id=operation_id,
                                          historical_receipt_correction=receipt_month)
             if created or updated:
-                store._record_catalog(owner, "网页批量维护车型与版本")
+                store._record_catalog(owner, "网页批量维护车型与版本", operation_id=operation_id)
             result = {"ok": True, "items": saved, "entry_ids": entry_ids, "products": created,
                       "saved_count": len(saved), "created_count": len(created),
                       "catalog_updated_count": len(updated), "deactivated_count": len(deactivated)}
@@ -240,7 +241,8 @@ def save_grid_batch(store, body):
                 frozen_sales = store._catalog_sales(store._read_source_sales())
                 if frozen_sales["generation_view"]["signature"] != view["signature"]:
                     raise ValidationError("共享规则正在变化，请重新加载表格后重试。")
-                result["committee"] = committee.capture(store, decision, sales, frozen_sales, owner, recorded_at)
+                result["committee"] = committee.capture(store, decision, sales, frozen_sales, owner, recorded_at,
+                                                        operation_id=operation_id)
             store.db.execute("INSERT INTO grid_batch_requests(request_id,digest,result,created_at) VALUES (?,?,?,?)",
                              (request_id, digest, json.dumps(result, ensure_ascii=False), recorded_at))
             store.db.execute("COMMIT")

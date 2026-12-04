@@ -6,7 +6,8 @@ import tempfile
 import threading
 import unittest
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
+from itertools import count
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -63,6 +64,10 @@ class GridBatchTest(unittest.TestCase):
                 for name in ("product_catalog", "plans", "events", "catalog_versions", "grid_batch_requests")}
 
     def test_one_save_edits_renames_adds_and_deactivates_without_erasing_history(self):
+        from sop.operations import list_operations
+
+        start, ticks = self.store.clock(), count(1)
+        self.store.clock = lambda: start + timedelta(microseconds=next(ticks))
         original_b = self.plan("b")
         result = self.store.save_grid_batch(self.body(changes=[self.edit()], entries=[self.entry()], catalog_changes=[
             {"id": "a", "revision": self.product("a")["revision"], "version": "Premium"}, self.delete()]))
@@ -75,6 +80,12 @@ class GridBatchTest(unittest.TestCase):
         self.assertEqual(self.plan(pid, "2026-11")["sop"], 0)
         self.assertEqual(self.plan(pid, "2027-01")["sop"], 12)
         self.assertEqual(len(self.store.history("a")["items"]), 2)
+        record = list_operations(self.store)["items"][0]
+        self.assertEqual((record["owner"], len(record["changes"])), ("网页维护人", 4))
+        plan_changes = list_operations(self.store, "plan")["items"][0]["changes"]
+        self.assertEqual(len(plan_changes), 3)
+        self.assertIn("Premium", plan_changes[0]["subject"])
+        self.assertIn("New 2027款", plan_changes[1]["subject"])
 
     def test_invalid_new_cell_rolls_back_other_changes_and_receipt(self):
         before = self.tables()

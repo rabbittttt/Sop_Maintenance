@@ -93,6 +93,7 @@ def import_content(store, content, *, base_revision, owner):
                 if saved is None:
                     raise ValidationError("要货计划导出标识无法识别，请在当前看板重新导出后核对。")
                 baseline = json.loads(saved['payload'])
+            operation_id = uuid.uuid4().hex
             current = stamp(store.clock())
             end = horizon(current[:7], store.settings()["bridge_m6"])
             names = {model_key(p["brand"], product_display_model(p)): p for p in store._catalog_items()}
@@ -137,17 +138,17 @@ def import_content(store, content, *, base_revision, owner):
             if new_models:
                 store._validate_model_plan_catalog()
                 store._ensure_catalog_fields()
-                store._record_catalog(owner, "要货计划导入新增车型")
+                store._record_catalog(owner, "要货计划导入新增车型", operation_id=operation_id)
             for key, brand, model, month, value, before in prepared:
                 row = {"model_key": key, "brand": brand, "model": model, "month": month, "quantity": value,
                        "revision": (before["revision"] if before else 0) + 1, "owner": owner, "updated_at": current}
                 store.db.execute("INSERT OR REPLACE INTO demand_plans VALUES (?,?,?,?,?,?,?,?)", tuple(row.values()))
                 store.db.execute("""INSERT INTO events
-                    (entity,action,product_id,month,entity_key,before_json,after_json,owner,reason,notes,recorded_at)
-                    VALUES ('demand',?,?,?,?,?,?,?,?,?,?)""",
+                    (entity,action,product_id,month,entity_key,before_json,after_json,owner,reason,notes,recorded_at,operation_id)
+                    VALUES ('demand',?,?,?,?,?,?,?,?,?,?,?)""",
                     ("update" if before else "create", key, month, json.dumps([key, month], ensure_ascii=False),
                      json.dumps(before, ensure_ascii=False) if before else None, json.dumps(row, ensure_ascii=False),
-                     owner, "要货计划Excel导入", "", current))
+                     owner, "要货计划Excel导入", "", current, operation_id))
             result = {"ok": True, "status": "imported", "imported": len(prepared), "created": len(new_models),
                       "demand_revision": revision(store)}
             store.db.execute("INSERT INTO demand_import_requests VALUES (?,?)", (fingerprint, json.dumps(result)))

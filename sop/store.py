@@ -219,6 +219,11 @@ class SOPStore:
         CREATE TRIGGER IF NOT EXISTS snapshots_no_delete BEFORE DELETE ON snapshots
           BEGIN SELECT RAISE(ABORT, 'Snapshots are immutable'); END;
         """)
+        for ledger in ("events", "catalog_versions", "committee_decisions"):
+            if "operation_id" not in {row["name"] for row in self.db.execute(f"PRAGMA table_info({ledger})")}:
+                self.db.execute(f"ALTER TABLE {ledger} ADD COLUMN operation_id TEXT")
+            self.db.execute(f"CREATE INDEX IF NOT EXISTS {ledger}_operation ON {ledger}(operation_id) "
+                            "WHERE operation_id IS NOT NULL")
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(product_catalog)")}
         for name, definition in (("start_month", "TEXT"), ("end_month", "TEXT"), ("source_generations_json", "TEXT NOT NULL DEFAULT '[]'")):
             if name not in columns:
@@ -547,9 +552,10 @@ class SOPStore:
             self._remap_sales(data, aliases)
             self._validate_model_aliases(data, aliases)
 
-    def _record_catalog(self, owner, reason):
-        self.db.execute("INSERT INTO catalog_versions(recorded_at,owner,reason,payload) VALUES (?,?,?,?)",
-                        (stamp(self.clock()), owner, reason, json.dumps(self._catalog_items(), ensure_ascii=False)))
+    def _record_catalog(self, owner, reason, *, operation_id=None):
+        self.db.execute("INSERT INTO catalog_versions(recorded_at,owner,reason,payload,operation_id) VALUES (?,?,?,?,?)",
+                        (stamp(self.clock()), owner, reason, json.dumps(self._catalog_items(), ensure_ascii=False),
+                         operation_id or uuid.uuid4().hex))
 
     def _ensure_catalog_fields(self):
         changed = False
@@ -1057,14 +1063,14 @@ class SOPStore:
             changes, owner, reason, notes = self._changes(body, entity)
             self.db.execute("BEGIN IMMEDIATE")
             try:
-                saved = self._apply_changes(changes, entity, owner, reason, notes)
+                saved = self._apply_changes(changes, entity, owner, reason, notes, operation_id=uuid.uuid4().hex)
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")
                 raise
             return {"ok": True, "items": saved, "saved_count": len(saved)}
 
-    def _apply_changes(self, changes, entity, owner, reason, notes, *, historical_receipt_correction=None):
+    def _apply_changes(self, changes, entity, owner, reason, notes, *, operation_id, historical_receipt_correction=None):
         """Write validated rows inside the caller's transaction, with normal audit events."""
         table = "plans" if entity == "plan" else "shipments"
         prepared, conflicts = [], []
@@ -1093,11 +1099,11 @@ class SOPStore:
             row["updated_at"] = recorded_at
             columns = list(row)
             self.db.execute(f"INSERT OR REPLACE INTO {table} ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})", [row[column] for column in columns])
-            self.db.execute("""INSERT INTO events(entity,action,product_id,month,entity_key,before_json,after_json,owner,reason,notes,recorded_at)
-                             VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (
+            self.db.execute("""INSERT INTO events(entity,action,product_id,month,entity_key,before_json,after_json,owner,reason,notes,recorded_at,operation_id)
+                             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 entity, "update" if before else "create", row["product_id"], row["month"], json.dumps(key),
                 json.dumps(before, ensure_ascii=False) if before else None,
-                json.dumps(row, ensure_ascii=False), owner, row.get("reason", reason), row.get("notes", notes), recorded_at))
+                json.dumps(row, ensure_ascii=False), owner, row.get("reason", reason), row.get("notes", notes), recorded_at, operation_id))
             saved.append(row)
         return saved
 
