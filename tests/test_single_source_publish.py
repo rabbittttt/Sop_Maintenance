@@ -116,11 +116,7 @@ class SingleSourcePublishTest(unittest.TestCase):
             self.assertEqual(status, 200, option)
             share = next(row['share'] for row in option['rows'] if row['dimension'] == '动力'
                          and row['option'] == '增程')
-            status, total = get('/api/option-mix?basis=total')
-            self.assertEqual(status, 200, total)
-            total_row = next(row for row in total['rows'] if row['dimension'] == '动力' and row['option'] == '增程')
-            self.assertEqual(total_row['source_cell'], 'G3')
-            self.assertAlmostEqual(total_row['share'], 1 - share)
+            self.assertNotIn('total', option['basis_choices'])
             status, plan = get('/api/state')
             self.assertEqual(status, 200, plan)
             return share, plan['model_sales'][0]['value']

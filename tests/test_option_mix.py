@@ -69,18 +69,38 @@ class OptionMixTest(unittest.TestCase):
         self.assertEqual(result["missing_summaries"], [{"generation": "尊界 X6M 2026款汇总",
             "error": "原始锁单选配表缺少该汇总代际自身的 by天 比例。"}])
 
-    def test_total_basis_reads_its_own_column_even_without_recent_column(self):
+    def test_month_range_uses_summed_counts_and_requires_complete_dimension(self):
         self.save(("享界 X4 2026款", .7))
         book = openpyxl.load_workbook(self.path)
-        book.active["F1"] = "其他周期"
-        book.active["G3"] = "30.0%"
+        sheet = book.create_sheet("享界 X4 2026款by月")
+        sheet.append(["指标", "统计类型", "分类", "26-05", "26-06", "26-07"])
+        sheet.append(["动力", "占比", "增程", .9, .5, .1])
+        sheet.append(["动力", "数量", "增程", 9, 50, 20])
+        sheet.append([None, None, "纯电", 1, 50, 180])
+        sheet.append(["外观", "数量", "蓝", 0, None, 2])
+        sheet.append([None, None, "白", 3, 4, 5])
+        sheet.append(["内饰", "数量", "黑", 0, 0, 0])
         book.save(self.path)
         book.close()
-        self.assertFalse(read_option_mix(self.root)["rows"])
-        result = read_option_mix(self.root, basis="total")
-        row = next(r for r in result["rows"] if r["option"] == "增程")
-        self.assertEqual((row["share"], row["share_display"], row["source_cell"]), (.3, "30.0%", "G3"))
-        self.assertEqual(result["basis_choices"]["total"], "总计")
+        result = read_option_mix(self.root, basis="month:2026-05..2026-07")
+        rows = {r["option"]: r for r in result["rows"]}
+        self.assertEqual((rows["增程"]["count"], rows["增程"]["sample_count"]), (79, 310))
+        self.assertAlmostEqual(rows["增程"]["share"], 79/310)
+        self.assertEqual(rows["增程"]["source_cell"], "D3、E3、F3")
+        self.assertAlmostEqual(rows["纯电"]["share"], 231/310)
+        for option in ("蓝", "白", "黑"):
+            self.assertIsNone(rows[option]["share"])
+            self.assertTrue(rows[option]["source_error"])
+        self.assertNotIn("total", result["basis_choices"])
+        with self.assertRaises(OptionMixError):
+            read_option_mix(self.root, basis="total")
+        book = openpyxl.load_workbook(self.path)
+        book["享界 X4 2026款by月"].delete_cols(5)
+        book.save(self.path)
+        book.close()
+        missing = read_option_mix(self.root, basis="month:2026-05..2026-07")
+        self.assertFalse(missing["rows"])
+        self.assertIn("2026-06", missing["issues"][0]["error"])
 
     def test_direct_day_week_and_month_columns(self):
         self.save(("智界 R7 2026款", .7))

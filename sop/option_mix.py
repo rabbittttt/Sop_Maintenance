@@ -1,9 +1,4 @@
-"""Read option proportions from the selected column of the source workbook.
-
-These are marginal option distributions, separate from the SOP plan ledger and
-from the monthly lock quantities. No daily shares or member generations are
-combined to manufacture a different proportion.
-"""
+"""Read single-period option shares or derive interval shares from monthly counts."""
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
@@ -84,7 +79,7 @@ def _period_key(value, grain):
         day = _date(value)
         if day:
             return "day:" + day.isoformat()
-        return {"近28天": "near28", "总计": "total"}.get("".join(_text(value).split()))
+        return "near28" if "".join(_text(value).split()) == "近28天" else None
     if grain == "month":
         from .data import _month
         month = _month(value)
@@ -137,8 +132,10 @@ def _period_table(sheet, grain):
         if statistic == "占比":
             row.update(share_row=row_number, shares=values, displays=displays)
         else:
+            row["count_row"] = None if "count_row" in row else row_number
             row["counts"] = values
-    table["rows"] = [row for row in entries.values() if "share_row" in row]
+    table["rows"] = [row for row in entries.values() if grain == "month" or "share_row" in row]
+    table["range_counts"] = grain == "month"
     if observed:
         latest = max(observed)
         table.update(latest_date=latest.isoformat(), covered_days=sum(
@@ -159,6 +156,8 @@ def _selected_table(table, basis, label):
         result.update(latest_date=label, covered_days=1)
     counts = {}
     for item in table["rows"]:
+        if "share_row" not in item:
+            continue
         share, display = item["shares"][offset], item["displays"][offset]
         count = item["counts"][offset] if "counts" in item else None
         count = count if count is not None and count >= 0 else None
@@ -175,6 +174,44 @@ def _selected_table(table, basis, label):
         row["sample_count"] = totals[row["dimension"]]
     if not result["rows"]:
         result["error"] = f"“{label}”列缺少选配项的占比行。"
+    return result
+
+
+def _month_range_table(table, months):
+    result = {"source_sheet": table["source_sheet"], "latest_date": None, "covered_days": 0,
+              "rows": [], "error": table.get("error")}
+    if result["error"]:
+        return result
+    if not table.get("range_counts"):
+        return {**result, "error": "月份区间数量等待锁单来源刷新。"}
+    columns = []
+    for month in months:
+        column = table["columns"].get("month:" + month)
+        if not column:
+            return {**result, "error": f"月表缺少唯一的 {month} 数量列。"}
+        columns.append(column)
+    groups = {}
+    for item in table["rows"]:
+        group = groups.setdefault(item["dimension"], [])
+        number = item.get("count_row")
+        values = [item["counts"][offset] for offset, _ in columns] if number else []
+        complete = bool(values) and all(v is not None and v >= 0 and int(v) == v for v in values)
+        group.append({"dimension": item["dimension"], "option": item["option"],
+                      "count": sum(values) if complete else None,
+                      "source_cell": "、".join(f"{letter}{number}" for _, letter in columns) if number else None})
+    for group in groups.values():
+        total = sum(row["count"] for row in group) if all(row["count"] is not None for row in group) else None
+        error = None
+        if total is None:
+            error = "区间内选配数量缺失或无效。"
+        elif total == 0:
+            error = "区间内该维度数量合计为零。"
+        for row in group:
+            share = row["count"] / total if total else None
+            row.update(sample_count=total, share=share, share_display=_share_display(share, "0.00%"), source_error=error)
+        result["rows"].extend(group)
+    if not groups:
+        result["error"] = "月表缺少选配项数量。"
     return result
 
 
@@ -228,7 +265,7 @@ def source_sheets(source_dir=None):
 
 
 def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
-    """Return original displayed shares and dynamically map summary source names."""
+    """Return shares for the requested period and map summary source names."""
     if published_sheets is None:
         path = Path(source_dir) / SOURCE_NAME if source_dir is not None else source_directory(PROJECT_ROOT) / SOURCE_NAME
         sheets, status, error = _source_rows(path)
@@ -237,13 +274,22 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
     choices = {"near28": "近28天"}
     available = {key for sheet in sheets.values() for table in sheet.get("tables", {}).values()
                  for key in table["columns"]}
-    if "total" in available or any("total" in sheet for sheet in sheets.values()):
-        choices["total"] = "总计"
     for key in sorted(available, reverse=True):
         if ":" in key:
             choices[key] = key.split(":", 1)[1]
-    if basis not in choices:
+    interval = re.fullmatch(r"month:(\d{4}-\d{2})\.\.(\d{4}-\d{2})", basis)
+    months = []
+    if interval:
+        start, end = interval.groups()
+        if start >= end or any("month:" + m not in choices for m in (start, end)):
+            raise OptionMixError("请选择有效的起止月份。")
+        first, last = (int(m[:4]) * 12 + int(m[-2:]) - 1 for m in (start, end))
+        months = [f"{i // 12:04d}-{i % 12 + 1:02d}" for i in range(first, last + 1)]
+        label = f"{start} 至 {end}"
+    elif basis not in choices:
         raise OptionMixError("当前已发布的选配数据没有该比例口径。")
+    else:
+        label = choices[basis]
     grain = basis.split(":")[0] if ":" in basis else "day"
     suffix = {"day": "by天", "month": "by月", "week": "by周"}[grain]
     selected = {}
@@ -251,11 +297,9 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
         if "tables" in sheet:
             table = sheet["tables"].get(grain)
             if table:
-                selected[name] = _selected_table(table, basis, choices[basis])
+                selected[name] = _month_range_table(table, months) if months else _selected_table(table, basis, label)
         elif basis == "near28":
             selected[name] = sheet
-        elif basis == "total" and "total" in sheet:
-            selected[name] = {"source_sheet": sheet["source_sheet"], **sheet["total"]}
     sheets = selected
     rules = load_merge_rules()  # Shared generation rules can change without restarting the service.
     groups = rules["groups"]
@@ -282,7 +326,7 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
         if chosen is None:
             missing_summaries.append({"generation": summary, "error": f"原始锁单选配表缺少该汇总代际自身的 {suffix} 比例。"})
         elif chosen[2]["error"] or not any(row["share"] is not None for row in chosen[2]["rows"]):
-            missing_summaries.append({"generation": summary, "error": chosen[2]["error"] or f"汇总代际{choices[basis]}占比没有可读取数值。"})
+            missing_summaries.append({"generation": summary, "error": chosen[2]["error"] or f"汇总代际{label}占比没有可读取数值。"})
     for generation, (_, raw_generation, sheet) in sources.items():
         if sheet["error"]:
             issues.append({"generation": generation, "source_sheet": sheet["source_sheet"], "error": sheet["error"]})
@@ -310,7 +354,7 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
     # A union of model dates could overstate coverage for every single model.
     # Keep per-row coverage authoritative and make the global badge conservative.
     covered_days = min((days for day, days in source_coverage if day == latest), default=0)
-    return {"source_file": SOURCE_NAME, "status": status, "error": error, "basis": basis, "basis_choices": choices,
+    return {"source_file": SOURCE_NAME, "status": status, "error": error, "basis": basis, "basis_label": label, "basis_choices": choices,
             "latest_date": latest, "covered_days": covered_days, "window_days": WINDOW_DAYS,
             "merge_groups": groups, "missing_summaries": missing_summaries,
             "unclassified_dimensions": sorted(unclassified_dimensions),

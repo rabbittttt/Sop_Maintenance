@@ -1493,7 +1493,13 @@ document.addEventListener('change',async e=>{
     if(e.target.id==='restore-hidden-row'){if(e.target.value){delete hiddenRows[e.target.value];refreshHiddenRows();}return;}
     if(e.target.id==='generation-filter'){await changeGenerationMode(e.target.value,e.target);return;}
     if(e.target.id==='option-range'){optionRange=e.target.value==='annual'?'annual':'rolling';optionPageRender();return;}
-    if(['option-basis','option-period'].includes(e.target.id)){optionBasis=e.target.value;optionMix=null;optionMixError='';await optionPage();return;}
+    if(['option-basis','option-period','option-month-start','option-month-end'].includes(e.target.id)){
+      if(e.target.id.startsWith('option-month-')){
+        const start=$('#option-month-start').value,end=$('#option-month-end').value;
+        optionBasis=end>start?`month:${start}..${end}`:`month:${start}`;
+      }else optionBasis=e.target.value;
+      optionMix=null;optionMixError='';await optionPage();return;
+    }
     if(e.target.id==='option-year'){optionYear=e.target.value;optionPageRender();return;}
     if(e.target.id==='option-dimension'){optionDimension=e.target.value;optionPageRender();return;}
     if(e.target.id==='range-filter'){range=e.target.value==='annual'?'annual':'rolling';planning();}
