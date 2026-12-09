@@ -80,7 +80,25 @@ class OptionMixTest(unittest.TestCase):
         result = read_option_mix(self.root, basis="total")
         row = next(r for r in result["rows"] if r["option"] == "增程")
         self.assertEqual((row["share"], row["share_display"], row["source_cell"]), (.3, "30.0%", "G3"))
-        self.assertEqual(result["basis_choices"], {"near28": "近28天", "total": "总计"})
+        self.assertEqual(result["basis_choices"]["total"], "总计")
+
+    def test_direct_day_week_and_month_columns(self):
+        self.save(("智界 R7 2026款", .7))
+        book = openpyxl.load_workbook(self.path)
+        for grain, period, value in [("周", "26WK33", "58%"), ("月", "26-08", "81%")]:
+            sheet = book.create_sheet("智界 R7 2026款by" + grain)
+            sheet.append(["指标", "统计类型", "分类", period, "总计"])
+            sheet.append(["动力", "占比", "增程", value, .99])
+        book.save(self.path)
+        book.close()
+        for basis, value, cell, grain in [("day:2026-08-17", .2, "D3", "天"),
+                                           ("week:2026-W33", .58, "D2", "周"),
+                                           ("month:2026-08", .81, "D2", "月")]:
+            with self.subTest(basis=basis):
+                result = read_option_mix(self.root, basis=basis)
+                row = next(r for r in result["rows"] if r["option"] == "增程")
+                self.assertEqual((row["share"], row["source_cell"], row["source_sheet"]),
+                                 (value, cell, "智界 R7 2026款by" + grain))
 
     def test_exact_summary_sheet_wins_and_stale_source_is_obvious(self):
         self.save(("享界 X4 2026款", .7))

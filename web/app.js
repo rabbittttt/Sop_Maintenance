@@ -1312,7 +1312,10 @@ async function handleAction(action,el) {
   if(action==='view-import-local')return importLegacyTableViews();
   if(action==='view-retry')return retryTableViews();
   if(action==='rows-restore'){hiddenRows={};refreshHiddenRows();return;}
-  if(action==='retry-option-mix'){optionRequestId++;optionMix=null;optionMixError='';return optionPage();}
+  if(action==='retry-option-mix'||action==='reset-option-basis'){
+    if(action==='reset-option-basis')optionBasis='near28';
+    optionRequestId++;optionMix=null;optionMixError='';return optionPage();
+  }
 
   if(action==='close-dialog')return closeDialog();
   if(action==='manage-products')return productManager();
@@ -1490,7 +1493,7 @@ document.addEventListener('change',async e=>{
     if(e.target.id==='restore-hidden-row'){if(e.target.value){delete hiddenRows[e.target.value];refreshHiddenRows();}return;}
     if(e.target.id==='generation-filter'){await changeGenerationMode(e.target.value,e.target);return;}
     if(e.target.id==='option-range'){optionRange=e.target.value==='annual'?'annual':'rolling';optionPageRender();return;}
-    if(e.target.id==='option-basis'){optionBasis=e.target.value;optionMix=null;optionMixError='';await optionPage();return;}
+    if(['option-basis','option-period'].includes(e.target.id)){optionBasis=e.target.value;optionMix=null;optionMixError='';await optionPage();return;}
     if(e.target.id==='option-year'){optionYear=e.target.value;optionPageRender();return;}
     if(e.target.id==='option-dimension'){optionDimension=e.target.value;optionPageRender();return;}
     if(e.target.id==='range-filter'){range=e.target.value==='annual'?'annual':'rolling';planning();}

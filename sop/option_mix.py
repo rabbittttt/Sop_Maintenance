@@ -1,4 +1,4 @@
-"""Read the source workbook's displayed recent and total option proportions.
+"""Read option proportions from the selected column of the source workbook.
 
 These are marginal option distributions, separate from the SOP plan ledger and
 from the monthly lock quantities. No daily shares or member generations are
@@ -79,68 +79,103 @@ def _share_display(share, number_format):
     return f"{amount:.{digits}f}%"
 
 
-def _source_sheet(sheet, basis="近28天"):
+def _period_key(value, grain):
+    if grain == "day":
+        day = _date(value)
+        if day:
+            return "day:" + day.isoformat()
+        return {"近28天": "near28", "总计": "total"}.get("".join(_text(value).split()))
+    if grain == "month":
+        from .data import _month
+        month = _month(value)
+        return "month:" + month if month else None
+    match = re.fullmatch(r"(?:20)?(\d{2})\s*W(?:K)?\s*(\d{1,2})", _text(value), re.I)
+    if match and 1 <= int(match[2]) <= 53:
+        return f"week:20{match[1]}-W{int(match[2]):02d}"
+    return None
+
+
+def _period_table(sheet, grain):
     iterator = iter(sheet.iter_rows())
     header = next(iterator, ())
+    table = {"source_sheet": sheet.title, "columns": {}, "rows": [], "latest_date": None, "covered_days": 0}
     if tuple(_text(cell.value) for cell in header[:3]) != ("指标", "统计类型", "分类"):
-        return {"error": "表头不是指标／统计类型／分类。", "rows": [], "observed_dates": []}
-    columns = [i for i, cell in enumerate(header) if "".join(_text(cell.value).split()) == basis]
-    if len(columns) != 1:
-        return {"error": f"缺少唯一的“{basis}”列。", "rows": [], "observed_dates": []}
-    column = columns[0]
-    day_columns = [(i, day) for i, cell in enumerate(header) if (day := _date(cell.value)) is not None]
-    observed_dates = set()
+        return {**table, "error": "表头不是指标／统计类型／分类。"}
+    columns = [(i, key) for i, cell in enumerate(header[3:], 3) if (key := _period_key(cell.value, grain))]
+    for offset, (col, key) in enumerate(columns):
+        # Repeated headers cannot identify one source cell.
+        table["columns"][key] = None if key in table["columns"] else [offset, openpyxl.utils.get_column_letter(col + 1)]
+    observed = set()
     entries = {}
     dimension = statistic = ""
     for row_number, cells in enumerate(iterator, 2):
         if len(cells) < 3:
             continue
-        if _text(cells[0].value):
-            dimension = _text(cells[0].value)
-        if _text(cells[1].value):
-            statistic = _text(cells[1].value)
+        dimension = _text(cells[0].value) or dimension
+        statistic = _text(cells[1].value) or statistic
         option = _text(cells[2].value)
         if statistic not in {"占比", "数量"} or not option:
             continue
-        read_value = _share if statistic == "占比" else _number
-        for col, day in day_columns:
-            if col < len(cells) and read_value(cells[col].value) is not None:
-                observed_dates.add(day)
+        values, displays = [], []
+        for col, key in columns:
+            cell = cells[col] if col < len(cells) else None
+            raw = cell.value if cell is not None else None
+            value = _share(raw) if statistic == "占比" else _number(raw)
+            if value is not None and key.startswith("day:"):
+                observed.add(date.fromisoformat(key[4:]))
+            values.append(value)
+            if statistic == "占比":
+                if value is None:
+                    displays.append(None if raw is None else "")
+                elif isinstance(raw, str) and raw.rstrip().endswith(("%", "％")):
+                    displays.append(raw.strip())
+                else:
+                    displays.append(_share_display(value, cell.number_format))
         if option == "数量":
             continue
-        slot = entries.setdefault((dimension, option), {"dimension": dimension, "option": option,
-                                                         "share": None, "share_display": None,
-                                                         "count": None, "source_cell": None,
-                                                         "source_error": None})
-        source_cell = cells[column] if column < len(cells) else None
-        value = source_cell.value if source_cell is not None else None
+        row = entries.setdefault((dimension, option), {"dimension": dimension, "option": option})
         if statistic == "占比":
-            slot["share"] = _share(value)
-            if slot["share"] is not None and isinstance(value, str) and value.rstrip().endswith(("%", "％")):
-                slot["share_display"] = value.strip()
-            else:
-                slot["share_display"] = _share_display(slot["share"], source_cell.number_format if source_cell is not None else "")
-            slot["source_cell"] = f"{openpyxl.utils.get_column_letter(column + 1)}{row_number}"
-            if slot["share"] is None:
-                slot["source_error"] = (f"{basis}占比为空或公式结果未保存。" if value is None else
-                                        f"{basis}占比必须是 0%—100% 的有限数值。")
+            row.update(share_row=row_number, shares=values, displays=displays)
         else:
-            count = _number(value)
-            slot["count"] = count if count is not None and count >= 0 else None
-    # Quantity-only blocks are not option proportions. Counts are annotations;
-    # they must never replace or recalculate the source's percentage cell.
-    rows = [row for row in entries.values() if row["source_cell"] is not None]
-    dimension_counts = {}
-    for row in rows:
-        dimension_counts.setdefault(row["dimension"], []).append(row["count"])
-    for row in rows:
-        counts = dimension_counts[row["dimension"]]
-        row["sample_count"] = sum(counts) if counts and all(v is not None for v in counts) else None
-    latest = max(observed_dates, default=None)
-    coverage = sum(day >= latest - timedelta(days=WINDOW_DAYS - 1) for day in observed_dates) if latest else 0
-    return {"error": None if rows else f"“{basis}”列缺少选配项的占比行。",
-            "rows": rows, "latest_date": latest.isoformat() if latest else None,
-            "covered_days": coverage, "observed_dates": [day.isoformat() for day in sorted(observed_dates)]}
+            row["counts"] = values
+    table["rows"] = [row for row in entries.values() if "share_row" in row]
+    if observed:
+        latest = max(observed)
+        table.update(latest_date=latest.isoformat(), covered_days=sum(
+            day >= latest - timedelta(days=WINDOW_DAYS - 1) for day in observed))
+    return table
+
+
+def _selected_table(table, basis, label):
+    result = {"source_sheet": table["source_sheet"], "latest_date": table.get("latest_date"),
+              "covered_days": table.get("covered_days", 0), "rows": [], "error": table.get("error")}
+    if result["error"]:
+        return result
+    column = table["columns"].get(basis)
+    if not column:
+        return {**result, "error": f"缺少唯一的“{label}”列。"}
+    offset, letter = column
+    if basis.startswith("day:"):
+        result.update(latest_date=label, covered_days=1)
+    counts = {}
+    for item in table["rows"]:
+        share, display = item["shares"][offset], item["displays"][offset]
+        count = item["counts"][offset] if "counts" in item else None
+        count = count if count is not None and count >= 0 else None
+        error = None
+        if share is None:
+            error = (f"{label}占比为空或公式结果未保存。" if display is None else
+                     f"{label}占比必须是 0%—100% 的有限数值。")
+        counts.setdefault(item["dimension"], []).append(count)
+        result["rows"].append({"dimension": item["dimension"], "option": item["option"], "share": share,
+                               "share_display": display or None, "count": count, "source_error": error,
+                               "source_cell": f"{letter}{item['share_row']}"})
+    totals = {key: sum(values) if None not in values else None for key, values in counts.items()}
+    for row in result["rows"]:
+        row["sample_count"] = totals[row["dimension"]]
+    if not result["rows"]:
+        result["error"] = f"“{label}”列缺少选配项的占比行。"
+    return result
 
 
 @lru_cache(maxsize=4)
@@ -150,15 +185,15 @@ def _read_cached(path_string, size, modified_ns, changed_ns):
     try:
         sheets = {}
         for sheet in workbook.worksheets:
-            if not sheet.title.endswith("by天"):
+            grain = {"by天": "day", "by周": "week", "by月": "month"}.get(sheet.title[-3:])
+            if not grain:
                 continue
             generation = sheet.title[:-3].strip()
             if " " not in generation:  # The workbook also has brand and group totals.
                 continue
-            sheets[generation] = {"source_sheet": sheet.title, **_source_sheet(sheet),
-                                  "total": _source_sheet(sheet, "总计")}
+            sheets.setdefault(generation, {"tables": {}})["tables"][grain] = _period_table(sheet, grain)
         if not sheets:
-            raise OptionMixError("锁单选配表没有可识别的车型代际 by天 工作表。")
+            raise OptionMixError("锁单选配表没有可识别的车型代际日表、周表或月表。")
         return sheets
     finally:
         workbook.close()
@@ -200,13 +235,28 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
     else:
         sheets, status, error = published_sheets, "ready", None
     choices = {"near28": "近28天"}
-    if any("total" in sheet for sheet in sheets.values()):
+    available = {key for sheet in sheets.values() for table in sheet.get("tables", {}).values()
+                 for key in table["columns"]}
+    if "total" in available or any("total" in sheet for sheet in sheets.values()):
         choices["total"] = "总计"
+    for key in sorted(available, reverse=True):
+        if ":" in key:
+            choices[key] = key.split(":", 1)[1]
     if basis not in choices:
         raise OptionMixError("当前已发布的选配数据没有该比例口径。")
-    if basis == "total":
-        sheets = {name: {"source_sheet": sheet["source_sheet"], **sheet.get("total", {
-            "error": "当前选配来源缺少总计比例。", "rows": []})} for name, sheet in sheets.items()}
+    grain = basis.split(":")[0] if ":" in basis else "day"
+    suffix = {"day": "by天", "month": "by月", "week": "by周"}[grain]
+    selected = {}
+    for name, sheet in sheets.items():
+        if "tables" in sheet:
+            table = sheet["tables"].get(grain)
+            if table:
+                selected[name] = _selected_table(table, basis, choices[basis])
+        elif basis == "near28":
+            selected[name] = sheet
+        elif basis == "total" and "total" in sheet:
+            selected[name] = {"source_sheet": sheet["source_sheet"], **sheet["total"]}
+    sheets = selected
     rules = load_merge_rules()  # Shared generation rules can change without restarting the service.
     groups = rules["groups"]
     members = {normalize_generation(member) for values in groups.values() for member in values}
@@ -230,7 +280,7 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
     for summary in groups:
         chosen = sources.get(summary)
         if chosen is None:
-            missing_summaries.append({"generation": summary, "error": "原始锁单选配表缺少该汇总代际自身的 by天 比例。"})
+            missing_summaries.append({"generation": summary, "error": f"原始锁单选配表缺少该汇总代际自身的 {suffix} 比例。"})
         elif chosen[2]["error"] or not any(row["share"] is not None for row in chosen[2]["rows"]):
             missing_summaries.append({"generation": summary, "error": chosen[2]["error"] or f"汇总代际{choices[basis]}占比没有可读取数值。"})
     for generation, (_, raw_generation, sheet) in sources.items():
