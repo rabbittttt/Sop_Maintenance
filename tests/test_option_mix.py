@@ -59,7 +59,7 @@ class OptionMixTest(unittest.TestCase):
         self.assertEqual(row["source_generation"], "享界 X4 2026款")
         self.assertEqual((row["share"], row["share_display"], row["source_cell"]), (.7, "70.00%", "F3"))
         self.assertNotIn("total_share", row)
-        self.assertNotIn("source_choices", result)
+        self.assertEqual(result["basis"], "near28")
         self.assertEqual((row["count"], row["sample_count"]), (2, 10))
         self.assertTrue(row["is_vehicle_option"])
         self.assertFalse(next(row for row in result["rows"] if row["dimension"] == "地理区域")["is_vehicle_option"])
@@ -68,6 +68,19 @@ class OptionMixTest(unittest.TestCase):
         self.assertEqual(next(row for row in result["rows"] if row["dimension"] == "版本")["share"], 0)
         self.assertEqual(result["missing_summaries"], [{"generation": "尊界 X6M 2026款汇总",
             "error": "原始锁单选配表缺少该汇总代际自身的 by天 比例。"}])
+
+    def test_total_basis_reads_its_own_column_even_without_recent_column(self):
+        self.save(("享界 X4 2026款", .7))
+        book = openpyxl.load_workbook(self.path)
+        book.active["F1"] = "其他周期"
+        book.active["G3"] = "30.0%"
+        book.save(self.path)
+        book.close()
+        self.assertFalse(read_option_mix(self.root)["rows"])
+        result = read_option_mix(self.root, basis="total")
+        row = next(r for r in result["rows"] if r["option"] == "增程")
+        self.assertEqual((row["share"], row["share_display"], row["source_cell"]), (.3, "30.0%", "G3"))
+        self.assertEqual(result["basis_choices"], {"near28": "近28天", "total": "总计"})
 
     def test_exact_summary_sheet_wins_and_stale_source_is_obvious(self):
         self.save(("享界 X4 2026款", .7))

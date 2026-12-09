@@ -1,4 +1,4 @@
-"""Read the source workbook's displayed near-28-day option proportions.
+"""Read the source workbook's displayed recent and total option proportions.
 
 These are marginal option distributions, separate from the SOP plan ledger and
 from the monthly lock quantities. No daily shares or member generations are
@@ -79,15 +79,15 @@ def _share_display(share, number_format):
     return f"{amount:.{digits}f}%"
 
 
-def _source_sheet(sheet):
+def _source_sheet(sheet, basis="近28天"):
     iterator = iter(sheet.iter_rows())
     header = next(iterator, ())
     if tuple(_text(cell.value) for cell in header[:3]) != ("指标", "统计类型", "分类"):
         return {"error": "表头不是指标／统计类型／分类。", "rows": [], "observed_dates": []}
-    near_columns = [i for i, cell in enumerate(header) if re.fullmatch(r"近\s*28\s*天", _text(cell.value))]
-    if len(near_columns) != 1:
-        return {"error": "缺少唯一的“近28天”列。", "rows": [], "observed_dates": []}
-    near = near_columns[0]
+    columns = [i for i, cell in enumerate(header) if "".join(_text(cell.value).split()) == basis]
+    if len(columns) != 1:
+        return {"error": f"缺少唯一的“{basis}”列。", "rows": [], "observed_dates": []}
+    column = columns[0]
     day_columns = [(i, day) for i, cell in enumerate(header) if (day := _date(cell.value)) is not None]
     observed_dates = set()
     entries = {}
@@ -112,7 +112,7 @@ def _source_sheet(sheet):
                                                          "share": None, "share_display": None,
                                                          "count": None, "source_cell": None,
                                                          "source_error": None})
-        source_cell = cells[near] if near < len(cells) else None
+        source_cell = cells[column] if column < len(cells) else None
         value = source_cell.value if source_cell is not None else None
         if statistic == "占比":
             slot["share"] = _share(value)
@@ -120,10 +120,10 @@ def _source_sheet(sheet):
                 slot["share_display"] = value.strip()
             else:
                 slot["share_display"] = _share_display(slot["share"], source_cell.number_format if source_cell is not None else "")
-            slot["source_cell"] = f"{openpyxl.utils.get_column_letter(near + 1)}{row_number}"
+            slot["source_cell"] = f"{openpyxl.utils.get_column_letter(column + 1)}{row_number}"
             if slot["share"] is None:
-                slot["source_error"] = ("近28天占比为空或公式结果未保存。" if value is None else
-                                        "近28天占比必须是 0%—100% 的有限数值。")
+                slot["source_error"] = (f"{basis}占比为空或公式结果未保存。" if value is None else
+                                        f"{basis}占比必须是 0%—100% 的有限数值。")
         else:
             count = _number(value)
             slot["count"] = count if count is not None and count >= 0 else None
@@ -138,7 +138,7 @@ def _source_sheet(sheet):
         row["sample_count"] = sum(counts) if counts and all(v is not None for v in counts) else None
     latest = max(observed_dates, default=None)
     coverage = sum(day >= latest - timedelta(days=WINDOW_DAYS - 1) for day in observed_dates) if latest else 0
-    return {"error": None if rows else "“近28天”列缺少选配项的占比行。",
+    return {"error": None if rows else f"“{basis}”列缺少选配项的占比行。",
             "rows": rows, "latest_date": latest.isoformat() if latest else None,
             "covered_days": coverage, "observed_dates": [day.isoformat() for day in sorted(observed_dates)]}
 
@@ -155,7 +155,8 @@ def _read_cached(path_string, size, modified_ns, changed_ns):
             generation = sheet.title[:-3].strip()
             if " " not in generation:  # The workbook also has brand and group totals.
                 continue
-            sheets[generation] = {"source_sheet": sheet.title, **_source_sheet(sheet)}
+            sheets[generation] = {"source_sheet": sheet.title, **_source_sheet(sheet),
+                                  "total": _source_sheet(sheet, "总计")}
         if not sheets:
             raise OptionMixError("锁单选配表没有可识别的车型代际 by天 工作表。")
         return sheets
@@ -191,13 +192,21 @@ def source_sheets(source_dir=None):
     return sheets
 
 
-def read_option_mix(source_dir=None, *, published_sheets=None):
+def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
     """Return original displayed shares and dynamically map summary source names."""
     if published_sheets is None:
         path = Path(source_dir) / SOURCE_NAME if source_dir is not None else source_directory(PROJECT_ROOT) / SOURCE_NAME
         sheets, status, error = _source_rows(path)
     else:
         sheets, status, error = published_sheets, "ready", None
+    choices = {"near28": "近28天"}
+    if any("total" in sheet for sheet in sheets.values()):
+        choices["total"] = "总计"
+    if basis not in choices:
+        raise OptionMixError("当前已发布的选配数据没有该比例口径。")
+    if basis == "total":
+        sheets = {name: {"source_sheet": sheet["source_sheet"], **sheet.get("total", {
+            "error": "当前选配来源缺少总计比例。", "rows": []})} for name, sheet in sheets.items()}
     rules = load_merge_rules()  # Shared generation rules can change without restarting the service.
     groups = rules["groups"]
     members = {normalize_generation(member) for values in groups.values() for member in values}
@@ -223,7 +232,7 @@ def read_option_mix(source_dir=None, *, published_sheets=None):
         if chosen is None:
             missing_summaries.append({"generation": summary, "error": "原始锁单选配表缺少该汇总代际自身的 by天 比例。"})
         elif chosen[2]["error"] or not any(row["share"] is not None for row in chosen[2]["rows"]):
-            missing_summaries.append({"generation": summary, "error": chosen[2]["error"] or "汇总代际近28天占比没有可读取数值。"})
+            missing_summaries.append({"generation": summary, "error": chosen[2]["error"] or f"汇总代际{choices[basis]}占比没有可读取数值。"})
     for generation, (_, raw_generation, sheet) in sources.items():
         if sheet["error"]:
             issues.append({"generation": generation, "source_sheet": sheet["source_sheet"], "error": sheet["error"]})
@@ -251,7 +260,7 @@ def read_option_mix(source_dir=None, *, published_sheets=None):
     # A union of model dates could overstate coverage for every single model.
     # Keep per-row coverage authoritative and make the global badge conservative.
     covered_days = min((days for day, days in source_coverage if day == latest), default=0)
-    return {"source_file": SOURCE_NAME, "status": status, "error": error,
+    return {"source_file": SOURCE_NAME, "status": status, "error": error, "basis": basis, "basis_choices": choices,
             "latest_date": latest, "covered_days": covered_days, "window_days": WINDOW_DAYS,
             "merge_groups": groups, "missing_summaries": missing_summaries,
             "unclassified_dimensions": sorted(unclassified_dimensions),

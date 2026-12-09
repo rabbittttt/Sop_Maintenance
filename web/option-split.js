@@ -1,3 +1,4 @@
+let optionBasis='near28';
 function optionMonths() {
   return optionRange==='rolling'
     ? Array.from({length:12},(_,i)=>shift(state.current_month,i-5))
@@ -133,6 +134,10 @@ function optionManualVersionRows(group,generation,items,visible,rolling) {
 function optionPageRender() {
   if(optionMixError){$('#app').innerHTML=pageHeading('option-split')+`<section class="card empty-state" role="alert"><strong>${esc(optionMixError)}</strong>${button('重新读取','retry-option-mix','small')}</section>`;return;}
   const all=optionProductGroups();
+  const choices=optionMix?.basis_choices||{near28:'近28天'};
+  const basisLabel=choices[optionMix?.basis||'near28'];
+  const showCoverage=(optionMix?.basis||'near28')==='near28';
+  const basisControl=`<label class="field inline-field">拆分口径<select id="option-basis">${Object.entries(choices).map(([id,label])=>opt(id,label,optionMix?.basis||'near28')).join('')}</select></label>`;
   const dimensions=[...new Set((optionMix?.rows||[]).filter(row=>row.is_vehicle_option===true).map(row=>row.dimension))];
   if(optionDimension&&!dimensions.includes(optionDimension))optionDimension='';
   const years=planYears();optionYear=years.includes(optionYear)?optionYear:state.current_month.slice(0,4);
@@ -150,11 +155,11 @@ function optionPageRender() {
     const dimensionGroups=sourceEntry?.groups,name=member?generation:`${group.brand} · ${group.model}`;
     const children=member?[]:optionMemberGroups(group,sourceFor);
     const source=dimensionGroups?.values().next().value?.[0];
-    const sourceMeta=source?.latest_date?`<small class="option-sample">${esc(source.latest_date)} · ${Number(source.covered_days)||0}/28天</small>`:'';
+    const sourceMeta=source?.latest_date?`<small class="option-sample">${esc(source.latest_date)}${showCoverage?` · ${Number(source.covered_days)||0}/28天`:''}</small>`:'';
     const modelLabel=children.length?`<button type="button" class="model-name" data-option-expand="${esc(group.id)}" aria-label="${optionExpanded.has(group.id)?'收起':'展开'}${esc(name)}的单代际" aria-expanded="${optionExpanded.has(group.id)}"><span>${esc(name)}</span></button>`:`<span class="model-name"><span>${esc(name)}</span></span>`;
     let html=`<tr class="option-model-row model-row summary-start metric-plan-row${member?' generation-member-row':''}" data-option-generation="${esc(generation)}"><th scope="row" class="sticky-name">${modelLabel}${sourceMeta}</th><td class="sticky-metric">SOP计划量</td>${planCells(group)}</tr>`;
     if(!generation||!dimensionGroups?.size) {
-      const reason=sourceEntry?.error?`${generation}：${sourceEntry.error}`:`原表缺少“${generation||name}”的直接近28天选配比例`;
+      const reason=sourceEntry?.error?`${generation}：${sourceEntry.error}`:`原表缺少“${generation||name}”的直接${basisLabel}选配比例`;
       const manual=(!optionDimension||optionDimension==='版本')?optionManualVersionRows(group,generation,[],visible,rolling):'';
       return html+`<tr class="option-source-error" data-option-generation="${esc(generation)}"><td colspan="${fullColumns}">${esc(reason)}</td></tr>`+(manual?`<tr class="option-dimension-row group-row" data-option-dimension="版本"><th scope="row" class="sticky-name">版本</th><td class="sticky-metric"></td><td colspan="${fullColumns-2}"></td></tr>${manual}`:'');
     }
@@ -185,16 +190,17 @@ function optionPageRender() {
     return html;
   };
   const rows=selected.map(group=>renderGroup(group)+(optionExpanded.has(group.id)?optionMemberGroups(group,sourceFor).map(child=>renderGroup(child,true)).join(''):'')).join('');
-  const status=optionMix?.latest_date?`选配截至 <strong>${esc(optionMix.latest_date)}</strong> · 近28天覆盖 <strong>${Number(optionMix.covered_days)||0}/28天</strong>`:'选配数据待更新';
+  const coverage=showCoverage?` · 近28天覆盖 <strong>${Number(optionMix?.covered_days)||0}/28天</strong>`:'';
+  const status=optionMix?.latest_date?`选配截至 <strong>${esc(optionMix.latest_date)}</strong>${coverage}`:'选配数据待更新';
   const freshness=optionMix?.status==='stale'||optionMix?.error?`<span class="option-source-error" title="${esc(optionMix.error||'选配来源待刷新')}">选配来源待刷新</span>`:'';
   const unclassified=optionMix?.unclassified_dimensions?.length??[...new Set((optionMix?.rows||[]).filter(row=>row.is_vehicle_option==null).map(row=>row.dimension))].length;
-  $('#app').innerHTML=pageHeading('option-split')+`<div class="plan-controls option-controls"><div class="annual-toolbar"><div class="annual-filters"><label class="field inline-field year-field">周期<select id="option-range">${opt('rolling','M+6（滚动12个月）',optionRange)}${opt('annual','全年',optionRange)}</select></label>${rolling?'':`<label class="field inline-field year-field">年份<select id="option-year">${years.map(year=>opt(year,`${year}年`,optionYear)).join('')}</select></label>`}<label class="field inline-field">维度<select id="option-dimension">${opt('','全部维度',optionDimension)}${dimensions.map(name=>opt(name,name,optionDimension)).join('')}</select></label></div><div class="sheet-meta">${status}${freshness}${unclassified?`<span>待分类维度 <strong>${unclassified}</strong></span>`:''}</div></div></div><section class="card plan-card annual-sheet option-sheet${rolling?' rolling-sheet':''}" aria-label="选配拆分计划表"><div class="table-scroll" tabindex="0" aria-label="选配拆分计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">车型 / 选配项</th><th scope="col" class="sticky-metric">原表近28天占比</th>${headers}</tr></thead><tbody>${rows||`<tr><td class="empty-state" colspan="${fullColumns}">${selected.length?'没有可拆分的选配维度':'当前周期没有计划量'}</td></tr>`}</tbody></table></div></section>`;
+  $('#app').innerHTML=pageHeading('option-split')+`<div class="plan-controls option-controls"><div class="annual-toolbar"><div class="annual-filters"><label class="field inline-field year-field">周期<select id="option-range">${opt('rolling','M+6（滚动12个月）',optionRange)}${opt('annual','全年',optionRange)}</select></label>${rolling?'':`<label class="field inline-field year-field">年份<select id="option-year">${years.map(year=>opt(year,`${year}年`,optionYear)).join('')}</select></label>`}${basisControl}<label class="field inline-field">维度<select id="option-dimension">${opt('','全部维度',optionDimension)}${dimensions.map(name=>opt(name,name,optionDimension)).join('')}</select></label></div><div class="sheet-meta">${status}${freshness}${unclassified?`<span>待分类维度 <strong>${unclassified}</strong></span>`:''}</div></div></div><section class="card plan-card annual-sheet option-sheet${rolling?' rolling-sheet':''}" aria-label="选配拆分计划表"><div class="table-scroll" tabindex="0" aria-label="选配拆分计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">车型 / 选配项</th><th scope="col" class="sticky-metric">原表${esc(basisLabel)}占比</th>${headers}</tr></thead><tbody>${rows||`<tr><td class="empty-state" colspan="${fullColumns}">${selected.length?'没有可拆分的选配维度':'当前周期没有计划量'}</td></tr>`}</tbody></table></div></section>`;
 }
 async function optionPage() {
   if(!optionMix&&!optionMixError) {
     $('#app').innerHTML=pageHeading('option-split')+'<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><strong>正在读取选配比例</strong></div>';
     const request=++optionRequestId;
-    try { const fresh=await api('/api/option-mix');if(request!==optionRequestId)return;optionMix=fresh; }
+    try { const fresh=await api('/api/option-mix'+(optionBasis==='near28'?'':`?basis=${encodeURIComponent(optionBasis)}`));if(request!==optionRequestId)return;optionMix=fresh; }
     catch(error) { if(request!==optionRequestId)return;optionMixError=error.message; }
   }
   if(page==='option-split')optionPageRender();

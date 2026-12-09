@@ -380,7 +380,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     if published_sheets is None:
                         self._json({"error": "选配来源等待首次稳定刷新，请稍后重试。"}, 503)
                         return
-                    self._json(read_option_mix(published_sheets=published_sheets))
+                    self._json(read_option_mix(published_sheets=published_sheets, basis=query.get("basis", "near28")))
                 elif path == "/api/reconcile" or path.startswith("/api/reconcile/"):
                     self._reconcile_get(path)
                 elif path == "/api/products":
