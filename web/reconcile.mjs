@@ -188,7 +188,7 @@ export function createReconcilePage({
     const inProject = record => !scope || scope.includes(record.metric);
     const groupKeys = new Set(detail.result.groups.map(group => group.key));
     for (const issue of detail.result.issues) {
-      const records = (issue.record_ids || []).map(id => evidence.get(id)).filter(Boolean);
+      const records = [...new Set(issue.record_ids || [])].flatMap(id => evidence.get(id) || []);
       if (resultFilter !== 'all' && ((issue.type === 'supply_gap' && resultFilter !== 'supply') ||
           (issue.type === 'balance_mismatch' && resultFilter !== 'stock'))) continue;
       if (issue.group_key && groupKeys.has(issue.group_key)) {
@@ -265,12 +265,17 @@ export function createReconcilePage({
 
   function resultsTable() {
     if (!detail) return emptyState('暂无对账数据');
-    const evidence = new Map([...detail.records, ...(detail.baseline_records || [])].map(record => [record.id, record]));
     const issueIds = new Set(detail.result.issues.flatMap(issue => issue.record_ids || []));
-    const issueRecords = [...issueIds].map(id => evidence.get(id)).filter(Boolean);
+    const issueRecords = [...detail.records, ...(detail.baseline_records || [])].filter(record => issueIds.has(record.id));
+    const evidence = new Map();
+    for (const record of issueRecords) {
+      if (!evidence.has(record.id)) evidence.set(record.id, []);
+      evidence.get(record.id).push(record);
+    }
     const months = coveredMonths(issueRecords);
     if (resultMonth && !months.includes(resultMonth)) resultMonth = '';
     const targetIds = new Set([...detail.result.groups, ...issueRecords].map(row => row.target_id));
+    if (resultTarget && !targetIds.has(resultTarget)) resultTarget = '';
     const targets = (detail?.targets || []).filter(target => targetIds.has(target.id));
     const toggles = '<div class="segmented rec-segmented" role="group" aria-label="对账项目">' +
       Object.entries(resultViews).map(([key, item]) => '<button type="button" data-rec="result-filter" data-id="' + key +
@@ -684,24 +689,24 @@ export function createReconcilePage({
     const issue = detail.result.issues.find(item => item.id === id);
     if (!issue) return;
     const ids = new Set(issue.record_ids || []);
-    const baselineIds = new Set((detail.baseline_records || []).map(record => record.id));
-    const records = [...(detail.baseline_records || []), ...detail.records].filter(record => ids.has(record.id));
+    const baselines = new Set(detail.baseline_records || []);
+    const records = [...baselines, ...detail.records].filter(record => ids.has(record.id));
     const returnToIssue = () => {
       const remaining = detail.result.issues.find(item => item.type === issue.type && item.group_key === issue.group_key &&
         item.record_ids.length === ids.size && item.record_ids.every(recordId => ids.has(recordId)));
       if (remaining) issueDialog(remaining.id);
     };
     openDialog('<h2>' + esc(issue.title) + '</h2><p class="rec-wrap">' + esc(issue.detail) +
-      '</p><ul class="rec-issue-records">' + records.map(record => '<li>' +
-        esc([baselineIds.has(record.id) ? 'SOP 基准' : detail.sources.find(source => source.id === record.source_id)?.name,
+      '</p><ul class="rec-issue-records">' + records.map((record, index) => '<li>' +
+        esc([baselines.has(record) ? 'SOP 基准' : detail.sources.find(source => source.id === record.source_id)?.name,
           record.model, record.period, detail.metrics[record.metric], fmt(record.quantity), record.source_ref]
           .filter(Boolean).join(' · ')) + ' <button type="button" class="button small" data-rec-issue-record="' +
-        esc(record.id) + '">' + (canWrite() && !baselineIds.has(record.id) ? '核对' : '查看') + '</button></li>').join('') + '</ul>');
+        index + '">' + (canWrite() && !baselines.has(record) ? '核对' : '查看') + '</button></li>').join('') + '</ul>');
     for (const button of document.querySelectorAll('[data-rec-issue-record]')) {
       button.addEventListener('click', () => {
-        const record = records.find(item => item.id === button.dataset.recIssueRecord);
+        const record = records[Number(button.dataset.recIssueRecord)];
         closeDialog();
-        recordDialog(record, baselineIds.has(record.id), returnToIssue);
+        recordDialog(record, baselines.has(record), returnToIssue);
       });
     }
   }

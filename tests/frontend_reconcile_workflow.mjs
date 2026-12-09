@@ -39,7 +39,10 @@ const detail = {id:'workspace', name:'当前资料', months:['2026-11','2027-01'
   period_cutoffs:{'2026-11':'2026-11-30 24:00','2027-01':'2027-01-31 24:00'},
   records:Array.from({length:101}, (_,i) => ({id:'record-'+i, source_id:'source', target_id:'model',
     metric:'sop_plan', period:'2026-11', quantity:100, status:'pending', confirmation_errors:[]})),
-  baseline_records:[{id:'unmatched-stock', target_id:'orphan-model', period:'2026-12', metric:'monthly_stock'}],
+  baseline_records:[
+    {id:'unmatched-stock', target_id:'orphan-model', period:'2026-12', metric:'monthly_stock'},
+    {id:'unmatched-stock', target_id:'other', period:'2027-02', metric:'monthly_stock'},
+  ],
   result:{groups:[
     {key:'model-nov', target_id:'model', period:'2026-11', values:{sop_plan:912, monthly_stock:328},
      calculated:{official_forecast_bias:0, rep_forecast_bias:-12, rep_sop_gap:57},
@@ -131,6 +134,19 @@ await change('result-target','orphan-model');
 await click('result-filter','stock');
 assert.match(markup, /库存缺项/);
 assert.doesNotMatch(markup, /计划值冲突|未识别记录/);
+await change('result-month','2027-02');
+await change('result-target','other');
+assert.match(markup, /库存缺项/, 'Both records sharing an evidence ID can be found through their own month and vehicle.');
+await change('result-month','');
+await change('result-target','orphan-model');
+const corrected = detail.baseline_records.shift();
+await page.load();
+assert.match(markup, /<option value="" selected>全部车型及版本/, 'Refreshing after the selected vehicle loses its last row clears the stale filter.');
+assert.match(markup, /库存缺项/);
+detail.baseline_records.unshift(corrected);
+await page.load();
+await change('result-month','2026-12');
+await change('result-target','orphan-model');
 await click('result-filter','locks');
 assert.match(markup, /当前筛选下暂无异常/);
 await change('result-target','model');
@@ -190,10 +206,18 @@ const form = {
 };
 const errorField = {textContent:''};
 form.querySelector = selector => selector === '.field-error' ? errorField : null;
-globalThis.document = {getElementById:() => form};
+const openEvidence = [];
+globalThis.document = {getElementById:() => form, querySelectorAll:selector =>
+  selector === '[data-rec-issue-record]' ? [...dialog.matchAll(/data-rec-issue-record="([^"]+)"/g)].map(match => ({
+    dataset:{recIssueRecord:match[1]}, addEventListener(type, handler){openEvidence.push(handler);},
+  })) : []};
 let batchName = '';
 globalThis.FormData = class extends Map {constructor(){super([['owner','测试员'],['name',batchName]]);}};
 const submit = async () => submits.submit({preventDefault(){}});
+await click('issue','stock-issue');
+assert.equal(openEvidence.length, 2);
+openEvidence[1]();
+assert.match(dialog, /name="period"[^>]*value="2027-02"[^>]*disabled/);
 await click('metrics');
 assert.ok(dialog.indexOf('id="rec-formulas"') < dialog.indexOf('id="rec-base"'));
 assert.match(dialog, /<legend>计算指标[^<]*(?:<[^>]+>)*4/);
