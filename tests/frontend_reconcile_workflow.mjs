@@ -28,9 +28,10 @@ const host = {
 };
 const detail = {id:'workspace', name:'当前资料', months:['2026-11','2027-01'],
   sources:[{id:'source', type:'excel', name:'资料.xlsx', owner:'测试', created_at:'2026-11-17'}],
-  targets:[{id:'model', label:'智界 R7 2027款'},{id:'other', label:'另一车型'}],
-  metrics:{sop_plan:'SOP计划量', monthly_stock:'月末库存', demand_plan:'要货计划', rep_forecast:'计划代表预测销量', locked_orders:'交车锁单量'},
+  targets:[{id:'model', label:'智界 R7 2027款'},{id:'other', label:'另一车型'},{id:'orphan-model',label:'待核车型'}],
+  metrics:{sop_plan:'SOP计划量', monthly_stock:'月末库存', demand_plan:'要货计划', rep_forecast:'计划代表预测销量', locked_orders:'交车锁单量', supply_plan:'供应计划'},
   formulas:{
+    supply_gap:{label:'供应缺口',terms:['+sop_plan','-supply_plan']},
     official_forecast_bias:{label:'官方销量预测偏差',terms:['+demand_plan','-locked_orders'],basis:'pre_month_weekly'},
     rep_forecast_bias:{label:'代表销量预测偏差',terms:['+rep_forecast','-locked_orders'],basis:'pre_month_weekly'},
     rep_sop_gap:{label:'代表要货与SOP差额',terms:['+rep_forecast','-sop_plan']},
@@ -38,13 +39,16 @@ const detail = {id:'workspace', name:'当前资料', months:['2026-11','2027-01'
   period_cutoffs:{'2026-11':'2026-11-30 24:00','2027-01':'2027-01-31 24:00'},
   records:Array.from({length:101}, (_,i) => ({id:'record-'+i, source_id:'source', target_id:'model',
     metric:'sop_plan', period:'2026-11', quantity:100, status:'pending', confirmation_errors:[]})),
+  baseline_records:[{id:'unmatched-stock', target_id:'orphan-model', period:'2026-12', metric:'monthly_stock'}],
   result:{groups:[
-    {target_id:'model', period:'2026-11', values:{sop_plan:912, monthly_stock:328},
+    {key:'model-nov', target_id:'model', period:'2026-11', values:{sop_plan:912, monthly_stock:328},
      calculated:{official_forecast_bias:0, rep_forecast_bias:-12, rep_sop_gap:57},
      forecast_basis:{rep_forecast_bias:{week_of:'2026-10-26',forecast:300}}},
     {target_id:'model', period:'2027-01', values:{sop_plan:413, monthly_stock:415}},
     {target_id:'other', period:'2027-01', values:{sop_plan:214}},
-  ], issues:[{id:'issue', title:'差异', detail:'测试差异', record_ids:[]}]},
+  ], issues:[{id:'plan-issue',group_key:'model-nov',title:'计划值冲突',detail:'两份计划不一致',record_ids:['record-0']},
+    {id:'stock-issue',group_key:null,title:'库存缺项',detail:'原始库存记录缺少库区',record_ids:['unmatched-stock']},
+    {id:'unknown-issue',group_key:null,title:'未识别记录',detail:'原始期间未知',record_ids:[]}]},
 };
 const archived = {...detail, months:['2026-11'], period_cutoffs:undefined,
   metrics:{closing_stock:'期末库存'}, formulas:{expected_closing:{label:'计算期末库存',terms:['+closing_stock']}},
@@ -85,17 +89,22 @@ const page = createReconcilePage({host, api:async (url, body) => {
   esc:value=>String(value??''), fmt:value=>String(value??'—'), dateText:value=>value, isActive:()=>true,
   getOwner:()=>'测试员',canWrite:()=>writes,rememberOwner(){}});
 const click = async (rec, id='') => listeners.click({target:{closest:()=>({dataset:{rec,id}})}});
-const change = async (recChange, value) => listeners.change({target:{dataset:{recChange},value}});
+const change = async (recChange, value) => listeners.change({target:{dataset:{recChange},value,checked:value === true}});
 await page.load();
-assert.match(markup, /暂无导入资料/);
+assert.match(markup, /当前筛选下暂无对账数据/);
 assert.equal(controls.get('save-batch').disabled,false);
-assert.match(markup, /class="rec-actions"><button[^>]*data-rec="metrics"[^>]*>指标维护<\/button><button[^>]*data-rec="export"[^>]*>导出 Excel<\/button><button[^>]*data-rec="save-batch"[^>]*>保存当前对账批次<\/button><\/div>/);
+assert.match(markup, /class="rec-actions"><button[^>]*data-rec="import"[^>]*>资料导入<\/button><button[^>]*data-rec="metrics"[^>]*>指标维护<\/button><button[^>]*data-rec="export"[^>]*>导出 Excel<\/button><button[^>]*data-rec="save-batch"[^>]*>保存当前对账批次<\/button><\/div>/);
+assert.match(markup, /id="rec-tab-results"[^>]*aria-selected="true"/);
+assert.match(markup, /data-id="all" aria-pressed="true"/);
+await click('view','sources');
+assert.match(markup, /暂无导入资料/);
+assert.equal((markup.match(/data-rec="import"/g) || []).length,1);
 emptyWorkspace = false;
-await page.load();
+await page.load({showResults:true});
 assert.doesNotMatch(markup, /data-rec-change="month"/);
 assert.match(markup, /2026-11-16 周报/);
 assert.match(markup, /data-rec="export"/,'Export is available before entering results.');
-assert.ok(markup.indexOf('异常核对') < markup.indexOf('对账结果'),'Exceptions precede final results.');
+assert.doesNotMatch(markup, /rec-tab-issues|异常核对/);
 await click('view','records');
 await click('select-page');
 assert.equal(controls.get('count').textContent,'已选 100');
@@ -110,8 +119,27 @@ assert.equal(controls.get('count').textContent,'已选 0');
 assert.equal(controls.get('confirm-selected').disabled,true);
 detail.records.forEach(record => { record.status = 'confirmed'; });
 await page.load();
-assert.match(markup, /data-id="issues"[^>]*>核对异常/,'After all confirmations the next action opens unresolved exceptions.');
-await click('view','results');
+assert.match(markup, /data-rec="show-issues"[^>]*>查看异常结果/);
+await click('show-issues');
+assert.match(markup, /data-rec-change="only-issues" checked/);
+assert.match(markup, /计划值冲突/);
+assert.match(markup, /库存缺项/);
+assert.match(markup, /未识别记录/);
+assert.doesNotMatch(markup, />413<|>214</);
+await change('result-month','2026-12');
+await change('result-target','orphan-model');
+await click('result-filter','stock');
+assert.match(markup, /库存缺项/);
+assert.doesNotMatch(markup, /计划值冲突|未识别记录/);
+await click('result-filter','locks');
+assert.match(markup, /当前筛选下暂无异常/);
+await change('result-target','model');
+await change('result-month','2026-11');
+assert.match(markup, /计划值冲突/);
+await click('result-filter','stock');
+assert.doesNotMatch(markup, /计划值冲突/);
+await page.load({showResults:true});
+assert.doesNotMatch(markup, /data-rec-change="only-issues" checked/);
 assert.match(markup, /官方销量预测偏差/);
 assert.match(markup, /代表销量预测偏差/);
 assert.match(markup, /代表要货与SOP差额/);
@@ -155,7 +183,8 @@ const form = {
   querySelectorAll(selector){
     if (selector.startsWith('#rec-base')) return Object.entries(detail.metrics).map(([key,label])=>ruleRow(key,label));
     if (selector.startsWith('#rec-formulas')) return Object.entries(detail.formulas).map(([key,rule])=>
-      ruleRow(key,rule.label,rule.basis ? '历史周报' : '计划代表预测销量 - SOP计划量'));
+      ruleRow(key,rule.label,rule.basis ? '历史周报' : rule.terms.map((term,i)=>
+        (i === 0 ? '' : term[0] + ' ') + detail.metrics[term.slice(1)]).join(' ')));
     return [];
   },
 };
@@ -166,6 +195,9 @@ let batchName = '';
 globalThis.FormData = class extends Map {constructor(){super([['owner','测试员'],['name',batchName]]);}};
 const submit = async () => submits.submit({preventDefault(){}});
 await click('metrics');
+assert.ok(dialog.indexOf('id="rec-formulas"') < dialog.indexOf('id="rec-base"'));
+assert.match(dialog, /<legend>计算指标[^<]*(?:<[^>]+>)*4/);
+for (const rule of Object.values(detail.formulas)) assert.ok(dialog.includes('value="' + rule.label + '"'));
 assert.match(dialog, /月前周报的要货计划 - 交车锁单量" readonly/);
 await submit();
 assert.deepEqual(savedRules.formulas, detail.formulas);
@@ -192,7 +224,7 @@ assert.match(markup, />857</, 'A visible pending report receives live data.');
 Date.now = originalNow;
 await click('finalize');
 assert.match(dialog, /此操作不可撤销/);
-assert.match(dialog, /1 项异常/);
+assert.match(dialog, /3 项异常/);
 month = {...month,revision:6,review_token:'draft-B'};
 await submit();
 assert.deepEqual(finalizeRequests, [{owner:'测试员',revision:5,review_token:'draft-before-A'}]);

@@ -118,8 +118,9 @@ async function checkModuleControls(page) {
   await capture('matching');
 
   await tab('资料对账').click();
-  for(const name of ['共享 Excel','本地 Excel','粘贴消息','导入截图'])
+  for(const name of ['资料导入','指标维护','导出 Excel','保存当前对账批次'])
     await page.locator('main').getByRole('button',{name,exact:true}).waitFor();
+  await page.getByRole('checkbox',{name:'仅看异常'}).waitFor();
   assert.equal(await scope.isVisible(),false);
   await capture('reconcile');
 
@@ -169,6 +170,7 @@ async function main() {
       }});
       if(url.pathname==='/api/matching')return route.fulfill({json:{rows:[],actual:null}});
       if(url.pathname==='/api/reconcile')return route.fulfill({json:{rounds:[],snapshots:[],current_month:state.current_month}});
+      if(url.pathname==='/api/reconcile/workspace')return route.fulfill({json:{id:'workspace',months:[],sources:[],records:[],targets:[],metrics:{},result:{groups:[],issues:[]}}});
       if(url.pathname==='/api/backups/status')return route.fulfill({json:{ready:3,total:3}});
       if(url.pathname==='/api/compare'){
         assert.equal(url.searchParams.get('left'),'1');

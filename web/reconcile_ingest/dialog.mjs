@@ -4,7 +4,7 @@ import {
 } from './index.mjs?v=2';
 import {historicalFlow, monthlyRecords} from './monthly.mjs';
 
-const kinds = [['shared', '共享 Excel'], ['excel', '本地 Excel'], ['text', '消息'], ['image', '截图'], ['backup', '旧版备份']];
+const kinds = [['excel', '本地 Excel'], ['text', '消息'], ['image', '截图'], ['backup', '旧版备份']];
 const scopes = [['total', '合计'], ['detail', '明细']];
 const columns = [
   ['model', '车型列'], ['variant', '版本列'], ['period', '期间列'], ['quantity', '数量列'],
@@ -72,16 +72,15 @@ function verifyImage(file) {
   throw new Error('请选择 PNG、JPG 或 WebP 截图。');
 }
 
-export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, metrics, getRound, currentMonth, currentDate, owner, ownerReadOnly = false,
-  onImported, esc, toast, initialKind = 'excel' }) {
-  const sharedPath = '/api/reconcile/shared';
+export function openImportDialog({ openDialog, closeDialog, api, metrics, getRound, currentMonth, currentDate, owner, ownerReadOnly = false,
+  onImported, esc, toast, fromHistory = false }) {
   const draft = {
-    kind: kinds.some(([kind]) => kind === initialKind) ? initialKind : 'excel',
-    owner: owner || '', context: { ...contextDefaults, metrics, currentMonth }, text: '', shared: null,
-    shared_id: '', file: null, sheets: [], sheetIndex: 0, mapping: null, mappingOpen: false,
+    kind: 'excel',
+    owner: owner || '', context: { ...contextDefaults, metrics, currentMonth }, text: '',
+    file: null, sheets: [], sheetIndex: 0, mapping: null, mappingOpen: false,
     imports: null, prepared:null, busy: false, saving: false, error: '', progress: '', controller: null,
   };
-  openDialog('<h2>添加资料</h2><div data-reconcile-import></div>');
+  openDialog('<h2>' + (fromHistory ? '导入到当前资料' : '资料导入') + '</h2><div data-reconcile-import></div>');
   const dialog = document.querySelector('#edit-dialog');
   const host = dialog.querySelector('[data-reconcile-import]');
   const closeButton = dialog.querySelector('[data-close]');
@@ -89,7 +88,7 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
   const query = selector => host.querySelector(selector);
   const readValue = name => query('[name="' + name + '"]')?.value;
   const sheet = () => draft.sheets[draft.sheetIndex];
-  const isWorkbook = () => draft.kind === 'excel' || draft.kind === 'shared';
+  const isWorkbook = () => draft.kind === 'excel';
   const option = (value, label, selected) =>
     `<option value="${esc(value)}" ${String(value) === String(selected) ? 'selected' : ''}>${esc(label)}</option>`;
   const select = (name, label, options, selected, emptyLabel) =>
@@ -98,11 +97,7 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
     `<label class="field"><span class="field-label">${label}</span><input name="${name}" type="${type}" value="${esc(value)}" ${attributes}></label>`;
 
   function workbookFields() {
-    const shared = draft.shared || [];
-    const sourceField = draft.kind === 'shared'
-      ? select('shared-id', '共享目录', shared.map(file => [file.id, file.name]), draft.shared_id,
-        shared.length ? '选择文件' : draft.busy ? '读取共享目录…' : '暂无文件')
-      : `<label class="field"><span class="field-label">本地 Excel / CSV</span><input name="file" type="file" accept=".xlsx,.xls,.csv"></label>`;
+    const sourceField = '<label class="field"><span class="field-label">本地 Excel / CSV</span><input name="file" type="file" accept=".xlsx,.xls,.csv"></label>';
     const fileName = draft.file ? '<span class="muted full">' + esc(draft.file.name) + '</span>' : '';
     if (!draft.mapping) return sourceField + fileName;
     const selected = sheet(), mapping = draft.mapping;
@@ -192,7 +187,7 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
   }
 
   function resetContent() {
-    Object.assign(draft, { text: '', shared_id: '', file: null, sheets: [], sheetIndex: 0, mapping: null, mappingOpen: false, imports: null });
+    Object.assign(draft, { text: '', file: null, sheets: [], sheetIndex: 0, mapping: null, mappingOpen: false, imports: null });
   }
 
   function chooseSheet(index, headerIndex) {
@@ -212,7 +207,7 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
     draft.mapping.suggestedMetric = draft.context.metric;
   }
 
-  async function useFile(file, sharedId = '') {
+  async function useFile(file) {
     checkFileSize(file);
     if (draft.kind === 'backup') {
       draft.imports = await readLegacyBackup(file);
@@ -222,7 +217,6 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
     if (draft.kind === 'image') verifyImage(file);
     const sheets = isWorkbook() ? await readWorkbook(file) : [];
     draft.file = file;
-    draft.shared_id = sharedId;
     draft.sheets = sheets;
     const firstSheet = sheets.findIndex(item => item.rows.length > 1);
     if (firstSheet >= 0) chooseSheet(firstSheet);
@@ -246,17 +240,6 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
       if (closeButton) closeButton.disabled = false;
       render();
     }
-  }
-
-  function showKind() {
-    if (draft.kind !== 'shared' || draft.shared !== null) {
-      render();
-      return;
-    }
-    void run(async () => {
-      const data = await api(sharedPath);
-      draft.shared = Array.isArray(data?.files) ? data.files : [];
-    }, { progress: '读取共享目录…' });
   }
 
   async function recognizeScreenshot() {
@@ -303,11 +286,10 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
       if (records.length > MAX_RECORDS) throw new Error('单次导入最多 10,000 条记录。');
       body.source = {
         name: draft.kind === 'text' ? '消息原文' : draft.file.name,
-        type: isWorkbook() ? 'excel' : draft.kind,
+        type: draft.kind,
       };
       if (!isWorkbook()) body.source.raw_text = draft.text.trim();
-      if (draft.shared_id) body.source.shared_id = draft.shared_id;
-      else if (draft.file) body.source.content_base64 = await fileBase64(draft.file);
+      if (draft.file) body.source.content_base64 = await fileBase64(draft.file);
       body.records = records;
     }
     const entries = isBackup ? body.imports : [body];
@@ -351,20 +333,6 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
       const file = element.files[0];
       resetContent();
       void run(() => useFile(file), { progress: '读取资料…' });
-    } else if (element.name === 'shared-id') {
-      const item = draft.shared?.find(file => file.id === element.value);
-      resetContent();
-      if (!item) {
-        draft.error = '';
-        render();
-        return;
-      }
-      void run(async () => {
-        const response = await serviceFetch(sharedPath + '/' + encodeURIComponent(item.id));
-        if (!response.ok) throw new Error(response.status === 404 ? '共享文件已更新，请重新打开导入窗口。' : '读取共享文件失败。');
-        const blob = await response.blob();
-        await useFile(new File([blob], item.name, { type: blob.type }), item.id);
-      }, { progress: '读取共享文件…' });
     } else if (element.name === 'sheet') {
       chooseSheet(Number(element.value));
       render();
@@ -411,7 +379,7 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
       draft.kind = button.dataset.importKind;
       draft.context = { ...contextDefaults, metrics, currentMonth };
       draft.error = '';
-      showKind();
+      render();
     } else if (button.dataset.importCommand === 'ocr' && draft.file) {
       void run(recognizeScreenshot, { progress: '识别截图…' });
     }
@@ -440,5 +408,5 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
     dialog.removeEventListener('cancel', preventCancel);
     draft.controller?.abort();
   }, { once: true });
-  showKind();
+  render();
 }

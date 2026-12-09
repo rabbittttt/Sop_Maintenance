@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { extractRows, extractText, metricFromHeader, suggestMapping } from '../web/reconcile_ingest/index.mjs';
-import { applyProfile } from '../web/reconcile_ingest/dialog.mjs';
+import { applyProfile, openImportDialog } from '../web/reconcile_ingest/dialog.mjs';
 import { historicalFlow, monthlyRecords } from '../web/reconcile_ingest/monthly.mjs';
 
 const context = {metric:'supply_plan', period:'2026-11', granularity:'month', scope:'total'};
@@ -107,4 +107,19 @@ assert.deepEqual(extractRows(retiredOnly,suggestMapping(retiredOnly),importConte
 const turnover = [['车型','日期','库存周转天数','月末库存'],oldLayout[1].slice(0,4)];
 const turnoverProfile = {...oldProfile,metric:'monthly_stock'};
 assert.equal(applyProfile({rows:turnover},suggestMapping(turnover),labels,turnoverProfile).columns.quantity,3);
+
+const handlers = {};
+const host = {isConnected:true, querySelector:()=>null, addEventListener(event, fn){handlers[event] = fn;}};
+const dialog = {open:true, querySelector:selector=>selector === '[data-reconcile-import]' ? host : null,
+  addEventListener(){}};
+globalThis.document = {querySelector:()=>dialog};
+openImportDialog({openDialog(){}, esc:String, metrics:{}, ownerReadOnly:true});
+const importKinds = [...host.innerHTML.matchAll(/data-import-kind="([^"]+)"/g)].map(match=>match[1]);
+assert.deepEqual(importKinds,['excel','text','image','backup']);
+assert.match(host.innerHTML,/data-import-kind="excel" aria-pressed="true"/);
+for (const [kind, expected] of [['text','消息原文'],['image','截图文件'],['backup','旧版 JSON 备份'],['excel','本地 Excel / CSV']]) {
+  handlers.click({target:{closest:()=>({dataset:{importKind:kind}})}});
+  assert.ok(host.innerHTML.includes(expected));
+}
+delete globalThis.document;
 console.log('PASS: reconciliation text quantities and model-total Excel rows.');

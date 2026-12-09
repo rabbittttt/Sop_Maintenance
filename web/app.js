@@ -1274,9 +1274,9 @@ async function editReceipts() {
     }});
 }
 let reconcilePage;
-async function renderReconcilePage() {
+async function renderReconcilePage(showResults) {
   if (!reconcilePage) {
-    const {createReconcilePage} = await import('./reconcile.mjs?v=monthly-1');
+    const {createReconcilePage} = await import('./reconcile.mjs?v=results-1');
     reconcilePage ||= createReconcilePage({
       host: $('#app'), api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
       isActive: () => page === 'reconcile', getOwner: () => access.user || owner, canWrite: () => access.canWrite,
@@ -1288,16 +1288,16 @@ async function renderReconcilePage() {
       },
     });
   }
-  if (page === 'reconcile') await reconcilePage.load();
+  if (page === 'reconcile') await reconcilePage.load({showResults});
 }
 
-async function renderPage() {
+async function renderPage({showResults = false} = {}) {
   $('#page-title').textContent=titles[page];
   $$('[data-page]').forEach(b=>{b.classList.toggle('active',b.dataset.page===page);b.setAttribute('aria-current',b.dataset.page===page?'page':'false');});
   if(!['planning','matching'].includes(page)||!state||generationViewError)syncProductScope();
   if (!state) return; // The selected tab will render when the initial state arrives.
   if(page==='operation-log')return operationLogPage();
-  if(page==='reconcile')return renderReconcilePage();
+  if(page==='reconcile')return renderReconcilePage(showResults);
   if(generationViewError&&page!=='history')return showGenerationError(generationViewError);
   if(page==='planning')planning();else if(page==='option-split')await optionPage();else if(page==='history')await historyPage();else if(page==='matching')await matchingPage();
 }
@@ -1415,7 +1415,7 @@ document.addEventListener('click',async e=>{
       if(productScopeControl)productScopeControl.close();
       if(page==='planning'&&previousPage!=='planning'&&!brandIncluded(brand,showWenjie,showShangjie))setOptionalBrandVisibility(brand,true);
       if(page==='option-split'){optionRequestId++;optionMix=null;optionMixError='';optionSearch='';}
-      await renderPage();return;
+      await renderPage({showResults:page==='reconcile'});return;
     }
     if(el.dataset.range){range=el.dataset.range;planning();return;}
     if(el.dataset.edit){requireWrite();await editInGrid(el.dataset.edit,el.dataset.month);return;}

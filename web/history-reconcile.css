@@ -54,7 +54,7 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 }
 .rec-month-status small { color: var(--muted); }
 .rec-steps[role="tablist"] {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
   padding: 4px; margin: 0 0 10px; background: var(--surface-soft);
   border: 1px solid var(--border); border-radius: 10px;
 }
@@ -70,11 +70,8 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 }
 .rec-steps .rec-step-count { margin: 0; padding: 1px 6px; border-radius: 8px; font-size: var(--type-note); }
 .rec-steps .rec-step:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-.rec-card .rec-imports {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 7px 10px;
-}
-.rec-imports .button { min-height: 30px; padding: 4px 10px; border-radius: var(--control-radius); }
-.rec-imports .button::before { content: none; }
+.rec-issue-filter { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; cursor: pointer; }
+.rec-result-issues .button { display: block; margin-block: 3px; color: var(--amber); white-space: normal; text-align: left; }
 @media (max-width: 760px) {
   .history-archive-body { grid-template-columns: minmax(0, 1fr); }
   .history-archive .snapshot-list { max-height: 175px; }
@@ -82,12 +79,11 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
   .rec-toolbar { grid-template-columns: minmax(0, 1fr); }
   .rec-batch .field { min-width: 0; max-width: 100%; }
   .rec-month-status .rec-actions { margin-left: 0; }
-  .rec-steps[role="tablist"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .rec-steps .rec-step { justify-content: space-between; }
+  .rec-steps .rec-step { flex-wrap: wrap; gap: 2px 5px; padding: 5px; }
 
 }
 @media (pointer: coarse) {
-  .rec-steps .rec-step, .rec-imports .button, .history-backups .button { min-height: 44px; }
+  .rec-steps .rec-step, .rec-issue-filter, .history-backups .button { min-height: 44px; }
   .history-backups .button { min-width: 44px; }
 }
 
