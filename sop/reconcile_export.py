@@ -55,7 +55,7 @@ def workbook_bytes(detail):
     groups = {item["key"]: item for item in result["groups"]}
     records = {item["id"]: item for item in detail["records"]}
     sources["baseline"] = "SOP基准"
-    monthly = detail["id"] == "workspace" or bool(detail.get("week_of") or detail.get("month_of"))
+    monthly = detail["id"] == "workspace" or bool(detail.get("week_of") or detail.get("month_of") or detail.get("manual_id"))
     period_headers = ["月份"] if monthly else ["期间", "粒度"]
     formulas = detail["formulas"]
     forecast_headers = ["预测基准周报", "基准要货计划", "基准代表预测销量"] if any(
@@ -91,6 +91,10 @@ def workbook_bytes(detail):
                [(detail["name"], detail["month_of"], MONTH_END_STATUS[detail["status"]], detail["created_at"],
                  detail["baseline_at"], detail.get("finalized_at"), detail.get("finalized_by"), detail["revision"])],
                [28, 16, 14, 32, 32, 32, 20, 16])
+    elif detail.get("manual_id"):
+        _table(workbook, "对账基准", ["批次名称", "覆盖月份", "创建时间", "创建人", "基准时间", "资料修订"],
+               [(detail["name"], "、".join(detail["months"]), detail["created_at"], detail["owner"],
+                 detail["baseline_at"], detail["revision"])], [32, 50, 32, 24, 32, 16])
     elif monthly:
         _table(workbook, "对账基准", ["名称", "周一日期", "覆盖月份", "基准时间", "资料修订"],
                [(detail["name"], detail.get("week_of"), "、".join(detail["months"]), detail["baseline_at"], detail["revision"])],
@@ -111,7 +115,7 @@ def summary_bytes(detail):
     sources = {source["id"]: source["name"] for source in detail["sources"]}
     sources["baseline"] = "SOP基准"
     scope = ("覆盖月份 " + ("、".join(detail["months"]) or "暂无")
-             if detail.get("week_of") or detail.get("month_of") or detail["id"] == "workspace"
+             if detail.get("week_of") or detail.get("month_of") or detail.get("manual_id") or detail["id"] == "workspace"
              else f"期间 {detail['start_month']} 至 {detail['end_month']}")
     lines = [detail["name"], scope,
              f"SOP基准 {detail['baseline_at']}（版本 {detail['baseline_version']}） · 记录修订 {detail['revision']}",

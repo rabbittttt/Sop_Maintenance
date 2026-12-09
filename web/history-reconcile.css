@@ -79,6 +79,7 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
   .history-archive-body { grid-template-columns: minmax(0, 1fr); }
   .history-archive .snapshot-list { max-height: 175px; }
   .rec-toolbar .rec-batch { min-width: 0; gap: 5px; }
+  .rec-toolbar { grid-template-columns: minmax(0, 1fr); }
   .rec-batch .field { min-width: 0; max-width: 100%; }
   .rec-month-status .rec-actions { margin-left: 0; }
   .rec-steps[role="tablist"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }

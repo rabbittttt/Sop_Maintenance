@@ -130,9 +130,16 @@ def _committee(db, entry):
 
 def _reconcile(db, batch, revision):
     row = db.execute("""SELECT a.owner, r.name, a.action, a.payload FROM reconcile_audit a
-        JOIN reconcile_rounds r ON r.id=a.round_id WHERE a.round_id=? AND a.revision=?""", (batch, revision)).fetchone()
+        LEFT JOIN reconcile_rounds r ON r.id=a.round_id WHERE a.round_id=? AND a.revision=?""", (batch, revision)).fetchone()
     action = row["action"]
     data = json.loads(row["payload"])
+    if batch.startswith("manual:"):
+        return row["owner"], "保存当前对账批次", data["name"], "", "、".join(data["months"]), ""
+    if batch.startswith("monthly:"):
+        month = batch.removeprefix("monthly:")
+        return row["owner"], "月末对账定稿" if action == "finalize" else "生成月末对账", month + " 月末对账", month, "", ""
+    if action == "metrics":
+        return row["owner"], "维护对账指标", row["name"] or "默认对账指标", "", "", ""
     if action in ("create", "baseline"):
         detail = f"基准版本 {data['baseline_version']}"
     elif action == "records":

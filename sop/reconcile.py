@@ -12,7 +12,7 @@ import json
 import os
 import re
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
 from .reconcile_baseline import capture_baseline
@@ -136,6 +136,10 @@ class Reconciliation:
                     month TEXT PRIMARY KEY, status TEXT NOT NULL CHECK(status IN ('pending','final')),
                     created_at TEXT NOT NULL, finalized_at TEXT, finalized_by TEXT, payload TEXT
                 );
+                CREATE TABLE IF NOT EXISTS reconcile_manual_results (
+                    id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, owner TEXT NOT NULL,
+                    created_at TEXT NOT NULL, months TEXT NOT NULL, payload TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS reconcile_audit (
                     round_id TEXT NOT NULL, revision INTEGER NOT NULL, action TEXT NOT NULL,
                     payload TEXT NOT NULL, created_at TEXT NOT NULL, owner TEXT NOT NULL,
@@ -161,12 +165,15 @@ class Reconciliation:
                 "SELECT week_of AS id,week_of,created_at,months FROM reconcile_weekly_results ORDER BY week_of DESC")]
             monthly = [dict(row) for row in self.db.execute(
                 "SELECT month,status,created_at,finalized_at,finalized_by FROM reconcile_monthly_results ORDER BY month DESC")]
+            manual = [{**dict(row), "months": json.loads(row["months"])} for row in self.db.execute(
+                "SELECT id,name,owner,created_at,months FROM reconcile_manual_results ORDER BY created_at DESC,rowid DESC")]
             snapshots = [dict(row) for row in self.db.execute(
                 "SELECT id,label,cutoff_at AS cutoff FROM snapshots ORDER BY cutoff_at DESC, id DESC")]
             defaults = self._rules("")
             today = stamp(self.store.clock())[:10]
             return {"rounds": rounds, "snapshots": snapshots, "current_month": today[:7], "current_date": today,
                     "weekly_results": weekly, "latest_weekly": weekly[0] if weekly else None, "monthly_results": monthly,
+                    "manual_results": manual,
                     **defaults, "defaults_revision": _digest(defaults)}
 
     def _round(self, round_id, body=None):
@@ -228,6 +235,54 @@ class Reconciliation:
             if key != "latest":
                 raise ValidationError("周对账结果不存在。")
             return None
+
+    def _manual_request(self, request_id, name, owner):
+        row = self.db.execute("SELECT id,name,owner FROM reconcile_manual_results WHERE request_id=?",
+                              (request_id,)).fetchone()
+        if row and (row["name"] != name or row["owner"] != owner):
+            raise ConflictError([{"reason": "该创建请求已用于其他批次，请重新发起。"}])
+        return {"id": row["id"]} if row else None
+
+    def create_manual(self, body):
+        owner = _owner(body)
+        name = text_field(body.get("name"), "批次名称", 120)
+        if not name:
+            raise ValidationError("请填写批次名称。")
+        try:
+            request_id = str(UUID(body.get("request_id", "")))
+        except (ValueError, TypeError, AttributeError):
+            raise ValidationError("创建请求编号无效，请重新发起。") from None
+        with self.store.lock:
+            receipt = self._manual_request(request_id, name, owner)
+            if receipt:
+                return receipt
+            for _ in range(3):
+                version = self.db.execute("PRAGMA data_version").fetchone()[0]
+                detail = self.detail("workspace", include_baseline=True)
+                # Capturing sales synchronizes the catalog in its own transaction.
+                # Verify the completed read under the writer lock before publishing.
+                with self._transaction():
+                    receipt = self._manual_request(request_id, name, owner)
+                    if receipt:
+                        return receipt
+                    if version != self.db.execute("PRAGMA data_version").fetchone()[0]:
+                        continue
+                    now, report_id = stamp(self.store.clock()), uuid4().hex
+                    frozen = {**detail, "id": report_id, "manual_id": report_id, "name": name,
+                              "created_at": now, "owner": owner, "status": "final"}
+                    self.db.execute("INSERT INTO reconcile_manual_results VALUES (?,?,?,?,?,?,?)",
+                                    (report_id, request_id, name, owner, now, _encode(detail["months"]), _encode(frozen)))
+                    self._audit("manual:" + report_id, 1, "create", {"name": name, "months": detail["months"],
+                                "workspace_revision": detail["revision"]}, now, owner)
+                    return {"id": report_id}
+        raise ConflictError([{"reason": "生成期间资料已更新，请重新生成批次。"}])
+
+    def manual(self, report_id):
+        with self.store.lock:
+            row = self.db.execute("SELECT payload FROM reconcile_manual_results WHERE id=?", (report_id,)).fetchone()
+            if row:
+                return json.loads(row["payload"])
+            raise ValidationError("手动对账批次不存在。")
 
     def ensure_monthly(self):
         """Open the previous month on first use, then fill any intervening closed months."""

@@ -52,9 +52,21 @@ const archived = {...detail, months:['2026-11'], period_cutoffs:undefined,
 const monthlyUrl = '/api/reconcile/monthly/2026-11';
 let month = {...detail,id:'2026-11',month_of:'2026-11',status:'pending',revision:5,review_token:'draft-A',created_at:'2026-12-01'};
 let writes = true, dialog = '', savedRules, finalizeRequests = [], notices = [], submits = {};
+let emptyWorkspace = true, manualSnapshot, storedName, saveRequests = [], earlierSaves = [];
 const page = createReconcilePage({host, api:async (url, body) => {
-  if (url.endsWith('/workspace')) return detail;
+  if (url.endsWith('/workspace')) return emptyWorkspace ? {...detail,sources:[],records:[],result:{groups:[],issues:[]}} : detail;
   if (url.endsWith('/workspace/metrics')) { savedRules = body; return detail; }
+  if (url === '/api/reconcile/manual') {
+    saveRequests.push(body);
+    if (!manualSnapshot) {
+      manualSnapshot = structuredClone({...detail,id:'example'});
+      storedName = body.name;
+      throw new Error('响应中断，请重试');
+    }
+    assert.deepEqual(body, saveRequests[0], 'Retry uses the same request and saves one snapshot.');
+    return {id:'example'};
+  }
+  if (url === '/api/reconcile/manual/example') return manualSnapshot;
   if (url.includes('/weekly/')) return archived;
   if (url === monthlyUrl) return structuredClone(month);
   if (url === monthlyUrl + '/finalize') {
@@ -64,7 +76,9 @@ const page = createReconcilePage({host, api:async (url, body) => {
     return month;
   }
   assert.equal(url, '/api/reconcile');
+  if (emptyWorkspace) return {rounds:[],current_date:'2026-12-02'};
   return {rounds:[], weekly_results:[{week_of:'2026-11-16'}], monthly_results:[{month:month.month_of,status:month.status}],
+    manual_results:manualSnapshot ? [{id:'example',name:storedName,created_at:'2026-12-02 09:01:05'},...earlierSaves] : [],
     current_month:'2026-12',current_date:'2026-12-02'};
 }, serviceFetch:async()=>{throw new Error('Unexpected download');},
   openDialog(html){dialog=html;submits={};}, closeDialog(){dialog='';}, toast(message){notices.push(message);},
@@ -73,7 +87,12 @@ const page = createReconcilePage({host, api:async (url, body) => {
 const click = async (rec, id='') => listeners.click({target:{closest:()=>({dataset:{rec,id}})}});
 const change = async (recChange, value) => listeners.change({target:{dataset:{recChange},value}});
 await page.load();
-assert.doesNotMatch(markup, /新建批次|data-rec-change="month"/);
+assert.match(markup, /暂无导入资料/);
+assert.equal(controls.get('save-batch').disabled,false);
+assert.match(markup, /class="rec-actions"><button[^>]*data-rec="metrics"[^>]*>指标维护<\/button><button[^>]*data-rec="export"[^>]*>导出 Excel<\/button><button[^>]*data-rec="save-batch"[^>]*>保存当前对账批次<\/button><\/div>/);
+emptyWorkspace = false;
+await page.load();
+assert.doesNotMatch(markup, /data-rec-change="month"/);
 assert.match(markup, /2026-11-16 周报/);
 assert.match(markup, /data-rec="export"/,'Export is available before entering results.');
 assert.ok(markup.indexOf('异常核对') < markup.indexOf('对账结果'),'Exceptions precede final results.');
@@ -143,7 +162,8 @@ const form = {
 const errorField = {textContent:''};
 form.querySelector = selector => selector === '.field-error' ? errorField : null;
 globalThis.document = {getElementById:() => form};
-globalThis.FormData = class extends Map {constructor(){super([['owner','测试员']]);}};
+let batchName = '';
+globalThis.FormData = class extends Map {constructor(){super([['owner','测试员'],['name',batchName]]);}};
 const submit = async () => submits.submit({preventDefault(){}});
 await click('metrics');
 assert.match(dialog, /月前周报的要货计划 - 交车锁单量" readonly/);
@@ -185,4 +205,36 @@ assert.match(markup, /已定稿/);
 assert.match(markup, /定稿于 2026-12-02 · 测试员/);
 assert.equal(controls.has('supplement'), false);
 assert.equal(controls.has('finalize'), false);
-console.log('PASS: reconciliation navigation, filters, historical results, forecast formulas and monthly draft review/finalization.');
+assert.equal(controls.get('save-batch').disabled,false);
+await click('save-batch');
+assert.match(dialog, /保存当前对账批次/);
+assert.match(dialog, /name="name"[^>]*value="2026-12-02 资料对账"/);
+assert.match(dialog, /资料来源<strong>当前资料/);
+assert.doesNotMatch(dialog, /开始月份|结束月份|type="month"/);
+batchName = '   ';
+await submit();
+assert.equal(saveRequests.length,0);
+assert.match(errorField.textContent, /请填写批次名称/);
+batchName = '  月中复核  ';
+await submit();
+assert.match(errorField.textContent,/响应中断/);
+await submit();
+assert.equal(saveRequests.length,2);
+assert.ok(saveRequests[0].request_id);
+assert.equal(saveRequests[0].name, '月中复核');
+assert.equal(saveRequests[0].owner, '测试员');
+assert.match(markup, /<optgroup label="手动对账"><option value="manual\/example" selected>月中复核/);
+assert.equal(controls.get('metrics').disabled,true);
+earlierSaves = [{id:'same-second',name:storedName,created_at:'2026-12-02 09:01:05'},
+  {id:'earlier',name:storedName,created_at:'2026-12-02 09:00:00'}];
+await change('report','workspace');
+await change('report','manual/example');
+assert.match(markup, /value="manual\/example" selected>月中复核 · 2026-12-02 09:01:05（2）</);
+assert.match(markup, /value="manual\/same-second">月中复核 · 2026-12-02 09:01:05</);
+assert.match(markup, /value="manual\/earlier">月中复核 · 2026-12-02 09:00:00</);
+writes = false;
+await page.load();
+assert.equal(controls.get('save-batch').disabled,true);
+await click('save-batch');
+assert.equal(dialog,'');
+console.log('PASS: reconciliation navigation, filters, forecast formulas, monthly finalization and saving current batches from history.');

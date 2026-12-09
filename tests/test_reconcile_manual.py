@@ -1,0 +1,100 @@
+import json
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from threading import Barrier
+from unittest.mock import patch
+from uuid import uuid4
+
+from sop.reconcile import Reconciliation
+from sop.store import ConflictError, SOPStore, TZ, ValidationError
+
+
+class ManualReportTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        rules = self.root / "rules.py"
+        rules.write_text("MERGE_GROUPS = {}", encoding="utf-8")
+        env = patch.dict("os.environ", {"SOP_SHARED_CONFIG": str(rules)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.sales_file = self.root / "sales.json"
+        self.sales = {"products":[{"id":"a", "brand":"A", "model":"M", "version":"Pro"}],
+                      "sales":[{"product_id":"a", "month":"2026-12", "metric":"locked_orders", "value":40}]}
+        self.sales_file.write_text(json.dumps(self.sales), encoding="utf-8")
+        self.service = self.connect()
+        self.body = {"owner":"资料负责人", "name":"年终复核", "request_id":str(uuid4())}
+
+    def connect(self):
+        store = SOPStore(self.root / "test.db", self.sales_file, lambda: datetime(2026, 12, 10, 12, tzinfo=TZ))
+        self.addCleanup(store.close)
+        return Reconciliation(store, self.root)
+
+    def test_snapshot_freezes_shared_evidence_including_pending_and_unparsed_sources(self):
+        pool = self.service.detail("workspace")
+        rows = [{"source_ref":month, "model":"M", "target_id":"a", "period":month, "granularity":"month",
+                 "metric":"monthly_stock", "quantity":amount, "scope":"total"}
+                for month, amount in (("2026-11", 12), ("2027-02", 4))]
+        pool = self.service.import_sources("workspace", {"owner":"录入", "revision":pool["revision"],
+            "source":{"type":"text", "name":"分月盘点", "raw_text":"月末库存12；4"}, "records":rows})
+        pool = self.service.update_records("workspace", {"owner":"审核", "revision":pool["revision"], "changes":[
+            {"id":pool["records"][0]["id"], "status":"confirmed"}]})
+        pool = self.service.import_sources("workspace", {"owner":"录入", "revision":pool["revision"],
+            "source":{"type":"excel", "name":"盘点原件.csv", "content_base64":"YSxiCg=="}, "records":[]})
+        created = self.service.create_manual(self.body)
+        report = self.service.manual(created["id"])
+        self.assertEqual((report["manual_id"], report["name"], report["owner"]),
+                         (created["id"], self.body["name"], self.body["owner"]))
+        self.assertEqual(report["months"], ["2026-11", "2026-12", "2027-02"])
+        self.assertEqual(report["result"], pool["result"])
+        self.assertEqual(report["sources"], pool["sources"])
+        self.assertEqual(report["metrics"], pool["metrics"])
+        self.assertEqual(report["formulas"], pool["formulas"])
+        self.assertEqual([r["status"] for r in report["records"] if r["metric"] == "monthly_stock"],
+                         ["confirmed", "pending"])
+        self.assertTrue(any(r.get("baseline") and r["quantity"] == 40 for r in report["records"]))
+        self.assertFalse(any(g["period"] == "2027-02" for g in report["result"]["groups"]))
+        self.assertEqual(self.service.source("workspace", report["sources"][0]["id"], download=True)[2], b"a,b\n")
+        self.sales["sales"][0]["value"] = 96
+        self.sales_file.write_text(json.dumps(self.sales), encoding="utf-8")
+        live = self.service.update_records("workspace", {"owner":"审核", "revision":pool["revision"], "changes":[
+            {"id":pool["records"][1]["id"], "status":"confirmed"}]})
+        self.assertNotEqual(live["result"], report["result"])
+        restarted = self.connect()
+        self.assertEqual(restarted.manual(created["id"]), report)
+        self.assertEqual(restarted.create_manual(self.body), created)
+        index = restarted.index()
+        self.assertEqual([r["id"] for r in index["manual_results"]], [created["id"]])
+        self.assertEqual([index[k] for k in ("rounds", "weekly_results", "monthly_results")], [[], [], []])
+        action, owner, audit = self.service.db.execute(
+            "SELECT action,owner,payload FROM reconcile_audit WHERE round_id=?", ("manual:" + created["id"],)).fetchone()
+        self.assertEqual((action, owner, json.loads(audit)["months"]), ("create", self.body["owner"], report["months"]))
+
+    def test_duplicate_concurrent_requests_across_connections(self):
+        second = self.connect()
+        barrier = Barrier(2)
+        def create(service):
+            barrier.wait(timeout=5)
+            return service.create_manual(self.body)
+        with ThreadPoolExecutor(2) as executor:
+            first, repeated = executor.map(create, [self.service, second])
+        self.assertEqual(first, repeated)
+        self.assertEqual(len(self.service.index()["manual_results"]), 1)
+        for change in ({"name":"重复编号"}, {"owner":"其他提交人"}):
+            with self.assertRaises(ConflictError):
+                second.create_manual({**self.body, **change})
+        another = self.service.create_manual({**self.body, "request_id":str(uuid4())})
+        self.assertNotEqual(another["id"], first["id"])
+        self.assertEqual(len(self.service.index()["manual_results"]), 2)
+
+    def test_invalid_creation_has_no_side_effects(self):
+        for change in ({"name":" "}, {"name":"A" * 121}, {"owner":""}, {"request_id":""}, {"request_id":[]}, {"request_id":None}):
+            with self.assertRaises(ValidationError):
+                self.service.create_manual({**self.body, **change})
+        self.assertEqual(self.service.index()["manual_results"], [])
+        with self.assertRaises(ValidationError):
+            self.service.manual("missing")

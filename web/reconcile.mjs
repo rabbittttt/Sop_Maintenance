@@ -19,7 +19,7 @@ export function createReconcilePage({
   host, api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
   isActive, getOwner, canWrite:serviceWritable, rememberOwner, isOwnerLocked = () => false,
 }) {
-  let rounds = [], weekly = [], monthly = [], currentMonth = '', currentDate = '', detail = null;
+  let rounds = [], weekly = [], monthly = [], manual = [], currentMonth = '', currentDate = '', detail = null;
   let selectedReport = 'workspace';
   let view = 'sources', status = 'pending', resultFilter = 'locks', sourceFilter = '', resultTarget = '', resultMonth = '';
   let request = 0, pageNumber = 0, selectedRecords = new Set();
@@ -304,20 +304,42 @@ export function createReconcilePage({
         action('retry', '刷新草案') + action('finalize', '定稿', {primary:true, disabled:!canFinalize()}) + '</div>') + '</section>';
   }
 
+  function manualReportOptions() {
+    const names = new Set(), repeatedNames = new Set(), saves = new Map();
+    for (const {name} of manual) {
+      if (names.has(name)) repeatedNames.add(name);
+      names.add(name);
+    }
+    // Number same-second saves in creation order while keeping the newest option first.
+    return [...manual].reverse().map(item => {
+      let label = item.name;
+      if (repeatedNames.has(label)) {
+        label += ' · ' + date(item.created_at);
+        const occurrence = (saves.get(label) || 0) + 1;
+        saves.set(label, occurrence);
+        if (occurrence > 1) label += '（' + occurrence + '）';
+      }
+      return option('manual/' + item.id, label, selectedReport);
+    }).reverse().join('');
+  }
+
   function render() {
     if (!isActive()) return;
     const weeklyOptions = weekly.map(item => option('weekly/' + item.week_of, item.week_of + ' 周报', selectedReport)).join('');
     const monthlyOptions = monthly.map(item => option('monthly/' + item.month,
       item.month + ' 月末 · ' + (item.status === 'final' ? '已定稿' : '待补数'), selectedReport)).join('');
+    const manualOptions = manualReportOptions();
     const history = rounds.map(item => option(item.id, item.name, selectedReport)).join('');
     const picker = '<label class="field inline-field">对账批次<select data-rec-change="report">' +
       option('workspace', '当前资料', selectedReport) + (monthlyOptions ? '<optgroup label="月末对账">' + monthlyOptions + '</optgroup>' : '') +
+      (manualOptions ? '<optgroup label="手动对账">' + manualOptions + '</optgroup>' : '') +
       (weeklyOptions ? '<optgroup label="周一对账">' + weeklyOptions + '</optgroup>' : '') +
       (history ? '<optgroup label="历史记录">' + history + '</optgroup>' : '') + '</select></label>';
     const activeView = view;
     const primary = '<div class="rec-toolbar"><div class="rec-row rec-batch">' + picker +
       '</div><div class="rec-actions">' + action('metrics', '指标维护', {write:true}) +
-      action('export', '导出 Excel', {disabled:!detail}) + '</div></div>';
+      action('export', '导出 Excel', {disabled:!detail}) +
+      action('save-batch', '保存当前对账批次', {disabled:!serviceWritable()}) + '</div></div>';
     const panels = {sources:inbox, records:recordsTable, results:resultsTable, issues:issuesTable};
     host.innerHTML = primary + monthStatus() + workflow(activeView) + '<section class="card rec-card" role="tabpanel" id="rec-panel" tabindex="0" aria-labelledby="rec-tab-' + activeView + '">' + panels[activeView]() + '</section>';
   }
@@ -332,6 +354,7 @@ export function createReconcilePage({
       rounds = index.rounds || [];
       weekly = index.weekly_results || [];
       monthly = index.monthly_results || [];
+      manual = index.manual_results || [];
       currentMonth = index.current_month;
       currentDate = index.current_date;
       const next = await api(roundPath());
@@ -417,6 +440,20 @@ export function createReconcilePage({
       }
       catch (error) { toast(error.message, true); }
     });
+  }
+
+  function saveBatch() {
+    if (!serviceWritable()) return;
+    const requestId = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, '0')).join('');
+    const fields = '<label class="field rec-full">批次名称<input name="name" maxlength="120" required value="' +
+      esc(currentDate + ' 资料对账') + '"></label><div class="field">资料来源<strong>当前资料</strong></div>' + ownerInput();
+    let created;
+    formDialog('保存当前对账批次', fields, '保存批次', async ({name, owner}) => {
+      if (!serviceWritable()) throw new Error('服务处于维护状态，暂时无法保存批次。');
+      if (!name.trim()) throw new Error('请填写批次名称。');
+      created = await api(ROOT + '/manual', {name:name.trim(), owner, request_id:requestId});
+    }, {afterSave:() => selectReport('manual/' + created.id)});
   }
 
   function finalizeMonth() {
@@ -698,6 +735,7 @@ export function createReconcilePage({
     const {rec, id} = button.dataset;
     try {
       if (rec === 'retry') await load();
+      else if (rec === 'save-batch') saveBatch();
       else if (rec === 'supplement' && isMonthly() && detail.status === 'pending' && serviceWritable()) await selectReport('workspace');
       else if (rec === 'finalize') finalizeMonth();
       else if (rec === 'metrics') editMetrics();

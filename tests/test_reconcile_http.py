@@ -282,6 +282,47 @@ class ReconcileHTTPTest(unittest.TestCase):
         with self.running() as (http, _):
             self.assertEqual(self.api(http, "/weekly/2026-11-09"), frozen)
 
+    def test_save_manual_batch_from_workspace_and_reopen_exports(self):
+        from sop.reconcile import Reconciliation
+
+        with self.running() as (http, store):
+            service = Reconciliation(store, self.root)
+            service.ensure_monthly()
+            pool = self.api(http, "/workspace")
+            pool = self.api(http, "/workspace/import", {"revision": pool["revision"],
+                "source": {"type": "text", "name": "会议核对", "raw_text": "供应计划 81 辆"},
+                "records": [self.record("supply_plan", 81)]})
+            record, = pool["records"]
+            pool = self.api(http, "/workspace/records", {"revision": pool["revision"],
+                "changes": [{"id": record["id"], "status": "confirmed"}]})
+            body = {"name": "周三例会", "owner": "submitted-name", "request_id": str(uuid4())}
+            saved = self.api(http, "/manual", body)
+            self.assertEqual(self.api(http, "/manual", body), saved)
+            batch = "/manual/" + saved["id"]
+            report = self.api(http, batch)
+            self.assertEqual((report["name"], report["owner"]), ("周三例会", PRINCIPAL))
+            index = self.api(http)
+            self.assertEqual([entry["id"] for entry in index["manual_results"]], [saved["id"]])
+            self.assertEqual(len(index["monthly_results"]), 1)
+            self.api(http, "/workspace/records", {"revision": pool["revision"],
+                "changes": [{"id": record["id"], "quantity": 19}]})
+            self.assertEqual(self.api(http, batch), report)
+            self.assertEqual(self.api(http, batch + "/sources/" + record["source_id"])["raw_text"], "供应计划 81 辆")
+            self.api(http, batch + "/sources/unknown", expected=404)
+            url = "/sop/api/reconcile" + batch
+            self.assertIn("周三例会", request(http, url + "/summary")[2].decode("utf-8-sig"))
+            book = openpyxl.load_workbook(BytesIO(request(http, url + "/export")[2]), read_only=True)
+            try:
+                columns, *rows = list(book["对账结果"].values)
+                self.assertIn(81, [row[columns.index("供应计划")] for row in rows])
+                self.assertIn(PRINCIPAL, list(book["对账基准"].values)[1])
+            finally:
+                book.close()
+            status, _, logs = request(http, "/sop/api/operations?entity=reconcile")
+            self.assertEqual(status, 200)
+            entry = next(item for item in json.loads(logs)["items"] if item["subject"] == "周三例会")
+            self.assertEqual((entry["owner"], entry["action"]), (PRINCIPAL, "保存当前对账批次"))
+
     def test_month_end_exports_frozen_forecasts_with_late_actuals(self):
         from sop.reconcile import Reconciliation
 

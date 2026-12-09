@@ -168,8 +168,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             parts = path.removeprefix("/api/reconcile").strip("/").split("/") if path != "/api/reconcile" else []
             if not parts:
                 self._json(service.index())
-            elif len(parts) >= 2 and parts[0] in {"weekly", "monthly"}:
-                report = service.weekly(parts[1]) if parts[0] == "weekly" else service.monthly(parts[1])
+            elif len(parts) >= 2 and parts[0] in {"weekly", "monthly", "manual"}:
+                read_report = {"weekly": service.weekly, "monthly": service.monthly, "manual": service.manual}
+                report = read_report[parts[0]](parts[1])
                 if len(parts) == 2:
                     self._json(report)
                 elif report and len(parts) == 3 and parts[2] in {"export", "summary"}:
@@ -215,6 +216,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 self._json(service.create(body))
                 return
             parts = path.removeprefix("/api/reconcile/").split("/")
+            if parts == ["manual"]:
+                self._json(service.create_manual(body))
+                return
             if len(parts) == 3 and parts[0] == "monthly" and parts[2] == "finalize":
                 self._json(service.finalize_monthly(parts[1], body))
                 return
