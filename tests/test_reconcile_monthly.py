@@ -1,0 +1,123 @@
+import json
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Barrier
+from unittest.mock import patch
+
+from sop.reconcile import Reconciliation
+from sop.store import ConflictError, SOPStore, TZ, ValidationError
+
+
+class MonthEndTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        config = self.root / "rules.py"
+        config.write_text("MERGE_GROUPS = {}", encoding="utf-8")
+        env = patch.dict("os.environ", {"SOP_SHARED_CONFIG": str(config)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.now = datetime(2026, 12, 1, 0, tzinfo=TZ)
+        self.path = self.root / "sales.json"
+        self.sales = {"products":[{"id":"a", "brand":"A", "model":"M", "version":"Pro"}],
+                      "sales":[{"product_id":"a", "month":m, "metric":"locked_orders", "value":v}
+                               for m, v in (("2026-11", 12), ("2026-12", 50))]}
+        self.path.write_text(json.dumps(self.sales), encoding="utf-8")
+        self.store = SOPStore(self.root / "sop.sqlite3", self.path, lambda: self.now)
+        self.addCleanup(self.store.close)
+        self.service = Reconciliation(self.store, self.root)
+
+    def test_local_cutoff_and_catchup_after_restart(self):
+        self.now = datetime(2026, 11, 30, 15, 59, 59, tzinfo=timezone.utc)
+        self.service.ensure_monthly()
+        self.assertEqual([r["month"] for r in self.service.index()["monthly_results"]], ["2026-10"])
+        self.now = datetime(2026, 11, 30, 16, tzinfo=timezone.utc)
+        self.service.ensure_monthly()
+        self.service.ensure_monthly()
+        self.assertEqual(self.service.index()["monthly_results"][0]["month"], "2026-11")
+        self.now = datetime(2027, 3, 8, 15, tzinfo=TZ)
+        restarted = Reconciliation(self.store, self.root)
+        restarted.ensure_monthly()
+        self.assertEqual([r["month"] for r in restarted.index()["monthly_results"]],
+                         ["2027-02", "2027-01", "2026-12", "2026-11", "2026-10"])
+        self.assertEqual(restarted.monthly("2027-02")["period_cutoffs"], {"2027-02":"2027-02-28 24:00"})
+        with self.assertRaises(ValidationError):
+            restarted.monthly("2027-03")
+
+    def test_draft_includes_historical_baseline_and_freezes_reviewed_content(self):
+        self.service.ensure_monthly()
+        month = "2026-11"
+        original = self.service.monthly(month)
+        self.assertEqual(original["months"], [month])
+        self.assertEqual([r["quantity"] for r in original["records"] if r["metric"] == "locked_orders"], [12])
+        self.assertEqual(original["sources"], [])
+        self.assertEqual(original["status"], "pending")
+        def body(draft):
+            return {"owner":"张一", "review_token":draft["review_token"], "revision":draft["revision"]}
+        self.sales["sales"][0]["value"] = 15
+        self.path.write_text(json.dumps(self.sales), encoding="utf-8")
+        with self.assertRaises(ConflictError):
+            self.service.finalize_monthly(month, body(original))
+        refreshed = self.service.monthly(month)
+        self.assertEqual(original["revision"], refreshed["revision"])
+        self.assertNotEqual(original["review_token"], refreshed["review_token"])
+        def add_evidence(m, amount):
+            pool = self.service.detail("workspace")
+            data = {"owner":"资料维护", "revision":pool["revision"],
+                    "source":{"type":"text", "name":m, "raw_text":m + "库存"},
+                    "records":[{"model":"M", "target_id":"a", "period":m, "quantity":amount, "granularity":"month",
+                                "metric":"monthly_stock", "scope":"total", "source_ref":"消息第1行"}]}
+            added = self.service.import_sources("workspace", data)
+            r = added["records"][-1]
+            self.service.update_records("workspace", {"owner":"资料维护", "revision":added["revision"],
+                                                      "changes":[{"id":r["id"], "status":"confirmed"}]})
+        add_evidence("2026-12", 22)
+        add_evidence(month, 10)
+        self.store.save_receipts({"owner":"入库补录", "changes":[{"product_id":"a", "month":month, "quantity":9,
+                                 "status":"settled", "source":"SP", "batch":"", "revision":0}]})
+        draft = self.service.monthly(month)
+        self.assertTrue(any(r["metric"] == "inbound_actual" and r["quantity"] == 9 for r in draft["records"]))
+        self.assertEqual([s["name"] for s in draft["sources"]], [month])
+        self.assertTrue(all(r["period"] == month for r in draft["records"] + draft["result"]["groups"]))
+        self.now = datetime(2026, 12, 3, 10, tzinfo=TZ)
+        frozen = self.service.finalize_monthly(month, body(draft))
+        self.assertEqual(frozen["status"], "final")
+        self.assertEqual(frozen["finalized_by"], "张一")
+        self.assertEqual(self.service.finalize_monthly(month, body(draft)), frozen)
+        with self.assertRaises(ConflictError):
+            self.service.finalize_monthly(month, {**body(draft), "owner":"王二"})
+        self.sales["sales"][0]["value"] = 24
+        self.path.write_text(json.dumps(self.sales), encoding="utf-8")
+        self.assertEqual(Reconciliation(self.store, self.root).monthly(month), frozen)
+        self.assertEqual([tuple(r) for r in self.store.db.execute(
+            "SELECT action,owner FROM reconcile_audit WHERE round_id=? ORDER BY revision", ("monthly:" + month,))],
+            [("create", "系统"), ("finalize", "张一")])
+
+    def test_concurrent_finalization_has_one_audited_owner(self):
+        self.service.ensure_monthly()
+        draft = self.service.monthly("2026-11")
+        barrier = Barrier(2)
+        def finalize(owner):
+            barrier.wait(timeout=5)
+            try:
+                return self.service.finalize_monthly("2026-11", {**draft, "owner":owner})["finalized_by"]
+            except ConflictError:
+                return None
+        with ThreadPoolExecutor(2) as executor:
+            winners = [owner for owner in executor.map(finalize, ("张一", "王二")) if owner]
+        self.assertEqual(winners, [self.service.monthly("2026-11")["finalized_by"]])
+
+    def test_workspace_retains_completed_forecast_month_but_weekly_excludes_it(self):
+        self.now = datetime(2026, 10, 26, 10, tzinfo=TZ)
+        self.service.ensure_weekly()
+        self.now = datetime(2026, 12, 7, 10, tzinfo=TZ)
+        history = self.service.detail("workspace")
+        self.assertIn("2026-11", history["months"])
+        self.assertTrue(any(g["period"] == "2026-11" and g["values"]["locked_orders"] == 12
+                            for g in history["result"]["groups"]))
+        self.service.ensure_weekly()
+        self.assertNotIn("2026-11", self.service.weekly("latest")["months"])

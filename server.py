@@ -168,8 +168,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             parts = path.removeprefix("/api/reconcile").strip("/").split("/") if path != "/api/reconcile" else []
             if not parts:
                 self._json(service.index())
-            elif len(parts) >= 2 and parts[0] == "weekly":
-                report = service.weekly(parts[1])
+            elif len(parts) >= 2 and parts[0] in {"weekly", "monthly"}:
+                report = service.weekly(parts[1]) if parts[0] == "weekly" else service.monthly(parts[1])
                 if len(parts) == 2:
                     self._json(report)
                 elif report and len(parts) == 3 and parts[2] in {"export", "summary"}:
@@ -215,6 +215,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 self._json(service.create(body))
                 return
             parts = path.removeprefix("/api/reconcile/").split("/")
+            if len(parts) == 3 and parts[0] == "monthly" and parts[2] == "finalize":
+                self._json(service.finalize_monthly(parts[1], body))
+                return
             if len(parts) == 2:
                 round_id, action = parts
                 if action == "metrics":
@@ -669,12 +672,13 @@ def main():
         from sop.reconcile import Reconciliation
         reconciliation = Reconciliation(store, ROOT)
 
-        def weekly_worker():
+        def reconciliation_worker():
             while not stop.is_set():
-                try:
-                    reconciliation.ensure_weekly()
-                except Exception:
-                    LOGGER.exception("Weekly reconciliation failed; will retry")
+                for ensure in (reconciliation.ensure_weekly, reconciliation.ensure_monthly):
+                    try:
+                        ensure()
+                    except Exception:
+                        LOGGER.exception("Reconciliation task %s failed; will retry", ensure.__name__)
                 stop.wait(60)
 
         def daily_worker():
@@ -695,7 +699,7 @@ def main():
                 stop.wait(1 if attempted else 8)
 
         for name, target in (("daily-snapshot", daily_worker), ("snapshot-excel-backup", backup_worker),
-                             ("weekly-reconcile", weekly_worker)):
+                             ("scheduled-reconciliation", reconciliation_worker)):
             worker = threading.Thread(target=target, name=name, daemon=True)
             worker.start()
             workers.append(worker)

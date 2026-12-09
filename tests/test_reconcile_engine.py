@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from sop.reconcile_engine import reconcile, validate_record
+from sop.reconcile_engine import FORMULAS, reconcile, validate_record
 
 
 def record(id_, metric, quantity, **changes):
@@ -85,7 +85,7 @@ class ReconcileEngineTests(unittest.TestCase):
         group, = result["groups"]
         self.assertEqual(group["values"]["monthly_stock"], 0)
         self.assertNotIn("balance", group)
-        self.assertEqual(set(group["calculated"]), {"supply_gap"})
+        self.assertEqual(group["calculated"], dict.fromkeys(FORMULAS))
         self.assertTrue(validate_record({**stock, "granularity": "day", "period": "2026-11-12"}))
 
     def test_period_overlap_and_invalid_confirmation(self):

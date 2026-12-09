@@ -47,6 +47,12 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 }
 .rec-toolbar .rec-actions { justify-content: flex-end; }
 .rec-toolbar .rec-batch select { max-width: min(260px, 100%); }
+.rec-month-status {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--surface);
+}
+.rec-month-status small { color: var(--muted); }
 .rec-steps[role="tablist"] {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
   padding: 4px; margin: 0 0 10px; background: var(--surface-soft);
@@ -74,6 +80,7 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
   .history-archive .snapshot-list { max-height: 175px; }
   .rec-toolbar .rec-batch { min-width: 0; gap: 5px; }
   .rec-batch .field { min-width: 0; max-width: 100%; }
+  .rec-month-status .rec-actions { margin-left: 0; }
   .rec-steps[role="tablist"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rec-steps .rec-step { justify-content: space-between; }
 

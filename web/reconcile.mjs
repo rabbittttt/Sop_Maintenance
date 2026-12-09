@@ -4,6 +4,7 @@ const statusNames = {pending:'待确认', confirmed:'已确认', excluded:'已�
 const sourceNames = {excel:'Excel', text:'消息', image:'截图', shared:'共享 Excel'};
 const targetLevels = {summary:'汇总车型', model:'单代际', generation:'单代际', version:'版本'};
 const legacyStockFields = ['opening_stock', 'inbound_actual', 'locked_orders', 'adjustments', 'closing_stock'];
+const forecastResults = ['official_forecast_bias', 'rep_forecast_bias', 'rep_sop_gap'];
 const preferredMetrics = ['sop_plan', 'demand_plan', 'rep_forecast', 'locked_orders', 'supply_plan', 'supply_actual', 'inbound_actual', 'monthly_stock'];
 const importEntries = [['shared', '共享 Excel'], ['excel', '本地 Excel'], ['text', '粘贴消息'], ['image', '导入截图']];
 const resultViews = {
@@ -18,10 +19,11 @@ export function createReconcilePage({
   host, api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
   isActive, getOwner, canWrite:serviceWritable, rememberOwner, isOwnerLocked = () => false,
 }) {
-  let rounds = [], weekly = [], currentMonth = '', currentDate = '', detail = null;
+  let rounds = [], weekly = [], monthly = [], currentMonth = '', currentDate = '', detail = null;
   let selectedReport = 'workspace';
   let view = 'sources', status = 'pending', resultFilter = 'locks', sourceFilter = '', resultTarget = '', resultMonth = '';
   let request = 0, pageNumber = 0, selectedRecords = new Set();
+  let nextDraftCheck = 0, checkingDraft = false;
 
   const canWrite = () => selectedReport === 'workspace' && serviceWritable();
   const option = (value, label, chosen) =>
@@ -36,8 +38,9 @@ export function createReconcilePage({
   const cell = value => '<td>' + esc(value ?? '—') + '</td>';
   const numericCell = value => '<td class="rec-number">' + esc(fmt(value)) + '</td>';
   const date = value => value ? dateText(value) : '—';
-  const roundPath = () => selectedReport.startsWith('weekly/')
-    ? ROOT + '/weekly/' + encodeURIComponent(selectedReport.slice(7)) : path(selectedReport);
+  const roundPath = () => ROOT + '/' + selectedReport.split('/').map(encodeURIComponent).join('/');
+  const isMonthly = () => selectedReport.startsWith('monthly/');
+  const canFinalize = () => isMonthly() && detail?.status === 'pending' && !!detail.review_token && serviceWritable();
   const clearSelection = () => { pageNumber = 0; selectedRecords = new Set(); };
   function showSelection() {
     const count = host.querySelector('[data-rec-selected-count]');
@@ -184,7 +187,8 @@ export function createReconcilePage({
       group.values?.[key] != null || group.baseline_values?.[key] != null;
     const groups = (detail?.result?.groups || []).filter(group =>
       (!resultMonth || group.period?.slice(0, 7) === resultMonth) &&
-      (!resultTarget || group.target_id === resultTarget) && (!scope || scope.some(key => hasMetric(group, key))));
+      (!resultTarget || group.target_id === resultTarget) && (!scope || scope.some(key => hasMetric(group, key)) ||
+        (resultFilter === 'locks' && forecastResults.some(key => group.calculated?.[key] != null))));
     const byTarget = new Map((detail?.targets || []).map(target => [target.id, target.label]));
     const labels = detail?.metrics || {};
     const metricKeys = scope?.filter(key => key in labels) || [...new Set([...preferredMetrics, ...Object.keys(labels)])].filter(key => key in labels &&
@@ -201,7 +205,14 @@ export function createReconcilePage({
       if (fields.some(key => group.partial_baseline_metrics?.includes(key))) return '基准部分覆盖';
       return '合计范围不一致';
     }
-    const extra = resultFilter === 'all' ? Object.keys(formulas).filter(key => !['supply_gap', 'expected_closing'].includes(key)) : [];
+    const extra = resultFilter === 'all' ? Object.keys(formulas).filter(key => !['supply_gap', 'expected_closing'].includes(key)) :
+      resultFilter === 'locks' ? forecastResults.filter(key => key in formulas) : [];
+    function calculatedCell(group, key) {
+      const basis = group.forecast_basis?.[key];
+      const week = basis?.forecast != null && basis.week_of;
+      return '<td class="rec-number">' + esc(fmt(group.calculated?.[key])) +
+        (week ? '<small>预测基准 ' + esc(week) + ' 周报</small>' : '') + '</td>';
+    }
     const rows = visiblePage(groups).map(group => '<tr>' +
       cell(byTarget.get(group.target_id) || group.model) +
       '<td>' + esc(group.period) + (detail.period_cutoffs?.[group.period] ?
@@ -216,7 +227,7 @@ export function createReconcilePage({
       }).join('') +
       (showGap ? '<td class="rec-number' + (group.supply_gap > 0 ? ' rec-shortfall' : '') + '">' +
       esc(fmt(group.supply_gap)) + (gapNote(group) ? '<small>' + esc(gapNote(group)) + '</small>' : '') + '</td>' : '') +
-      (showStock ? numericCell(group.balance?.expected_closing) + numericCell(group.balance?.difference) : '') + extra.map(key => numericCell(group.calculated?.[key])).join('') + '</tr>');
+      (showStock ? numericCell(group.balance?.expected_closing) + numericCell(group.balance?.difference) : '') + extra.map(key => calculatedCell(group, key)).join('') + '</tr>');
     return table(['车型', detail.period_cutoffs ? '月份 / 统计截止' : '月份', '库区', ...metricKeys.map(key => labels[key]), ...(showGap ? [formulas.supply_gap?.label || '供应缺口'] : []),
       ...(showStock ? [legacyStock.label, '库存差额'] : []), ...extra.map(key => formulas[key].label)], rows, '当前筛选下暂无对账数据') + pager(groups.length);
   }
@@ -281,39 +292,78 @@ export function createReconcilePage({
     }).join('') + '</div>';
   }
 
+  function monthStatus() {
+    if (!isMonthly() || !detail) return '';
+    const final = detail.status === 'final';
+    const stamp = final ? ['定稿于 ' + date(detail.finalized_at), detail.finalized_by].filter(Boolean).join(' · ') :
+      '生成于 ' + date(detail.created_at);
+    return '<section class="rec-month-status" aria-label="月末对账状态"><div class="rec-row"><strong>' +
+      esc(detail.month_of) + ' 月末对账</strong><span class="badge ' + (final ? 'good' : 'warn') + '">' +
+      (final ? '已定稿' : '待补数') + '</span><small>' + esc(stamp) + '</small></div>' +
+      (final ? '' : '<div class="rec-actions">' + action('supplement', '去补数', {disabled:!serviceWritable()}) +
+        action('retry', '刷新草案') + action('finalize', '定稿', {primary:true, disabled:!canFinalize()}) + '</div>') + '</section>';
+  }
+
   function render() {
     if (!isActive()) return;
     const weeklyOptions = weekly.map(item => option('weekly/' + item.week_of, item.week_of + ' 周报', selectedReport)).join('');
+    const monthlyOptions = monthly.map(item => option('monthly/' + item.month,
+      item.month + ' 月末 · ' + (item.status === 'final' ? '已定稿' : '待补数'), selectedReport)).join('');
     const history = rounds.map(item => option(item.id, item.name, selectedReport)).join('');
     const picker = '<label class="field inline-field">对账批次<select data-rec-change="report">' +
-      option('workspace', '当前资料', selectedReport) + (weeklyOptions ? '<optgroup label="周一对账">' + weeklyOptions + '</optgroup>' : '') +
+      option('workspace', '当前资料', selectedReport) + (monthlyOptions ? '<optgroup label="月末对账">' + monthlyOptions + '</optgroup>' : '') +
+      (weeklyOptions ? '<optgroup label="周一对账">' + weeklyOptions + '</optgroup>' : '') +
       (history ? '<optgroup label="历史记录">' + history + '</optgroup>' : '') + '</select></label>';
     const activeView = view;
     const primary = '<div class="rec-toolbar"><div class="rec-row rec-batch">' + picker +
       '</div><div class="rec-actions">' + action('metrics', '指标维护', {write:true}) +
       action('export', '导出 Excel', {disabled:!detail}) + '</div></div>';
     const panels = {sources:inbox, records:recordsTable, results:resultsTable, issues:issuesTable};
-    host.innerHTML = primary + workflow(activeView) + '<section class="card rec-card" role="tabpanel" id="rec-panel" tabindex="0" aria-labelledby="rec-tab-' + activeView + '">' + panels[activeView]() + '</section>';
+    host.innerHTML = primary + monthStatus() + workflow(activeView) + '<section class="card rec-card" role="tabpanel" id="rec-panel" tabindex="0" aria-labelledby="rec-tab-' + activeView + '">' + panels[activeView]() + '</section>';
   }
 
   async function load() {
     const ticket = ++request;
+    detail = null;
     if (isActive()) host.innerHTML = '<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><strong>正在读取对账</strong></div>';
     try {
       const index = await api(ROOT);
       if (ticket !== request || !isActive()) return;
       rounds = index.rounds || [];
       weekly = index.weekly_results || [];
+      monthly = index.monthly_results || [];
       currentMonth = index.current_month;
       currentDate = index.current_date;
       const next = await api(roundPath());
       if (ticket !== request || !isActive()) return;
       detail = next;
+      nextDraftCheck = Date.now() + 60_000;
       render();
     } catch (error) {
       if (ticket !== request || !isActive()) return;
       host.innerHTML = '<section class="card empty-state" role="alert"><strong>' + esc(error.message) +
         '</strong> ' + action('retry', '重新读取') + '</section>';
+    }
+  }
+
+  async function pollDraft(canUpdate = () => true) {
+    if (!isActive() || !isMonthly() || detail?.status !== 'pending' || checkingDraft || Date.now() < nextDraftCheck) return;
+    const ticket = request;
+    checkingDraft = true;
+    nextDraftCheck = Date.now() + 60_000;
+    try {
+      const next = await api(roundPath());
+      if (ticket !== request || !isActive() || !canUpdate() ||
+          (next.status === detail.status && next.review_token === detail.review_token)) return;
+      detail = next;
+      const entry = monthly.find(item => item.month === next.month_of);
+      if (entry) entry.status = next.status;
+      const scroll = host.querySelector('.table-scroll')?.scrollLeft || 0;
+      render();
+      const table = host.querySelector('.table-scroll');
+      if (table) table.scrollLeft = scroll;
+    } finally {
+      checkingDraft = false;
     }
   }
 
@@ -323,7 +373,7 @@ export function createReconcilePage({
       esc(getOwner()) + '"></label>';
   }
 
-  function formDialog(title, fields, submitLabel, save, {editable=true, afterSave, onBack, confirmPending=false}={}) {
+  function formDialog(title, fields, submitLabel, save, {editable=true, afterSave, afterError, onBack, confirmPending=false}={}) {
     openDialog('<h2>' + esc(title) + '</h2><form id="rec-form"><div class="rec-dialog-grid">' + fields +
       '</div><p class="field-error" role="alert"></p><div class="dialog-actions">' +
       '<button type="button" data-close class="button">' + (editable ? '取消' : '关闭') + '</button>' +
@@ -348,6 +398,11 @@ export function createReconcilePage({
         await save(values);
         rememberOwner(values.owner?.trim());
       } catch (error) {
+        if (afterError) {
+          closeDialog();
+          await afterError(error);
+          return;
+        }
         errorField.textContent = error.message;
         submits.forEach(button => { button.disabled = false; });
         return;
@@ -364,21 +419,51 @@ export function createReconcilePage({
     });
   }
 
+  function finalizeMonth() {
+    if (!canFinalize()) return;
+    const report = selectedReport;
+    const {month_of, revision, review_token} = detail;
+    const url = roundPath() + '/finalize';
+    const pending = detail.result.stats?.pending_records ?? detail.records.filter(record => record.status === 'pending').length;
+    const issues = detail.result.issues.length;
+    const outstanding = [pending && (pending + ' 条待确认记录'), issues && (issues + ' 项异常')].filter(Boolean);
+    const fields = '<p class="rec-full">定稿后将锁定 ' + esc(month_of) +
+      ' 的对账结果，后续补录不会改变本次定稿。此操作不可撤销。</p>' +
+      (outstanding.length ? '<p class="rec-full rec-warnings">当前仍有' + esc(outstanding.join('、')) + '。</p>' : '') + ownerInput();
+    formDialog('确认月末对账定稿', fields, '确认定稿', async ({owner}) => {
+      if (selectedReport !== report || !canFinalize()) throw new Error('当前月报无法定稿。');
+      await api(url, {owner, revision, review_token});
+    }, {
+      async afterSave() {
+        if (selectedReport === report) await load();
+        toast(month_of + ' 月末对账已定稿');
+      },
+      async afterError(error) {
+        if (selectedReport === report) await load();
+        toast(error.status === 409 ? '月报已变更，请复核最新结果后再定稿。' : error.message, true);
+      },
+    });
+  }
+
   function editMetrics() {
     if (!canWrite()) return;
     const {metrics: labels, formulas, revision} = detail;
     const url = roundPath() + '/metrics';
     const newKey = () => 'custom_' + Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(36)).join('');
-    function row(key, label, expression) {
+    function row(key, label, expression, fixed = false) {
       const formula = expression !== undefined;
       return '<div class="rec-rule-row" data-rule="' + esc(key) + '"><label class="field">' +
-        (formula ? '计算指标' : '基础指标') + '<input data-label required maxlength="40" value="' + esc(label) + '"></label>' +
-        (formula ? '<label class="field">公式<input data-expr required aria-label="加减公式" placeholder="指标名称 + 指标名称" value="' +
-          esc(expression) + '"></label>' : '') +
+        (formula ? '计算指标' : '基础指标') + '<input data-label required maxlength="40" value="' + esc(label) + '"' + (fixed ? ' readonly' : '') + '></label>' +
+        (formula ? '<label class="field">' + (fixed ? '固定公式' : '公式') + '<input data-expr required placeholder="指标名称 + 指标名称" value="' +
+          esc(expression) + '"' + (fixed ? ' readonly' : '') + '></label>' : '') +
         (key.startsWith('custom_') ? '<button type="button" class="button small" data-remove>移除</button>' : '') + '</div>';
     }
-    const formulaRows = Object.entries(formulas).map(([key, rule]) => row(key, rule.label, rule.terms.map((term, i) =>
-      (i === 0 && term[0] === '+' ? '' : term[0] + ' ') + labels[term.slice(1)]).join(' '))).join('');
+    const formulaRows = Object.entries(formulas).map(([key, rule]) => {
+      const fixed = rule.basis === 'pre_month_weekly';
+      const expression = rule.terms.map((term, i) => (i === 0 && term[0] === '+' ? '' : term[0] + ' ') +
+        (fixed && i === 0 ? '月前周报的' : '') + labels[term.slice(1)]).join(' ');
+      return row(key, rule.label, expression, fixed);
+    }).join('');
     const group = (id, title, rows) => '<fieldset class="rec-rule-group"><legend>' + title +
       (id === 'rec-base' ? ' · 月末 24:00' : '') + '</legend><div id="' +
       id + '">' + rows + '</div><button type="button" class="button" data-add="' + id + '">新增' + title + '</button></fieldset>';
@@ -396,6 +481,11 @@ export function createReconcilePage({
         if (key in metrics && !names.has(previous)) names.set(previous, key);
       }
       for (const item of form.querySelectorAll('#rec-formulas [data-rule]')) {
+        const key = item.dataset.rule;
+        if (formulas[key]?.basis === 'pre_month_weekly') {
+          nextFormulas[key] = formulas[key];
+          continue;
+        }
         const label = item.querySelector('[data-label]').value.trim();
         let expression = item.querySelector('[data-expr]').value.trim().replaceAll('＋', '+').replaceAll('－', '-');
         if (!/^[+-]/.test(expression)) expression = '+' + expression;
@@ -405,7 +495,7 @@ export function createReconcilePage({
           item.querySelector('[data-expr]').focus();
           throw new Error(label + '的公式须使用上方的基础指标名称，以 + 或 - 连接。');
         }
-        nextFormulas[item.dataset.rule] = {label, terms:parts.map(part => part[1] + names.get(part[2].trim()))};
+        nextFormulas[key] = {label, terms:parts.map(part => part[1] + names.get(part[2].trim()))};
       }
       const saved = await api(url, {owner:values.owner, revision, metrics, formulas:nextFormulas});
       detail = saved;
@@ -591,12 +681,25 @@ export function createReconcilePage({
     tabs[(next + tabs.length) % tabs.length]?.click();
   });
 
+  async function selectReport(report) {
+    selectedReport = report;
+    view = report === 'workspace' ? 'sources' : 'results';
+    sourceFilter = '';
+    resultTarget = '';
+    resultMonth = '';
+    resultFilter = report === 'workspace' ? 'locks' : 'all';
+    clearSelection();
+    await load();
+  }
+
   host.addEventListener('click', async event => {
     const button = event.target.closest('button[data-rec]');
     if (!button || !isActive()) return;
     const {rec, id} = button.dataset;
     try {
       if (rec === 'retry') await load();
+      else if (rec === 'supplement' && isMonthly() && detail.status === 'pending' && serviceWritable()) await selectReport('workspace');
+      else if (rec === 'finalize') finalizeMonth();
       else if (rec === 'metrics') editMetrics();
       else if (rec === 'import') await addSource(id);
       else if (rec === 'source') await sourceDialog(id);
@@ -650,16 +753,10 @@ export function createReconcilePage({
       else selectedRecords.delete(recSelect);
       showSelection();
     } else if (recChange) {
-      clearSelection();
       if (recChange === 'report') {
-        selectedReport = event.target.value;
-        view = selectedReport === 'workspace' ? 'sources' : 'results';
-        sourceFilter = '';
-        resultTarget = '';
-        resultMonth = '';
-        resultFilter = selectedReport === 'workspace' ? 'locks' : 'all';
-        await load();
+        await selectReport(event.target.value);
       } else {
+        clearSelection();
         if (recChange === 'status') status = event.target.value;
         else if (recChange === 'result-target') resultTarget = event.target.value;
         else if (recChange === 'result-month') resultMonth = event.target.value;
@@ -670,5 +767,5 @@ export function createReconcilePage({
     }
   });
 
-  return {load};
+  return {load, pollDraft};
 }

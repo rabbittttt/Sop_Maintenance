@@ -81,20 +81,29 @@ def record_months(records):
             and re.fullmatch(r"(?:19|20|21)\d{2}-(?:0[1-9]|1[0-2])", r["period"])}
 
 
-def live_baseline(service, records, current):
-    from .reconcile_baseline import capture_baseline
-
+def _workspace_months(service, records, current, sales, forecast_history):
     months = {current}
     months.update(row[0] for row in service.db.execute("""
         SELECT month FROM plans WHERE month >= ? AND (sop IS NOT NULL OR forecast IS NOT NULL OR actual_receipt IS NOT NULL)
         UNION SELECT month FROM demand_plans WHERE month >= ? AND quantity IS NOT NULL
         UNION SELECT month FROM receipts WHERE month >= ? AND quantity IS NOT NULL""", (current, current, current)))
-    sales = service.store.read_sales()
     for data in (sales, sales.get("generation_members", {})):
         for field in ("sales", "model_sales"):
             months.update(r["month"] for r in data.get(field, []) if r.get("month", "") >= current
                           and r.get("metric") == "locked_orders" and r.get("value") is not None)
     months.update(record_months(records))
+    if forecast_history:
+        months.update(row[0] for row in service.db.execute("""
+            SELECT DISTINCT m.value FROM reconcile_weekly_results w, json_each(w.months) m
+            WHERE m.value < ? AND substr(w.created_at,1,7) < m.value""", (current,)))
+    return months
+
+
+def live_baseline(service, records, current, *, reporting_month=None, forecast_history=False):
+    from .reconcile_baseline import capture_baseline
+
+    sales = service.store.read_sales()
+    months = {reporting_month} if reporting_month else _workspace_months(service, records, current, sales, forecast_history)
     baseline = capture_baseline(service.store, current, current, months=sorted(months), sales=sales)
     ids = {t["id"] for t in baseline["targets"]}
     old = service._baseline(service._round("workspace"))

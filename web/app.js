@@ -1276,7 +1276,7 @@ async function editReceipts() {
 let reconcilePage;
 async function renderReconcilePage() {
   if (!reconcilePage) {
-    const {createReconcilePage} = await import('./reconcile.mjs?v=weekly-1');
+    const {createReconcilePage} = await import('./reconcile.mjs?v=monthly-1');
     reconcilePage ||= createReconcilePage({
       host: $('#app'), api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
       isActive: () => page === 'reconcile', getOwner: () => access.user || owner, canWrite: () => access.canWrite,
@@ -1389,7 +1389,7 @@ async function pollDataStatus() {
     if(generationViewError||generationStatusChanged(view)||sync.demand_revision!==state.demand_revision||sync.data_revision!==state.data_revision||JSON.stringify(sync.source_refresh||{})!==JSON.stringify(state.source_refresh||{})) {
       const scrolls=$$('.table-scroll').map(el=>({left:el.scrollLeft,top:el.scrollTop}));
       await load();$$('.table-scroll').forEach((el,i)=>{if(scrolls[i]){el.scrollLeft=scrolls[i].left;el.scrollTop=scrolls[i].top;}});
-    }
+    } else if (page === 'reconcile') await reconcilePage?.pollDraft(canPollDataStatus);
   } catch { /* Manual refresh reports connection errors; the next poll retries. */ }
   finally { statusPollBusy=false; }
 }

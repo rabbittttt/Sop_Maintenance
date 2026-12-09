@@ -21,6 +21,11 @@ METRICS = {
 }
 FORMULAS = {
     "supply_gap": {"label": "供应缺口", "terms": ["+sop_plan", "-supply_plan"]},
+    "rep_sop_gap": {"label": "代表要货与SOP差额", "terms": ["+rep_forecast", "-sop_plan"]},
+    "official_forecast_bias": {"label": "官方销量预测偏差", "terms": ["+demand_plan", "-locked_orders"],
+                               "basis": "pre_month_weekly"},
+    "rep_forecast_bias": {"label": "代表销量预测偏差", "terms": ["+rep_forecast", "-locked_orders"],
+                          "basis": "pre_month_weekly"},
 }
 LEGACY_INVENTORY = {"transit": "在途车辆", "inbound_forecast": "预计入库", "opening_stock": "期初库存",
                     "closing_stock": "期末库存", "adjustments": "库存调整"}
@@ -200,7 +205,7 @@ def _historical_balance(formula, expected, values, coverage, metrics, issue):
             "missing": [key for key in keys if values[key] is None]}
 
 
-def reconcile(records, labels=METRICS, formulas=FORMULAS):
+def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=None):
     """Calculate evidence groups and retain links to every supporting record."""
     issues = []
 
@@ -255,8 +260,24 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS):
         for metric, evidence in metrics.items():
             values[metric], coverage[metric] = _metric_value(evidence, labels[metric], group_issue)
 
-        calculated = {key: _formula_value(rule, values, coverage, metrics, group_issue)
-                      for key, rule in formulas.items()}
+        calculated = {}
+        forecast_basis = {}
+        for key, rule in formulas.items():
+            if rule.get("basis") != "pre_month_weekly":
+                calculated[key] = _formula_value(rule, values, coverage, metrics, group_issue)
+                continue
+            calculated[key] = None
+            report = (frozen_forecasts or {}).get(period) if grain == "month" else None
+            if not report:
+                forecast_basis[key] = None
+                continue
+            metric = rule["terms"][0][1:]
+            forecast, forecast_scope = report["inputs"].get((target, location, metric), (None, None))
+            locks = values["locked_orders"] if coverage["locked_orders"] is not None else None
+            forecast_basis[key] = {"week_of": report["week_of"], "created_at": report["created_at"],
+                                   "forecast": forecast, "locked_orders": locks}
+            if forecast_scope is not None and forecast_scope == coverage["locked_orders"]:
+                calculated[key] = forecast - locks
 
         gap = calculated["supply_gap"]
         if gap is not None and gap > 0:
@@ -273,6 +294,8 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS):
             "conflicts": [metric for metric, evidence in metrics.items() if evidence and values[metric] is None],
             "calculated": calculated,
         }
+        if forecast_basis:
+            group["forecast_basis"] = forecast_basis
         if "expected_closing" in formulas and "closing_stock" in labels:
             group["balance"] = _historical_balance(formulas["expected_closing"], calculated["expected_closing"],
                                                    values, coverage, metrics, group_issue)

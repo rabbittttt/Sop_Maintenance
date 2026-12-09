@@ -17,9 +17,10 @@ from uuid import uuid4
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
 from .reconcile_baseline import capture_baseline
 from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, METRICS, reconcile, validate_record
+from .reconcile_forecast import frozen_forecasts
 from .reconcile_weekly import live_baseline, record_months, seed_workspace
 from .source_rules import normalize_generation
-from .store import ConflictError, ValidationError, month_range, stamp, text_field as store_text_field, validate_month
+from .store import ConflictError, ValidationError, month_add, month_range, stamp, text_field as store_text_field, validate_month
 
 MAX_FILE_BYTES = 15 * 1024 * 1024
 MAX_IMPORT_BYTES = 26 * 1024 * 1024
@@ -35,12 +36,16 @@ METRIC_ALIASES = {"inbound_forecast": "sop_plan", "closing_stock": "monthly_stoc
 RETIRED_METRICS = {"opening_stock": "期初库存", "transit": "在途车辆", "adjustments": "库存调整"}
 
 
-def _active_rules(saved):
+def _active_rules(saved, *, manual=False):
     labels = {**METRICS, **{key: name for key, name in saved["metrics"].items()
                             if key not in METRIC_ALIASES and key not in RETIRED_METRICS}}
-    formulas = dict(FORMULAS)
+    formulas = {key: dict(rule) for key, rule in FORMULAS.items()
+                if not manual or key == "supply_gap" or key in saved["formulas"]}
     for key, rule in saved["formulas"].items():
         if key == "expected_closing":
+            continue
+        if FORMULAS.get(key, {}).get("basis") == "pre_month_weekly":
+            formulas[key]["label"] = rule["label"]
             continue
         keys = [term[1:] for term in rule["terms"]]
         mapped = [METRIC_ALIASES.get(k, k) for k in keys]
@@ -49,21 +54,26 @@ def _active_rules(saved):
         if any(k not in labels for k in mapped) or len(set(keys)) != len(set(mapped)):
             continue
         formulas[key] = {**rule, "terms": [term[0] + k for term, k in zip(rule["terms"], mapped)]}
-    stock_name = METRICS["monthly_stock"]
-    if "monthly_stock" not in saved["metrics"]:
-        # The new standard label may already have belonged to a maintained
-        # metric or formula. Keep its key, values and references editable.
-        collisions = [(labels, k) for k, v in labels.items() if k != "monthly_stock" and v == stock_name]
-        collisions.extend((rule, "label") for rule in formulas.values() if rule["label"] == stock_name)
-        used = set(labels.values()) | {rule["label"] for rule in formulas.values()}
-        for item, key in collisions:
-            index = 1
-            name = stock_name + "（历史）"
-            while name in used:
-                index += 1
-                name = f"{stock_name}（历史{index}）"
-            item[key] = name
-            used.add(name)
+    # A newly introduced standard label can already belong to a maintained
+    # field or formula. Preserve the old key and all references to it.
+    introduced = {labels[k] for k in labels.keys() - saved["metrics"].keys()}
+    introduced.update(formulas[k]["label"] for k in formulas.keys() - saved["formulas"].keys())
+    occupied = set(labels.values()) | {rule["label"] for rule in formulas.values()}
+    existing = [(labels, k) for k in saved["metrics"] if k in labels]
+    existing.extend((formulas[k], "label") for k in saved["formulas"] if k in formulas)
+    for item, key in existing:
+        name = item[key]
+        if name not in introduced:
+            continue
+        index = 1
+        while True:
+            suffix = "（历史）" if index == 1 else f"（历史{index}）"
+            replacement = name[:40 - len(suffix)] + suffix
+            if replacement not in occupied:
+                item[key] = replacement
+                occupied.add(replacement)
+                break
+            index += 1
     return {"metrics": labels, "formulas": formulas}
 
 
@@ -122,6 +132,10 @@ class Reconciliation:
                 CREATE TABLE IF NOT EXISTS reconcile_weekly_results (
                     week_of TEXT PRIMARY KEY, created_at TEXT NOT NULL, months TEXT NOT NULL, payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS reconcile_monthly_results (
+                    month TEXT PRIMARY KEY, status TEXT NOT NULL CHECK(status IN ('pending','final')),
+                    created_at TEXT NOT NULL, finalized_at TEXT, finalized_by TEXT, payload TEXT
+                );
                 CREATE TABLE IF NOT EXISTS reconcile_audit (
                     round_id TEXT NOT NULL, revision INTEGER NOT NULL, action TEXT NOT NULL,
                     payload TEXT NOT NULL, created_at TEXT NOT NULL, owner TEXT NOT NULL,
@@ -145,12 +159,14 @@ class Reconciliation:
             rounds = [dict(row) for row in self.db.execute("SELECT * FROM reconcile_rounds WHERE id!='workspace' ORDER BY created_at DESC, rowid DESC")]
             weekly = [{**dict(row), "months": json.loads(row["months"])} for row in self.db.execute(
                 "SELECT week_of AS id,week_of,created_at,months FROM reconcile_weekly_results ORDER BY week_of DESC")]
+            monthly = [dict(row) for row in self.db.execute(
+                "SELECT month,status,created_at,finalized_at,finalized_by FROM reconcile_monthly_results ORDER BY month DESC")]
             snapshots = [dict(row) for row in self.db.execute(
                 "SELECT id,label,cutoff_at AS cutoff FROM snapshots ORDER BY cutoff_at DESC, id DESC")]
             defaults = self._rules("")
             today = stamp(self.store.clock())[:10]
             return {"rounds": rounds, "snapshots": snapshots, "current_month": today[:7], "current_date": today,
-                    "weekly_results": weekly, "latest_weekly": weekly[0] if weekly else None,
+                    "weekly_results": weekly, "latest_weekly": weekly[0] if weekly else None, "monthly_results": monthly,
                     **defaults, "defaults_revision": _digest(defaults)}
 
     def _round(self, round_id, body=None):
@@ -167,11 +183,12 @@ class Reconciliation:
 
     def _rules(self, round_id, *, historical=False):
         row = self.db.execute("SELECT payload FROM reconcile_rules WHERE round_id=?", (round_id,)).fetchone()
-        rules = json.loads(row[0]) if row else {"metrics": {}, "formulas": dict(FORMULAS)}
+        manual = round_id not in ("", "workspace")
+        rules = json.loads(row[0]) if row else {"metrics": {}, "formulas": {}}
         if historical and round_id not in ("", "workspace") and "expected_closing" in rules["formulas"]:
             labels = {k: v for k, v in METRICS.items() if k != "monthly_stock"}
             return {**rules, "metrics": {**labels, **LEGACY_INVENTORY, **rules["metrics"]}}
-        return _active_rules(rules)
+        return _active_rules(rules, manual=manual)
 
     def _ensure_workspace(self):
         if not self.db.execute("SELECT 1 FROM reconcile_rounds WHERE id='workspace'").fetchone():
@@ -212,13 +229,80 @@ class Reconciliation:
                 raise ValidationError("周对账结果不存在。")
             return None
 
+    def ensure_monthly(self):
+        """Open the previous month on first use, then fill any intervening closed months."""
+        with self.store.lock:
+            now = stamp(self.store.clock())
+            last_closed = month_add(now[:7], -1)
+            query = "SELECT MAX(month) FROM reconcile_monthly_results"
+            latest = self.db.execute(query).fetchone()[0]
+            if latest and latest >= last_closed:
+                return
+            with self._transaction():
+                latest = self.db.execute(query).fetchone()[0]
+                first = month_add(latest, 1) if latest else last_closed
+                for month in month_range(first, last_closed):
+                    self.db.execute("INSERT INTO reconcile_monthly_results(month,status,created_at) VALUES (?,'pending',?)",
+                                    (month, now))
+                    self._audit("monthly:" + month, 1, "create", {"month": month}, now, "系统")
+
+    def _monthly_row(self, month):
+        row = self.db.execute("SELECT * FROM reconcile_monthly_results WHERE month=?", (validate_month(month),)).fetchone()
+        if not row:
+            raise ValidationError("月末对账批次不存在。")
+        return row
+
+    def monthly(self, month):
+        with self.store.lock:
+            row = self._monthly_row(month)
+            if row["status"] == "final":
+                return json.loads(row["payload"])
+            detail = self.detail("workspace", include_baseline=True, reporting_month=month)
+            detail.update(id=month, month_of=month, name=month + " 月末对账", status="pending",
+                          created_at=row["created_at"], finalized_at=None, finalized_by=None)
+            # Live capture time changes on every read; the evidence, its sources,
+            # formulas, revision and computed results identify the reviewed draft.
+            detail["review_token"] = _digest({key: value for key, value in detail.items() if key != "baseline_at"})
+            return detail
+
+    def finalize_monthly(self, month, body):
+        owner = _owner(body)
+        with self.store.lock:
+            version = self.db.execute("PRAGMA data_version").fetchone()[0]
+            draft = self.monthly(month)
+            # read_sales() synchronizes the product catalog in its own transaction.
+            # Guard the interval before the write lock against other connections.
+            with self._transaction():
+                current = self._monthly_row(month)
+                if (type(body.get("revision")) is not int or body["revision"] != draft["revision"]
+                        or body.get("review_token") != draft["review_token"]):
+                    raise ConflictError([{"month": month, "reason": "月末对账的数据已更新，请重新核对后定稿。"}])
+                if current["status"] == "final":
+                    frozen = json.loads(current["payload"])
+                    if frozen["review_token"] == draft["review_token"] and current["finalized_by"] == owner:
+                        return frozen
+                    raise ConflictError([{"month": month, "reason": "该月末批次已定稿，请刷新。"}])
+                if version != self.db.execute("PRAGMA data_version").fetchone()[0]:
+                    raise ConflictError([{"month": month, "reason": "核对期间数据已更新，请刷新后定稿。"}])
+                now = stamp(self.store.clock())
+                final = {**draft, "status": "final", "finalized_at": now, "finalized_by": owner}
+                self.db.execute("""UPDATE reconcile_monthly_results SET status='final', finalized_at=?, finalized_by=?,
+                                   payload=? WHERE month=?""", (now, owner, _encode(final), month))
+                self._audit("monthly:" + month, 2, "finalize", {"review_token": draft["review_token"],
+                            "workspace_revision": draft["revision"]}, now, owner)
+                return final
+
     def update_rules(self, round_id, body):
         owner = _owner(body)
         labels, formulas = body.get("metrics"), body.get("formulas")
         if not isinstance(labels, dict) or not METRICS.keys() <= labels.keys() or len(labels) > 64:
             raise ValidationError("须保留基础指标，最多可设置64个指标。")
-        if not isinstance(formulas, dict) or not FORMULAS.keys() <= formulas.keys() or len(formulas) > 32:
-            raise ValidationError("须保留供应缺口公式，最多可设置32个公式。")
+        required = FORMULAS.keys()
+        if round_id not in ("defaults", "workspace"):
+            with self.store.lock:
+                required = required & self._rules(round_id, historical=True)["formulas"].keys()
+        if not isinstance(formulas, dict) or not required <= formulas.keys() or len(formulas.keys() - FORMULAS.keys()) > 31:
+            raise ValidationError("须保留内置计算指标，最多可设置31个自定义公式。")
         names = set()
         for key, label in [*labels.items(), *((k, v.get("label") if isinstance(v, dict) else None) for k, v in formulas.items())]:
             if key not in METRICS and key not in FORMULAS and not re.fullmatch(r"custom_[a-z0-9]{1,40}", key):
@@ -232,6 +316,11 @@ class Reconciliation:
             raise ValidationError("指标编号重复。")
         for key, formula in formulas.items():
             terms = formula.get("terms")
+            standard = FORMULAS.get(key, {})
+            if formula.get("basis") != standard.get("basis") or (
+                standard.get("basis") == "pre_month_weekly" and terms != standard["terms"]
+            ):
+                raise ValidationError("销量预测偏差须按月初前最后一份周对账的预测与该月实际交车锁单量计算。")
             if not isinstance(terms, list) or not 1 <= len(terms) <= 32 or not all(
                 isinstance(t, str) and t[:1] in {"+", "-"} and t[1:] in labels for t in terms
             ):
@@ -282,7 +371,7 @@ class Reconciliation:
         return [self._canonical_record(json.loads(row[0]), historical=historical) for row in self.db.execute(
             "SELECT payload FROM reconcile_records WHERE round_id=? ORDER BY rowid", (round_id,))]
 
-    def detail(self, round_id, *, include_baseline=False, first_month=None):
+    def detail(self, round_id, *, include_baseline=False, first_month=None, reporting_month=None):
         with self.store.lock:
             if round_id == "workspace":
                 self._ensure_workspace()
@@ -290,19 +379,33 @@ class Reconciliation:
             rules = self._rules(round_id, historical=True)
             historical = "expected_closing" in rules["formulas"]
             records = self._records(round_id, historical=historical)
-            if first_month:
+            if reporting_month:
+                records = [r for r in records if r["granularity"] == "month" and r["period"] == reporting_month]
+            elif first_month:
                 records = [r for r in records if r["granularity"] == "month" and r["period"] >= first_month]
             current = stamp(self.store.clock())[:7]
-            baseline = live_baseline(self, records, current) if round_id == "workspace" else self._baseline(row)
+            baseline = (live_baseline(self, records, current, reporting_month=reporting_month,
+                                      forecast_history=not first_month and not reporting_month)
+                        if round_id == "workspace" else self._baseline(row))
             row["baseline_at"] = baseline["captured_at"]
             sources = [dict(item) for item in self.db.execute("""
                 SELECT id,name,type,created_at,as_of,owner,previous_id,content IS NOT NULL AS has_file
                 FROM reconcile_sources WHERE round_id=? ORDER BY rowid DESC
             """, (round_id,))]
+            if reporting_month:
+                source_ids = {r["source_id"] for r in records}
+                sources = [s for s in sources if s["id"] in source_ids]
+                target_ids = {r["target_id"] for r in [*baseline["records"], *records]}
+                baseline["targets"] = [t for t in baseline["targets"] if t["id"] in target_ids]
         labels = {t["id"]: t["label"] for t in baseline["targets"]}
         candidates = [{**r, "model": labels.get(r["target_id"], r["model"])} for r in records]
-        result = reconcile(baseline["records"] + candidates, rules["metrics"], rules["formulas"])
-        months = sorted({g["period"] for g in result["groups"]} | record_months(records))
+        evidence = baseline["records"] + candidates
+        forecasts = {}
+        if any(rule.get("basis") == "pre_month_weekly" for rule in rules["formulas"].values()):
+            with self.store.lock:
+                forecasts = frozen_forecasts(self.db, record_months(evidence), current)
+        result = reconcile(evidence, rules["metrics"], rules["formulas"], frozen_forecasts=forecasts)
+        months = [reporting_month] if reporting_month else sorted({g["period"] for g in result["groups"]} | record_months(records))
         cutoffs = {month: f"{month}-{monthrange(int(month[:4]), int(month[5:]))[1]} 24:00"
                    for month in months if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month)}
         issue_record_ids = {rid for issue in result["issues"] for rid in issue["record_ids"]}

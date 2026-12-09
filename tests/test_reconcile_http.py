@@ -145,6 +145,55 @@ class ReconcileHTTPTest(unittest.TestCase):
             created = self.api(http, body={"name": "月度核对", "start_month": "2026-11", "end_month": "2026-11"})
             self.assertEqual(self.api(http, "/" + created["id"])["metrics"], payload["metrics"])
 
+    def test_fixed_forecast_rules_and_preexisting_manual_round(self):
+        with self.running() as (http, store):
+            detail = self.api(http, "/workspace")
+            original = detail["formulas"]
+            body = {"revision": detail["revision"], "metrics": detail["metrics"]}
+            key = "official_forecast_bias"
+            for change in [{"basis": None}, {"terms": ["+sop_plan", "-locked_orders"]}]:
+                changed = {**original, key: {**original[key], **change}}
+                self.api(http, "/workspace/metrics", {**body, "formulas": changed}, expected=400)
+            editable = {**original, "rep_sop_gap": {**original["rep_sop_gap"], "terms": ["+rep_forecast"]}}
+            changed = self.api(http, "/workspace/metrics", {**body, "formulas": editable})
+            self.assertEqual(changed["formulas"]["rep_sop_gap"], editable["rep_sop_gap"])
+
+            key = self.api(http, body={"name":"原手工批次", "start_month":"2026-11", "end_month":"2026-11"})["id"]
+            legacy = {"metrics": body["metrics"], "formulas": {"supply_gap": original["supply_gap"]}}
+            store.db.execute("UPDATE reconcile_rules SET payload=? WHERE round_id=?", (json.dumps(legacy), key))
+            old = self.api(http, "/" + key)
+            self.assertEqual(old["formulas"], legacy["formulas"])
+            self.assertTrue(all(set(g["calculated"]) == {"supply_gap"} for g in old["result"]["groups"]))
+            self.assertEqual(self.api(http, f"/{key}/metrics", {**legacy, "revision": old["revision"]})["formulas"],
+                             legacy["formulas"])
+
+    def test_new_formula_names_and_capacity_upgrade_together(self):
+        with self.running() as (http, store):
+            pool = self.api(http, "/workspace")
+            base = "官方销量预测偏差"
+            labels = {**pool["metrics"], "custom_prediction": "代表销量预测偏差"}
+            rules = {"supply_gap":pool["formulas"]["supply_gap"], **{
+                f"custom_{i}":{"label":f"旧计算{i}", "terms":["+custom_prediction"]} for i in range(31)}}
+            rules["custom_0"]["label"] = base
+            rules["custom_1"]["label"] = base + "（历史）"
+            rules["custom_2"]["label"] = base + "（历史2）"
+            store.db.execute("UPDATE reconcile_rules SET payload=? WHERE round_id='workspace'",
+                             (json.dumps({"metrics": labels, "formulas": rules}),))
+
+            upgraded = self.api(http, "/workspace")
+            self.assertEqual(upgraded["formulas"]["official_forecast_bias"]["label"], base)
+            self.assertEqual(upgraded["formulas"]["rep_forecast_bias"]["label"], "代表销量预测偏差")
+            self.assertEqual(upgraded["formulas"]["custom_0"]["label"], base + "（历史3）")
+            self.assertEqual(upgraded["metrics"]["custom_prediction"], "代表销量预测偏差（历史）")
+            self.assertEqual(upgraded["formulas"]["custom_0"]["terms"], ["+custom_prediction"])
+            body = {k:upgraded[k] for k in ("revision", "metrics", "formulas")}
+            saved = self.api(http, "/workspace/metrics", body)
+            self.assertEqual(saved["formulas"], upgraded["formulas"])
+            self.assertEqual(len(saved["formulas"]), 35)
+            self.api(http, "/workspace/metrics", {**body, "revision":saved["revision"],
+                     "formulas":{**saved["formulas"], "custom_extra":{"label":"超额公式", "terms":["+sop_plan"]}}},
+                     expected=400)
+
     def test_editable_formulas_demand_and_export(self):
         with self.running() as (http, store):
             store.save_plans({"owner": "计划代表", "changes": [{"product_id": "max", "month": "2026-11",
@@ -233,6 +282,72 @@ class ReconcileHTTPTest(unittest.TestCase):
         with self.running() as (http, _):
             self.assertEqual(self.api(http, "/weekly/2026-11-09"), frozen)
 
+    def test_month_end_exports_frozen_forecasts_with_late_actuals(self):
+        from sop.reconcile import Reconciliation
+
+        sales = json.loads(self.source.read_text(encoding="utf-8"))
+        sales.update(sales=[], model_sales=[])
+        self.source.write_text(json.dumps(sales), encoding="utf-8")
+        with self.running() as (http, store):
+            service = Reconciliation(store, self.root)
+            def plan(forecast, revision):
+                store.save_plans({"owner": "计划代表", "changes": [{"product_id": "max", "month": "2026-11",
+                                  "sop": 1400, "forecast": forecast, "revision": revision}]})
+
+            with patch.object(store, "clock", return_value=datetime(2026, 10, 26, 9, tzinfo=TZ)):
+                plan(1550, 0)
+                model = next(p["model"] for p in store.read_sales()["products"] if p["id"] == "max")
+                store.db.execute("INSERT INTO demand_plans VALUES (?,?,?,?,?,?,?,?)",
+                                 ("test", "智界", model, "2026-11", 1680, 1, "测试", "2026-10-26"))
+                service.ensure_weekly()
+            with patch.object(store, "clock", return_value=datetime(2026, 11, 10, 9, tzinfo=TZ)):
+                plan(1800, 1)
+                store.db.execute("UPDATE demand_plans SET quantity=2000 WHERE model_key='test'")
+                service.ensure_weekly()
+            with patch.object(store, "clock", return_value=datetime(2026, 12, 1, 9, tzinfo=TZ)):
+                service.ensure_monthly()
+                month_path = "/monthly/2026-11"
+                draft = self.api(http, month_path)
+                group = next(g for g in draft["result"]["groups"] if g["values"]["demand_plan"] == 2000)
+                target = group["target_id"]
+                self.assertEqual(draft["status"], "pending")
+                self.assertEqual(group["calculated"]["rep_sop_gap"], 400)
+                self.assertIsNone(group["calculated"]["official_forecast_bias"])
+                self.assertIsNone(group["calculated"]["rep_forecast_bias"])
+
+                pool = self.api(http, "/workspace")
+                pool = self.api(http, "/workspace/import", {"revision": pool["revision"],
+                    "source": {"name": "11月实绩", "type": "text", "raw_text": "交车锁单1500辆"},
+                    "records": [{**self.record("locked_orders", 1500), "target_id": target}]})
+                record = next(r for r in pool["records"] if r["metric"] == "locked_orders")
+                pool = self.api(http, "/workspace/records", {"revision": pool["revision"],
+                                "changes": [{"id": record["id"], "status": "confirmed"}]})
+                self.api(http, month_path + "/finalize", {"revision": draft["revision"],
+                         "review_token": draft["review_token"]}, expected=409)
+                reviewed = self.api(http, month_path)
+                final = self.api(http, month_path + "/finalize", {"revision": reviewed["revision"],
+                                 "review_token": reviewed["review_token"]})
+                self.assertEqual((final["status"], final["finalized_by"]), ("final", PRINCIPAL))
+                group = next(g for g in final["result"]["groups"] if g["target_id"] == target)
+                self.assertEqual(group["calculated"]["official_forecast_bias"], 180)
+                self.assertEqual(group["calculated"]["rep_forecast_bias"], 50)
+                self.api(http, "/workspace/records", {"revision": pool["revision"],
+                         "changes": [{"id": record["id"], "quantity": 1300}]})
+                self.assertEqual(self.api(http, month_path), final)
+                self.assertEqual(self.api(http, month_path + "/sources/" + record["source_id"])["raw_text"], "交车锁单1500辆")
+                self.api(http, month_path + "/sources/unknown", expected=404)
+                url = "/sop/api/reconcile" + month_path
+                self.assertIn("已定稿", request(http, url + "/summary")[2].decode("utf-8-sig"))
+                book = openpyxl.load_workbook(BytesIO(request(http, url + "/export")[2]), read_only=True)
+                try:
+                    headers, *rows = list(book["对账结果"].values)
+                    row = next(dict(zip(headers, values)) for values in rows if values[headers.index("官方销量预测偏差")] == 180)
+                    self.assertEqual([row[key] for key in ("预测基准周报", "基准要货计划", "基准代表预测销量")],
+                                     ["2026-10-26", 1680, 1550])
+                    self.assertIn("已定稿", list(book["对账基准"].values)[1])
+                finally:
+                    book.close()
+
     def test_monthly_input_distinguishes_actuals_from_old_forecasts(self):
         with self.running() as (http, _):
             pool = self.api(http, "/workspace")
@@ -251,7 +366,7 @@ class ReconcileHTTPTest(unittest.TestCase):
             self.assertEqual(pool["records"][-1]["metric"], "inbound_actual")
 
     def test_inventory_upgrade_keeps_evidence_and_uses_month_end_cutoff(self):
-        from sop.reconcile_engine import METRICS
+        from sop.reconcile_engine import FORMULAS, METRICS
         with self.running() as (http, store):
             pool = self.api(http, "/workspace")
             old_metrics = {"closing_stock": "期末库存", "opening_stock": "期初库存", "transit": "在途车辆",
@@ -263,7 +378,7 @@ class ReconcileHTTPTest(unittest.TestCase):
                              (json.dumps({"metrics":old_metrics, "formulas":old_formulas}),))
             pool = self.api(http, "/workspace")
             self.assertEqual(pool["metrics"], {**METRICS, "custom_arrival": "自定义到货", "custom_stock":"月末库存（历史）"})
-            self.assertEqual(set(pool["formulas"]), {"supply_gap","custom_free"})
+            self.assertEqual(set(pool["formulas"]), set(FORMULAS) | {"custom_free"})
             self.assertEqual(pool["formulas"]["custom_free"]["terms"], ["+monthly_stock", "+sop_plan"])
             source = {"name":"旧库存表", "type":"text", "raw_text":"期末库存 37，在途 5"}
             pool = self.api(http, "/workspace/restore", {"revision":pool["revision"], "imports":[{
@@ -357,7 +472,7 @@ class ReconcileHTTPTest(unittest.TestCase):
             self.assertIn("期末库存存在差额", [r[0] for r in book["异常"].values])
             book.close()
             pool = self.api(http, "/workspace")
-            self.assertEqual(set(pool["formulas"]), {"supply_gap"})
+            self.assertEqual(set(pool["formulas"]), set(FORMULAS))
             self.assertIn("monthly_stock", pool["metrics"])
             self.assertTrue(any(r["metric"] == "monthly_stock" and r["status"] == "confirmed" for r in pool["records"]))
 
