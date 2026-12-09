@@ -34,12 +34,14 @@ const detail = {id:'round', name:'11月对账', start_month:'2026-11', end_month
   result:{groups:[], issues:[{id:'issue', title:'差异', detail:'测试差异', record_ids:[]}]},
 };
 const page = createReconcilePage({host, api:async url => url.endsWith('/round') ? detail :
-  {rounds:[{id:'round',name:'11月对账'}], snapshots:[], current_month:'2026-11', metrics:detail.metrics},
+  {rounds:[{id:'round',name:'11月对账',start_month:'2026-11',end_month:'2026-11'}], snapshots:[], current_month:'2026-11', metrics:detail.metrics},
   serviceFetch:async()=>{throw new Error('Unexpected download');}, openDialog(){}, closeDialog(){},
   toast(message){throw new Error(message);}, esc:value=>String(value??''), fmt:value=>String(value??'—'),
   dateText:value=>value, isActive:()=>true, getOwner:()=>'', canWrite:()=>true, rememberOwner(){}});
 const click = async (rec, id='') => listeners.click({target:{closest:()=>({dataset:{rec,id}})}});
 await page.load();
+assert.doesNotMatch(markup, /新建批次|对账批次/);
+assert.match(markup, /data-rec-change="month"/);
 assert.match(markup, /data-rec="export"/,'Export is available before entering results.');
 assert.ok(markup.indexOf('异常核对') < markup.indexOf('对账结果'),'Exceptions precede final results.');
 await click('view','records');

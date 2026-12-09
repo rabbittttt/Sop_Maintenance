@@ -113,9 +113,9 @@ class Reconciliation:
     def _round(self, round_id, body=None):
         row = self.db.execute("SELECT * FROM reconcile_rounds WHERE id=?", (round_id,)).fetchone()
         if not row:
-            raise ValidationError("对账轮次不存在。")
+            raise ValidationError("对账记录不存在。")
         if body is not None and (type(body.get("revision")) is not int or body["revision"] != row["revision"]):
-            raise ConflictError([{"round_id": round_id, "revision": row["revision"], "reason": "对账轮次已更新，请重新读取。"}])
+            raise ConflictError([{"round_id": round_id, "revision": row["revision"], "reason": "对账资料已更新，请重新读取。"}])
         return dict(row)
 
     def _baseline(self, row):
@@ -230,16 +230,29 @@ class Reconciliation:
                         (round_id, revision, action, _encode(details), now, owner))
 
     def create(self, body):
-        name, owner = text_field(body.get("name"), "轮次名称", 120), _owner(body)
         start, end = validate_month(body.get("start_month")), validate_month(body.get("end_month"))
+        reuse = body.get("reuse_period") is True
+        name = (start if start == end else f"{start} 至 {end}") if reuse else text_field(body.get("name"), "轮次名称", 120)
+        owner = _owner(body)
         if not name or not 1 <= len(month_range(start, end)) <= 60:
             raise ValidationError("请填写轮次名称，并选择有效的月份范围（最长 60 个月）。")
         snapshot_id = self._snapshot_id(body.get("snapshot_id"))
         round_id = uuid4().hex
+        def existing_period():
+            return self.db.execute("""SELECT id FROM reconcile_rounds WHERE start_month <= ? AND end_month >= ?
+                ORDER BY (start_month=? AND end_month=?) DESC, created_at DESC, rowid DESC LIMIT 1""",
+                (start, end, start, end)).fetchone() if reuse else None
+
         with self.store.lock:
+            existing = existing_period()
+            if existing:
+                return {"id": existing["id"]}
             baseline = capture_baseline(self.store, start, end, snapshot_id)
             now = stamp(self.store.clock())
             with self._transaction():
+                existing = existing_period()
+                if existing:
+                    return {"id": existing["id"]}
                 self.db.execute("INSERT INTO reconcile_rounds VALUES (?,?,?,?,?,?,?,?,?,?)", (
                     round_id, name, start, end, 1, 1, baseline["captured_at"], now, owner, snapshot_id))
                 self.db.execute("INSERT INTO reconcile_rules VALUES (?,?)", (round_id, _encode(self._rules(""))))
@@ -436,7 +449,7 @@ class Reconciliation:
                         record_ids.append(candidate["id"])
                         added += 1
             if self.db.execute("SELECT COUNT(*) FROM reconcile_records WHERE round_id=?", (round_id,)).fetchone()[0] > 2 * MAX_RECORDS:
-                raise ValidationError("本轮记录已超过 20,000 条，请另建一轮。")
+                raise ValidationError("当前对账期间最多可保存 20,000 条记录。")
             if imported_ids or added:
                 revision = row["revision"] + 1
                 self.db.execute("UPDATE reconcile_rounds SET revision=? WHERE id=?", (revision, round_id))

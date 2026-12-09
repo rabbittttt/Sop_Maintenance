@@ -66,7 +66,7 @@ def workbook_bytes(detail):
              row["location"], row["batch"], {"total": "合计", "detail": "明细"}.get(row["scope"]), sources.get(row["source_id"]),
              row["source_ref"], row["original_text"], row["id"]) for row in detail["records"]),
            [12, 34, 24, 18, 16, 10, 18, 14, 18, 18, 12, 28, 40, 56, 40])
-    _table(workbook, "对账基准", ["轮次", "开始月份", "结束月份", "基准时间", "快照编号", "基准版本", "记录修订", "创建人"],
+    _table(workbook, "对账基准", ["对账记录", "开始月份", "结束月份", "基准时间", "快照编号", "基准版本", "记录修订", "创建人"],
            [tuple(detail[key] for key in ("name", "start_month", "end_month", "baseline_at", "snapshot_id",
                                           "baseline_version", "revision", "owner"))], [32, 16, 16, 30, 14, 14, 14, 26])
     buffer = BytesIO()

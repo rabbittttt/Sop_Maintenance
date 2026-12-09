@@ -125,6 +125,15 @@ class ReconcileHTTPTest(unittest.TestCase):
                 self.assertEqual({g["values"]["inbound_actual"] for g in groups}, {expected})
                 self.assertEqual(len(groups), 2)
 
+    def test_import_reuses_existing_period_and_retains_older_records(self):
+        with self.running() as (http, _):
+            body = {"start_month": "2026-11", "end_month": "2026-12", "reuse_period": True}
+            first = self.api(http, body=body)["id"]
+            self.assertEqual(self.api(http, body={**body, "end_month": "2026-11"})["id"], first)
+            existing = self.api(http, body={**body, "name": "旧版核对", "reuse_period": False, "end_month": "2026-11"})["id"]
+            self.assertEqual(self.api(http, body={**body, "end_month": "2026-11"})["id"], existing)
+            self.assertEqual({r["id"] for r in self.api(http)["rounds"]}, {existing, first})
+
     def test_defaults_can_be_saved_before_first_round(self):
         with self.running() as (http, _):
             index = self.api(http)
