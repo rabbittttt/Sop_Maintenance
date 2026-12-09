@@ -1,6 +1,7 @@
 /** Conservative, browser-local evidence extraction. Never confirms a candidate. */
 const LABELS = Object.freeze({
-  locked_orders: '交车锁单量', sop_plan: 'SOP计划量', demand_plan: '要货计划', supply_plan: '供应计划',
+  locked_orders: '交车锁单量', sop_plan: 'SOP计划量', demand_plan: '要货计划', rep_forecast: '计划代表预测销量',
+  supply_plan: '供应计划', supply_actual: '实际供应量',
   transit: '在途量', inbound_forecast: '预计入库', inbound_actual: '实际入库量',
   opening_stock: '期初库存', closing_stock: '期末库存', adjustments: '库存调整',
 });
@@ -28,7 +29,9 @@ const fieldMatchers = {
 const metricRules = [
   ['sop_plan', /S\s*&?\s*OP\s*(?:计划(?:量)?|数量|量)/i],
   ['locked_orders', /交车锁单(?:量|数)?|锁单(?:量|数)?/],
-  ['demand_plan', /要货计划|计划要货|计划销量/],
+  ['rep_forecast', /计划代表(?:的)?(?:预测销量|销量预测|预测销售量)/],
+  ['demand_plan', /要货计划|计划要货|官方(?:销量预测|预测销量)|计划销量/],
+  ['supply_actual', /实际供应(?:量)?|供应实绩|实际供货(?:量)?|供货实绩|已供应|已供货/],
   ['supply_plan', /供应计划|供货计划|计划供应|计划供货|预计供应|预计供货|供应承诺|可供应|排产计划|计划排产|排产|供应量|供货量|供应|供货/],
   ['transit', /在途(?:数量|车辆|量)?/],
   ['opening_stock', /期初库存|周初库存|月初库存|初始库存|期初/],
@@ -43,7 +46,7 @@ function metricFrom(value, labels = LABELS) {
   if (Object.hasOwn(labels, text)) return text;
   const exact = Object.entries(labels).find(([, label]) => text === label);
   if (exact) return exact[0];
-  if (/销量预测|销售预测|预测销量|预计销量/.test(text)) return '';
+  if (/销量预测|销售预测|预测销量|预计销量/.test(text) && !/计划代表|官方/.test(text)) return '';
   for (const [key, pattern] of metricRules) if (pattern.test(text)) {
     if (['inbound_actual', 'locked_orders'].includes(key) && /预计|计划|预测|拟|承诺|目标|待|将/.test(text)) return key === 'inbound_actual' && /预计|计划|预测|预估/.test(text) ? 'inbound_forecast' : '';
     return key;
@@ -63,7 +66,7 @@ function contextDate(context) {
   return match ? dateParts(match[1], match[2], match[3]) : null;
 }
 function periodFrom(value, context = {}) {
-  const result = { period: '', granularity: context.granularity || 'week', warnings: [] };
+  const result = { period: '', granularity: 'month', warnings: [] };
   if (value instanceof Date && !Number.isNaN(+value)) value = iso(value);
   const text = clean(value);
   if (!text) return result;
@@ -71,44 +74,48 @@ function periodFrom(value, context = {}) {
   // ISO weeks have an explicit, well-defined Monday. Bare W43 needs the supplied year.
   match = text.match(/(?:(\d{4})\s*[-年/]?\s*)?[Ww](\d{1,2})(?!\d)/);
   if (match) {
-    const asOf = contextDate(context), year = match[1] ? +match[1] : asOf?.getUTCFullYear();
+    const asOf = contextDate(context), year = match[1] ? +match[1] : asOf?.getUTCFullYear() || Number(context.currentMonth?.slice(0, 4));
     if (!year || +match[2] < 1 || +match[2] > 53) return { ...result, warnings: ['周编号缺少年份或超出范围；请补全周期'] };
     const start = monday(new Date(Date.UTC(year, 0, 4))); start.setUTCDate(start.getUTCDate() + (+match[2] - 1) * 7);
     const thursday = new Date(start); thursday.setUTCDate(thursday.getUTCDate() + 3);
     if (thursday.getUTCFullYear() !== year) return { ...result, warnings: ['该年份不存在此 ISO 周；请核对'] };
     return { period: iso(start), granularity: 'week', warnings: match[1] ? [] : ['周编号年份来自资料截止日期，请确认'] };
   }
-  if (/(?:第?\d+周|周一|周二|周三|周四|周五|周六|周日|周末|月底|月初|旬)/.test(text) && !/本周|下周|上周/.test(text)) {
-    return { ...result, warnings: ['周次/旬/月底表述不能唯一确定周期，请手动补全'] };
+  if (/(?:第?\d+周|周[一二三四五六日末]|[上中下]旬|上半月|下半月|月中)/.test(text) && !/本周|下周|上周/.test(text)) {
+    return { ...result, granularity:'week', warnings: ['原资料为月内分段，需复核月度数量'] };
   }
-  match = text.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})(?:日|号)?(?!\d)/);
+  match = text.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})(?:日|号)?(?!\d|辆|台|单)/)
+    || text.match(/^(19\d{2}|20\d{2}|21\d{2})(\d{2})(\d{2})$/);
   if (match) {
     const date = dateParts(match[1], match[2], match[3]);
     if (!date) return { ...result, warnings: ['日期无效，请核对'] };
-    const grain = context.granularity || (/周|week/i.test(text) ? 'week' : 'day');
-    if (/\d\s*(?:~|～|至|—)\s*\d/.test(text)) result.warnings.push('检测到日期范围，请核对所选周期覆盖范围');
-    if (grain === 'month') return { period: iso(date).slice(0, 7), granularity: grain, warnings: ['完整日期按所选月粒度归属，请确认'] };
+    const grain = /周|week/i.test(text) ? 'week' : 'day';
+    if (/\d\s*(?:日|号)?\s*(?:~|～|至|—)\s*\d/.test(text)) {
+      return {...result, granularity:'range', warnings:['检测到日期范围，请核对所属月与数量。']};
+    }
     if (grain === 'week') result.warnings.push('明确日日期按所选周粒度归属到周一，请确认此数量确为整周口径（即使原日期恰为周一）');
     return { period: iso(grain === 'week' ? monday(date) : date), granularity: grain, warnings: result.warnings };
   }
-  match = text.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})(?:月)?(?!\d)/);
+  match = text.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})(?:月)?(?!\d)/)
+    || text.match(/^(19\d{2}|20\d{2}|21\d{2})(0[1-9]|1[0-2])$/);
   if (match) {
     if (+match[2] < 1 || +match[2] > 12) return { ...result, warnings: ['月份无效，请核对'] };
     return { period: `${match[1]}-${String(+match[2]).padStart(2, '0')}`, granularity: 'month', warnings: [] };
   }
   const asOf = contextDate(context);
-  match = text.match(/(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})(?:日|号)?(?!\d)/);
+  const year = asOf?.getUTCFullYear() || Number(context.currentMonth?.slice(0, 4));
+  const yearHint = asOf ? '年份取自资料截止日期，请核对' : '年份取自当前业务年度，请核对';
+  match = text.match(/(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})(?:日|号)?(?!\d|辆|台|单)/);
   if (match) {
-    if (!asOf) return { ...result, warnings: ['日期缺少年份；请设置资料截止日期或补全日期'] };
-    const date = dateParts(asOf.getUTCFullYear(), match[1], match[2]);
+    if (!year) return { ...result, warnings: ['日期缺少年份，请补全日期'] };
+    const date = dateParts(year, match[1], match[2]);
     if (!date) return { ...result, warnings: ['日期无效，请核对'] };
-    const grain = context.granularity || 'day';
-    return { period: grain === 'month' ? iso(date).slice(0, 7) : iso(grain === 'week' ? monday(date) : date), granularity: grain, warnings: ['日期年份来自资料截止日期，请确认（跨年时尤其注意）', ...(grain === 'week' ? ['明确日日期按所选周粒度归属到周一，请确认此数量确为整周口径'] : [])] };
+    return { period: iso(date), granularity: 'day', warnings: [yearHint] };
   }
   match = text.match(/(\d{1,2})月/);
   if (match) {
-    if (!asOf || +match[1] < 1 || +match[1] > 12) return { ...result, warnings: ['月份缺少年份或无效，请补全'] };
-    return { period: `${asOf.getUTCFullYear()}-${String(+match[1]).padStart(2, '0')}`, granularity: 'month', warnings: ['月份年份来自资料截止日期，请确认'] };
+    if (!year || +match[1] < 1 || +match[1] > 12) return { ...result, warnings: ['月份缺少年份或无效，请补全'] };
+    return { period: `${year}-${String(+match[1]).padStart(2, '0')}`, granularity: 'month', warnings: [yearHint] };
   }
   match = text.match(/本周|下周|上周|本月|下月|上月|今天|今日|明天|明日|昨天|昨日/);
   if (match) {
@@ -123,6 +130,7 @@ function periodFrom(value, context = {}) {
 }
 function looksLikePeriod(value) {
   const text = clean(value);
+  if (/^(?:19|20|21)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])?$/.test(text)) return true;
   return /^\s*(?:(?:\d{4}[-/.年])?\d{1,2}(?:[-/.月]\d{1,2}(?:日|号)?)?|(?:\d{4}[-年/]?)?[Ww]\d{1,2}|\d{1,2}月|本周|下周|本月|下月)(?:月|周|\s*\(.*\))?\s*$/.test(text) && /[-/.年月周w]/i.test(text);
 }
 function parseQuantity(value, metric) {
@@ -139,7 +147,7 @@ function parseQuantity(value, metric) {
 function candidate(context, fields = {}) {
   const record = {
     id: uid(), sourceId: context.sourceId || '', sourceRef: '', model: clean(context.model), variant: '',
-    location: clean(context.location), period: '', granularity: context.granularity || 'week', metric: context.metric || '',
+    location: clean(context.location), period: '', granularity: 'month', metric: context.metric || '',
     quantity: null, batch: '', scope: context.scope === 'total' ? 'total' : 'detail', status: 'pending', warnings: [], originalText: '', ...fields,
   };
   record.warnings = unique([
@@ -172,7 +180,11 @@ export async function readWorkbook(file) {
         if (cell?.t === 'e') value = cell.w || '#ERROR';
         if (typeof value === 'number' && cell.z && XLSX.SSF?.is_date?.(cell.z)) {
           const parts = XLSX.SSF.parse_date_code(value, { date1904: !!workbook.Workbook?.WBProps?.date1904 });
-          if (parts) value = `${String(parts.y).padStart(4, '0')}-${String(parts.m).padStart(2, '0')}-${String(parts.d).padStart(2, '0')}`;
+          if (parts) {
+            const month = String(parts.y).padStart(4, '0') + '-' + String(parts.m).padStart(2, '0');
+            const format = cell.z.replace(/"[^"]*"|\[[^\]]*\]|\\./g, '');
+            value = /m/i.test(format) && !/[dhs]/i.test(format) ? month : month + '-' + String(parts.d).padStart(2, '0');
+          }
         }
         row.push(value);
       }
@@ -267,6 +279,10 @@ export function extractRows(rows, mapping = {}, context = {}) {
       if (results.length >= 20000) throw new Error('本次映射将产生超过 20,000 条候选，请按月份或车型拆分工作表后导入；本次未返回部分结果。');
       const warnings = [...rowWarnings];
       const period = periodFrom(mapping.layout === 'wide' ? headers[c] : periodValue, context);
+      if (period.granularity === 'day' && mapping.layout === 'long' && /^(?:月份|月度|month)$/i.test(clean(headers[columns.period]))) {
+        period.granularity = 'month';
+        period.period = period.period.slice(0, 7);
+      }
       const quantity = parseQuantity(Number.isInteger(c) ? row[c] : null, metric);
       const quantityAddress = Number.isInteger(c) ? `${columnLabel(c)}${r + 1}` : '';
       if (formulaCells.has(quantityAddress)) warnings.push('数量来自工作簿保存的公式缓存；未重新计算，请核对原表');
@@ -343,7 +359,8 @@ export function extractText(text, context = {}) {
       const segment = segments[segmentIndex], localModels = namedModels(segment);
       const model = localModels.length === 1 ? localModels[0] : localModels.length ? '' : lineModels.length === 1 ? lineModels[0] : clean(context.model);
       const localPeriod = periodFrom(segment, context);
-      const resolvedPeriod = localPeriod.period || localPeriod.warnings.length ? localPeriod : linePeriodSafe && linePeriod.period ? linePeriod : periodFrom(context.period || '', context);
+      const resolvedPeriod = localPeriod.period || localPeriod.warnings.length ? localPeriod :
+        linePeriodSafe && (linePeriod.period || linePeriod.warnings.length) ? linePeriod : periodFrom(context.period || '', context);
       const hits = allMetricHits(segment, context.metrics);
       const baseWarnings = [...resolvedPeriod.warnings];
       const variant = segment.match(/配置\s*[:：]\s*([^\s，,；;。]+)/)?.[1] || '';
@@ -371,7 +388,7 @@ export function extractText(text, context = {}) {
         let metric = hit.metric;
         const warnings = [...baseWarnings];
         const prefixPeriod = periodFrom(prefix, context);
-        const hitPeriod = prefixPeriod.period ? prefixPeriod : linePeriodSafe ? resolvedPeriod : { period: '', granularity: context.granularity || 'week', warnings: ['同一行包含多个日期且当前数值周期不明确，请手动归属'] };
+        const hitPeriod = prefixPeriod.period ? prefixPeriod : linePeriodSafe ? resolvedPeriod : { period: '', granularity: 'month', warnings: ['同一行包含多个日期且当前数值周期不明确，请手动归属'] };
         warnings.push(...hitPeriod.warnings);
         const planned = /预计|计划|预测|预估|拟|承诺|目标|待|将/.test(prefix) || /^(?:入库|出库|销量|销售量)\s*(?:预计|计划|预测|目标)/.test(fragment);
         if (['inbound_actual', 'locked_orders'].includes(metric) && planned) {

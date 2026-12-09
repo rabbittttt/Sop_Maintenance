@@ -89,13 +89,13 @@ def open_workbench(url):
 
 
 def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=None,
-                 source_refresh=None, plan_roundtrip=None, gateway=None, console_user=None):
+                 source_refresh=None, plan_roundtrip=None, gateway=None, console_user=None, reconciliation=None):
     plan_export = plan_export or PlanExport()
     frame_origin = os.environ.get("SOP_PARENT_ORIGIN", "")
     if frame_origin:
         frame_origin = canonical_origin(frame_origin)
     roundtrip_lock = threading.Lock()
-    reconcile_service_instance = None
+    reconcile_service_instance = reconciliation
 
     def reconcile_service():
         nonlocal reconcile_service_instance
@@ -168,6 +168,20 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             parts = path.removeprefix("/api/reconcile").strip("/").split("/") if path != "/api/reconcile" else []
             if not parts:
                 self._json(service.index())
+            elif len(parts) >= 2 and parts[0] == "weekly":
+                report = service.weekly(parts[1])
+                if len(parts) == 2:
+                    self._json(report)
+                elif report and len(parts) == 3 and parts[2] in {"export", "summary"}:
+                    self._reconcile_result_download(report, parts[2])
+                elif report and len(parts) in (4, 5) and parts[2] == "sources" and (
+                        len(parts) == 4 or parts[4] == "download") and any(s["id"] == parts[3] for s in report["sources"]):
+                    if len(parts) == 4:
+                        self._json(service.source("workspace", parts[3]))
+                    else:
+                        self._reconcile_download(*service.source("workspace", parts[3], download=True))
+                else:
+                    self._json({"error": "对账结果或资料不存在。"}, 404)
             elif parts == ["shared"]:
                 self._json(service.shared())
             elif len(parts) == 2 and parts[0] == "shared":
@@ -175,13 +189,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             elif len(parts) == 1:
                 self._json(service.detail(parts[0]))
             elif len(parts) == 2 and parts[1] in {"export", "summary"}:
-                from sop.reconcile_export import summary_bytes, workbook_bytes
                 detail = service.detail(parts[0], include_baseline=True)
-                if parts[1] == "export":
-                    self._reconcile_download("SOP资料对账.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                             workbook_bytes(detail))
-                else:
-                    self._reconcile_download("SOP对账摘要.txt", "text/plain; charset=utf-8", summary_bytes(detail))
+                self._reconcile_result_download(detail, parts[1])
             elif len(parts) in (3, 4) and parts[1] == "sources":
                 if len(parts) == 3:
                     self._json(service.source(parts[0], parts[2]))
@@ -191,6 +200,14 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     self._json({"error": "接口不存在。"}, 404)
             else:
                 self._json({"error": "接口不存在。"}, 404)
+
+        def _reconcile_result_download(self, detail, kind):
+            from sop.reconcile_export import summary_bytes, workbook_bytes
+            if kind == "export":
+                self._reconcile_download("SOP资料对账.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                         workbook_bytes(detail))
+            else:
+                self._reconcile_download("SOP对账摘要.txt", "text/plain; charset=utf-8", summary_bytes(detail))
 
         def _reconcile_post(self, path, body):
             service = reconcile_service()
@@ -649,6 +666,16 @@ def main():
         source_refresh = SalesRefresh(store, root=ROOT)
         source_refresh.poll()  # Start the first one-minute stability window immediately.
         snapshot_backup = SnapshotBackup(store)
+        from sop.reconcile import Reconciliation
+        reconciliation = Reconciliation(store, ROOT)
+
+        def weekly_worker():
+            while not stop.is_set():
+                try:
+                    reconciliation.ensure_weekly()
+                except Exception:
+                    LOGGER.exception("Weekly reconciliation failed; will retry")
+                stop.wait(60)
 
         def daily_worker():
             while not stop.wait(8):
@@ -667,13 +694,15 @@ def main():
                     attempted = 0
                 stop.wait(1 if attempted else 8)
 
-        for name, target in (("daily-snapshot", daily_worker), ("snapshot-excel-backup", backup_worker)):
+        for name, target in (("daily-snapshot", daily_worker), ("snapshot-excel-backup", backup_worker),
+                             ("weekly-reconcile", weekly_worker)):
             worker = threading.Thread(target=target, name=name, daemon=True)
             worker.start()
             workers.append(worker)
         server.launch_mode = "gateway" if gateway else "console"
         server.RequestHandlerClass = make_handler(store, args.web_dir, args.port,
-                                                  snapshot_backup=snapshot_backup, source_refresh=source_refresh, gateway=gateway)
+                                                  snapshot_backup=snapshot_backup, source_refresh=source_refresh, gateway=gateway,
+                                                  reconciliation=reconciliation)
         print(f"\nSOP管理已就绪：{url}\n保持此窗口打开；关闭窗口或按 Ctrl+C 即停止。\n关闭浏览器页面不会停止工作台。\n", flush=True)
         if args.open_browser:
             threading.Thread(target=open_workbench, args=(url,), name="open-browser", daemon=True).start()

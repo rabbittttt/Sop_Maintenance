@@ -26,22 +26,22 @@ const host = {
     return [...selector.matchAll(/data-rec="([^"]+)"/g)].map(match => controls.get(match[1])).filter(Boolean);
   },
 };
-const detail = {id:'round', name:'11月对账', start_month:'2026-11', end_month:'2026-11',
+const detail = {id:'workspace', name:'当前资料', months:['2026-11'],
   sources:[{id:'source', type:'excel', name:'资料.xlsx', owner:'测试', created_at:'2026-11-17'}],
   targets:[{id:'model', label:'智界 R7 2027款'}], metrics:{sop_plan:'SOP计划量'},
   records:Array.from({length:101}, (_,i) => ({id:'record-'+i, source_id:'source', target_id:'model',
     metric:'sop_plan', period:'2026-11', quantity:100, status:'pending', confirmation_errors:[]})),
   result:{groups:[], issues:[{id:'issue', title:'差异', detail:'测试差异', record_ids:[]}]},
 };
-const page = createReconcilePage({host, api:async url => url.endsWith('/round') ? detail :
-  {rounds:[{id:'round',name:'11月对账',start_month:'2026-11',end_month:'2026-11'}], snapshots:[], current_month:'2026-11', metrics:detail.metrics},
+const page = createReconcilePage({host, api:async url => url.endsWith('/workspace') ? detail :
+  {rounds:[], weekly_results:[{week_of:'2026-11-16'}], current_month:'2026-11', current_date:'2026-11-17'},
   serviceFetch:async()=>{throw new Error('Unexpected download');}, openDialog(){}, closeDialog(){},
   toast(message){throw new Error(message);}, esc:value=>String(value??''), fmt:value=>String(value??'—'),
   dateText:value=>value, isActive:()=>true, getOwner:()=>'', canWrite:()=>true, rememberOwner(){}});
 const click = async (rec, id='') => listeners.click({target:{closest:()=>({dataset:{rec,id}})}});
 await page.load();
-assert.doesNotMatch(markup, /新建批次|对账批次/);
-assert.match(markup, /data-rec-change="month"/);
+assert.doesNotMatch(markup, /新建批次|data-rec-change="month"/);
+assert.match(markup, /2026-11-16 周报/);
 assert.match(markup, /data-rec="export"/,'Export is available before entering results.');
 assert.ok(markup.indexOf('异常核对') < markup.indexOf('对账结果'),'Exceptions precede final results.');
 await click('view','records');

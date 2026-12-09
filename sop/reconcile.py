@@ -16,6 +16,7 @@ from uuid import uuid4
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
 from .reconcile_baseline import capture_baseline
 from .reconcile_engine import FORMULAS, METRICS, reconcile, validate_record
+from .reconcile_weekly import live_baseline, record_months, seed_workspace
 from .source_rules import normalize_generation
 from .store import ConflictError, ValidationError, month_range, stamp, text_field as store_text_field, validate_month
 
@@ -83,6 +84,9 @@ class Reconciliation:
                 );
                 CREATE INDEX IF NOT EXISTS reconcile_records_round ON reconcile_records(round_id);
                 CREATE TABLE IF NOT EXISTS reconcile_rules (round_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS reconcile_weekly_results (
+                    week_of TEXT PRIMARY KEY, created_at TEXT NOT NULL, months TEXT NOT NULL, payload TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS reconcile_audit (
                     round_id TEXT NOT NULL, revision INTEGER NOT NULL, action TEXT NOT NULL,
                     payload TEXT NOT NULL, created_at TEXT NOT NULL, owner TEXT NOT NULL,
@@ -103,11 +107,15 @@ class Reconciliation:
 
     def index(self):
         with self.store.lock:
-            rounds = [dict(row) for row in self.db.execute("SELECT * FROM reconcile_rounds ORDER BY created_at DESC, rowid DESC")]
+            rounds = [dict(row) for row in self.db.execute("SELECT * FROM reconcile_rounds WHERE id!='workspace' ORDER BY created_at DESC, rowid DESC")]
+            weekly = [{**dict(row), "months": json.loads(row["months"])} for row in self.db.execute(
+                "SELECT week_of AS id,week_of,created_at,months FROM reconcile_weekly_results ORDER BY week_of DESC")]
             snapshots = [dict(row) for row in self.db.execute(
                 "SELECT id,label,cutoff_at AS cutoff FROM snapshots ORDER BY cutoff_at DESC, id DESC")]
             defaults = self._rules("")
-            return {"rounds": rounds, "snapshots": snapshots, "current_month": self.store.clock().strftime("%Y-%m"),
+            today = stamp(self.store.clock())[:10]
+            return {"rounds": rounds, "snapshots": snapshots, "current_month": today[:7], "current_date": today,
+                    "weekly_results": weekly, "latest_weekly": weekly[0] if weekly else None,
                     **defaults, "defaults_revision": _digest(defaults)}
 
     def _round(self, round_id, body=None):
@@ -124,7 +132,47 @@ class Reconciliation:
 
     def _rules(self, round_id):
         row = self.db.execute("SELECT payload FROM reconcile_rules WHERE round_id=?", (round_id,)).fetchone()
-        return json.loads(row[0]) if row else {"metrics": METRICS, "formulas": FORMULAS}
+        rules = json.loads(row[0]) if row else {"metrics": {}, "formulas": dict(FORMULAS)}
+        return {**rules, "metrics": {**METRICS, **rules["metrics"]}}
+
+    def _ensure_workspace(self):
+        if not self.db.execute("SELECT 1 FROM reconcile_rounds WHERE id='workspace'").fetchone():
+            with self._transaction():
+                if not self.db.execute("SELECT 1 FROM reconcile_rounds WHERE id='workspace'").fetchone():
+                    seed_workspace(self, stamp(self.store.clock()))
+
+    def _workspace_baseline(self):
+        with self.store.lock:
+            self._ensure_workspace()
+            return live_baseline(self, self._records("workspace"), stamp(self.store.clock())[:7])
+
+    def ensure_weekly(self):
+        """Publish once per local week, including after a service restart."""
+        with self.store.lock:
+            now = stamp(self.store.clock())
+            today = date.fromisoformat(now[:10])
+            week = (today - timedelta(days=today.weekday())).isoformat()
+            if self.db.execute("SELECT 1 FROM reconcile_weekly_results WHERE week_of=?", (week,)).fetchone():
+                return
+            detail = self.detail("workspace", include_baseline=True, first_month=now[:7])
+            sources = {r["source_id"] for r in detail["records"]}
+            frozen = {**detail, "id": week, "week_of": week, "created_at": now,
+                      "name": week + " 周对账",
+                      "sources": [s for s in detail["sources"] if s["id"] in sources]}
+            self.db.execute("INSERT OR IGNORE INTO reconcile_weekly_results VALUES (?,?,?,?)",
+                            (week, now, _encode(frozen["months"]), _encode(frozen)))
+
+    def weekly(self, key):
+        with self.store.lock:
+            if key == "latest":
+                row = self.db.execute("SELECT payload FROM reconcile_weekly_results ORDER BY week_of DESC LIMIT 1").fetchone()
+            else:
+                row = self.db.execute("SELECT payload FROM reconcile_weekly_results WHERE week_of=?", (key,)).fetchone()
+            if row:
+                return json.loads(row["payload"])
+            if key != "latest":
+                raise ValidationError("周对账结果不存在。")
+            return None
 
     def update_rules(self, round_id, body):
         owner = _owner(body)
@@ -190,12 +238,18 @@ class Reconciliation:
         return [self._canonical_record(json.loads(row[0])) for row in self.db.execute(
             "SELECT payload FROM reconcile_records WHERE round_id=? ORDER BY rowid", (round_id,))]
 
-    def detail(self, round_id, *, include_baseline=False):
+    def detail(self, round_id, *, include_baseline=False, first_month=None):
         with self.store.lock:
+            if round_id == "workspace":
+                self._ensure_workspace()
             row = self._round(round_id)
-            baseline = self._baseline(row)
             rules = self._rules(round_id)
             records = self._records(round_id)
+            if first_month:
+                records = [r for r in records if r["granularity"] == "month" and r["period"] >= first_month]
+            current = stamp(self.store.clock())[:7]
+            baseline = live_baseline(self, records, current) if round_id == "workspace" else self._baseline(row)
+            row["baseline_at"] = baseline["captured_at"]
             sources = [dict(item) for item in self.db.execute("""
                 SELECT id,name,type,created_at,as_of,owner,previous_id,content IS NOT NULL AS has_file
                 FROM reconcile_sources WHERE round_id=? ORDER BY rowid DESC
@@ -203,10 +257,14 @@ class Reconciliation:
         labels = {t["id"]: t["label"] for t in baseline["targets"]}
         candidates = [{**r, "model": labels.get(r["target_id"], r["model"])} for r in records]
         result = reconcile(baseline["records"] + candidates, rules["metrics"], rules["formulas"])
+        months = sorted({g["period"] for g in result["groups"]} | record_months(records))
         issue_record_ids = {rid for issue in result["issues"] for rid in issue["record_ids"]}
         review = [{**record, "confirmation_errors": self._confirmation_errors(candidate, row, rules["metrics"])}
                   if record["status"] != "confirmed" else record for record, candidate in zip(records, candidates)]
-        return {**row, "sources": sources, "records": (baseline["records"] + records if include_baseline else review),
+        if round_id == "workspace":
+            row.pop("start_month")
+            row.pop("end_month")
+        return {**row, "months": months, "sources": sources, "records": (baseline["records"] + records if include_baseline else review),
                 "targets": [{key: t[key] for key in ("id", "label", "level")} for t in baseline["targets"]],
                 "result": result, "baseline_count": len(baseline["records"]), **rules,
                 "baseline_records": [r for r in baseline["records"] if r["id"] in issue_record_ids]}
@@ -239,7 +297,7 @@ class Reconciliation:
         snapshot_id = self._snapshot_id(body.get("snapshot_id"))
         round_id = uuid4().hex
         def existing_period():
-            return self.db.execute("""SELECT id FROM reconcile_rounds WHERE start_month <= ? AND end_month >= ?
+            return self.db.execute("""SELECT id FROM reconcile_rounds WHERE id!='workspace' AND start_month <= ? AND end_month >= ?
                 ORDER BY (start_month=? AND end_month=?) DESC, created_at DESC, rowid DESC LIMIT 1""",
                 (start, end, start, end)).fetchone() if reuse else None
 
@@ -261,6 +319,8 @@ class Reconciliation:
         return {"id": round_id}
 
     def update_baseline(self, round_id, body):
+        if round_id == "workspace":
+            raise ValidationError("资料池直接读取当前 SOP 数据。")
         owner, snapshot_id = _owner(body), self._snapshot_id(body.get("snapshot_id"))
         with self.store.lock:
             row = self._round(round_id, body)
@@ -423,9 +483,10 @@ class Reconciliation:
                 raise ValidationError("请选择文件或粘贴消息原文。")
             prepared.append((source, item["records"]))
         now = stamp(self.store.clock())
+        live = self._workspace_baseline() if round_id == "workspace" else None
         with self._transaction():
             row = self._round(round_id, body)
-            targets, aliases = self._aliases(self._baseline(row))
+            targets, aliases = self._aliases(live or self._baseline(row))
             added, imported_ids, record_ids = 0, [], []
             for source, values in prepared:
                 existing = self.db.execute("SELECT id FROM reconcile_sources WHERE round_id=? AND fingerprint=?",
@@ -441,6 +502,8 @@ class Reconciliation:
                     imported_ids.append(source_id)
                 for value in values:
                     candidate = self._candidate(value, source_id, targets, aliases)
+                    if live is not None:
+                        self._monthly_input(candidate, value, body, now[:10], restore)
                     fingerprint = _digest({key: val for key, val in candidate.items() if key not in {"warnings", "target_id"}})
                     candidate.update(id=uuid4().hex, updated_at=now, updated_by=owner)
                     cursor = self.db.execute("INSERT OR IGNORE INTO reconcile_records VALUES (?,?,?,?,?)",
@@ -448,7 +511,7 @@ class Reconciliation:
                     if cursor.rowcount:
                         record_ids.append(candidate["id"])
                         added += 1
-            if self.db.execute("SELECT COUNT(*) FROM reconcile_records WHERE round_id=?", (round_id,)).fetchone()[0] > 2 * MAX_RECORDS:
+            if round_id != "workspace" and self.db.execute("SELECT COUNT(*) FROM reconcile_records WHERE round_id=?", (round_id,)).fetchone()[0] > 2 * MAX_RECORDS:
                 raise ValidationError("当前对账期间最多可保存 20,000 条记录。")
             if imported_ids or added:
                 revision = row["revision"] + 1
@@ -456,6 +519,38 @@ class Reconciliation:
                 self._audit(round_id, revision, "restore" if restore else "import",
                             {"sources": imported_ids, "records": record_ids}, now, owner)
         return {**self.detail(round_id), "added_records": added, "added_sources": len(imported_ids)}
+
+    @staticmethod
+    def _monthly_input(record, raw, body, today, restore):
+        month = record["period"]
+        if record["granularity"] != "month":
+            if restore:
+                record["warnings"].append("历史资料需要核对月度数量。")
+                return
+            raise ValidationError("请按自然月汇总资料后导入。")
+        if month:
+            validate_month(month)
+        day = raw.get("source_start_date")
+        if day:
+            try:
+                valid = date.fromisoformat(day).isoformat() == day and day[:7] == month
+            except (TypeError, ValueError):
+                valid = False
+            if not valid:
+                raise ValidationError("原始日期须为对应月份的有效日期。")
+            record["source_start_date"] = day
+        if not month or not (month < today[:7] or day and day < today):
+            return
+        past_metrics = {"inbound_actual": ("inbound_actual", "inbound_forecast"),
+                        "inbound_forecast": ("inbound_actual", "inbound_forecast"),
+                        "supply_plan": ("supply_actual", "supply_plan"), "supply_actual": ("supply_actual", "supply_plan")}
+        choices = past_metrics.get(record["metric"])
+        if choices:
+            decision = body.get("past_actuals")
+            if decision not in ("confirmed", "planned"):
+                raise ValidationError("请确认已发生期间的入库或供应数量为实绩，或保留为计划。")
+            record["metric"] = choices[0] if decision == "confirmed" else choices[1]
+            record["past_actuals"] = decision
 
     @staticmethod
     def _period_in_scope(record, row):
@@ -472,7 +567,10 @@ class Reconciliation:
     @classmethod
     def _confirmation_errors(cls, record, row, labels):
         errors = validate_record(record, labels)
-        if not errors and not cls._period_in_scope(record, row):
+        if row["id"] == "workspace":
+            if record["granularity"] != "month":
+                errors.append("请核对并填写自然月的数量。")
+        elif not errors and not cls._period_in_scope(record, row):
             errors.append("记录期间须完整落在本轮月份范围内。")
         return errors
 
@@ -481,9 +579,10 @@ class Reconciliation:
         if not isinstance(changes, list) or not 1 <= len(changes) <= MAX_RECORDS:
             raise ValidationError("请选择要更新的记录。")
         now = stamp(self.store.clock())
+        live = self._workspace_baseline() if round_id == "workspace" else None
         with self._transaction():
             row = self._round(round_id, body)
-            baseline = self._baseline(row)
+            baseline = live or self._baseline(row)
             targets = {target["id"]: target for target in baseline["targets"]}
             labels = self._rules(round_id)["metrics"]
             edits = []

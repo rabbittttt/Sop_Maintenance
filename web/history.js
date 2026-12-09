@@ -174,7 +174,7 @@ function renderSnapshot(detail) {
     <p>截点 ${dateText(snapshot.cutoff_at)} · 实际生成 ${dateText(snapshot.created_at)} · 历史只读</p></div>
     ${button('下载Excel备份','export-snapshot')}</div>
     <div class="table-scroll" tabindex="0" aria-label="快照计划明细"><table class="detail-table"><thead><tr>
-      <th>品牌 / 车型</th><th>版本</th><th>目标月</th><th>预测销量</th><th>SOP计划量</th><th>实际入库量</th><th>维护人</th><th>调整原因</th><th>调整说明</th>
+      <th>品牌 / 车型</th><th>版本</th><th>目标月</th><th>计划代表预测销量</th><th>SOP计划量</th><th>实际入库量</th><th>维护人</th><th>调整原因</th><th>调整说明</th>
     </tr></thead><tbody>${rows||'<tr><td colspan="9" class="empty-state">此截点暂无计划明细</td></tr>'}</tbody></table></div>
     <div class="table-footer">${esc(salesDate)}</div></div>`;
 }
@@ -196,7 +196,7 @@ async function compareSnapshots() {
   const result=$('#comparison-result');
   const response=await api(`/api/compare?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`);
   if(!result.isConnected||!$('#edit-dialog').open||$('#snapshot-left').value!==left||$('#snapshot-right').value!==right)return;
-  const fields={forecast:'预测销量',sop:'SOP计划量',actual_receipt:'实际入库量',owner:'维护人',reason:'调整原因',notes:'调整说明'};
+  const fields={forecast:'计划代表预测销量',sop:'SOP计划量',actual_receipt:'实际入库量',owner:'维护人',reason:'调整原因',notes:'调整说明'};
   const display=(field,value)=>{
     if(field==='actual_receipt')return value==null?'—':fmt(value);
     if(field==='forecast'||field==='sop')return value==null?'待维护':fmt(value);

@@ -82,7 +82,7 @@ def _event(row, catalog_at):
     else:
         product = catalog_at(row["recorded_at"], row["operation_id"]).get(row["product_id"], {})
         subject = product.get("name") or row["product_id"]
-    fields = {"plan": [("actual_receipt", "实际入库量"), ("sop", "SOP计划量"), ("forecast", "预测销量"), ("notes", "备注")],
+    fields = {"plan": [("actual_receipt", "实际入库量"), ("sop", "SOP计划量"), ("forecast", "计划代表预测销量"), ("notes", "备注")],
               "demand": [("quantity", "要货计划量")],
               "receipt": [("quantity", "实际入库量"), ("status", "结算状态"), ("source", "来源"), ("batch", "批次")]}
     changes = []

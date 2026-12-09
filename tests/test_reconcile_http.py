@@ -147,6 +147,8 @@ class ReconcileHTTPTest(unittest.TestCase):
 
     def test_editable_formulas_demand_and_export(self):
         with self.running() as (http, store):
+            store.save_plans({"owner": "计划代表", "changes": [{"product_id": "max", "month": "2026-11",
+                             "sop": 100, "forecast": 220, "revision": 0}]})
             model = next(p["model"] for p in store.read_sales()["products"] if p["id"] == "max")
             store.db.execute("INSERT INTO demand_plans VALUES (?,?,?,?,?,?,?,?)",
                              ("test", "智界", model, "2026-11", 0, 1, "测试", "2026-11-01"))
@@ -155,6 +157,8 @@ class ReconcileHTTPTest(unittest.TestCase):
             detail = self.api(http, path)
             group = next(g for g in detail["result"]["groups"] if g["values"]["demand_plan"] is not None)
             self.assertEqual(group["values"]["demand_plan"], 0)
+            self.assertEqual(group["values"]["rep_forecast"], 220)
+            self.assertEqual(group["values"]["sop_plan"], 100)
             self.assertIsNone(group["values"]["inbound_actual"])
             rules = {**detail["formulas"], "custom_difference": {
                 "label": "要货差额", "terms": ["+demand_plan", "-locked_orders"]}}
@@ -186,6 +190,77 @@ class ReconcileHTTPTest(unittest.TestCase):
             for directory in (self.orders, self.docs):
                 (directory / "小订及首销数据整理.XLSX").unlink()
             self.assertEqual(choices(), expected)
+
+    def test_workspace_accepts_multiple_months_and_freezes_once_per_week(self):
+        from sop.reconcile import Reconciliation
+
+        with self.running() as (http, store):
+            service = Reconciliation(store, self.root)
+            pool = self.api(http, "/workspace")
+            self.assertIsNone(self.api(http, "/weekly/latest"))
+            source = {"name": "滚动供应", "type": "text", "raw_text": "历史实绩及预测"}
+            records = [{**self.record("supply_plan", amount), "period": month, "source_ref": month}
+                       for month, amount in (("2026-10", 1), ("2026-11", 2), ("2027-03", 0))]
+            body = {"source": source, "records": records, "revision": pool["revision"]}
+            self.api(http, "/workspace/import", body, expected=400)
+            pool = self.api(http, "/workspace/import", {**body, "past_actuals": "confirmed"})
+            self.assertEqual(pool["months"], ["2026-10", "2026-11", "2027-03"])
+            self.assertFalse(any(g["period"] == "2027-03" for g in pool["result"]["groups"]))
+            self.assertEqual([r["metric"] for r in pool["records"]], ["supply_actual", "supply_plan", "supply_plan"])
+            pool = self.api(http, "/workspace/records", {"revision": pool["revision"],
+                "changes": [{"id": r["id"], "status": "confirmed"} for r in pool["records"]]})
+            self.assertEqual(pool["months"], ["2026-10", "2026-11", "2027-03"])
+            self.assertEqual(len(pool["records"]), 3)
+            service.ensure_weekly()
+            frozen = self.api(http, "/weekly/latest")
+            self.assertEqual(frozen["week_of"], "2026-11-09")
+            self.assertEqual(frozen["months"], ["2026-11", "2027-03"])
+            self.assertNotIn("2026-10", [r["period"] for r in frozen["records"]])
+            source_path = "/weekly/2026-11-09/sources/" + pool["sources"][0]["id"]
+            self.assertEqual(self.api(http, source_path)["raw_text"], source["raw_text"])
+            self.api(http, source_path + "x", expected=404)
+            self.api(http, "/workspace/records", {"revision": pool["revision"], "changes":[
+                {"id": pool["records"][-1]["id"], "status": "excluded"}]})
+            service.ensure_weekly()
+            self.assertEqual(self.api(http, "/weekly/2026-11-09"), frozen)
+            with patch.object(store, "clock", return_value=datetime(2026, 11, 16, 0, 1, tzinfo=TZ)):
+                service.ensure_weekly()
+                new = self.api(http, "/weekly/latest")
+            self.assertEqual(new["week_of"], "2026-11-16")
+            self.assertEqual(new["months"], ["2026-11"])
+            self.assertEqual(len(self.api(http)["weekly_results"]), 2)
+            self.assertEqual(request(http, "/sop/api/reconcile/weekly/2026-11-16/export")[0], 200)
+        with self.running() as (http, _):
+            self.assertEqual(self.api(http, "/weekly/2026-11-09"), frozen)
+
+    def test_monthly_input_distinguishes_actuals_from_old_forecasts(self):
+        with self.running() as (http, _):
+            pool = self.api(http, "/workspace")
+            source = {"name":"每日入库", "type":"text", "raw_text":"月内入库"}
+            record = {**self.record("inbound_actual", 7), "source_start_date":"2026-11-04"}
+            body = {"source": source, "records":[record], "revision":pool["revision"]}
+            self.api(http, "/workspace/import", body, expected=400)
+            pool = self.api(http, "/workspace/import", {**body, "past_actuals":"planned"})
+            self.assertEqual(pool["records"][0]["metric"], "inbound_forecast")
+            body.update(revision=pool["revision"], records=[{**record, "source_start_date":"2026-10-04"}])
+            self.api(http, "/workspace/import", {**body, "past_actuals":"confirmed"}, expected=400)
+
+    def test_workspace_reuses_legacy_evidence_and_saved_review(self):
+        with self.running() as (http, _):
+            body = {"name": "历史资料", "start_month":"2026-11", "end_month":"2026-11"}
+            source = {"name":"历史消息", "type":"text", "raw_text":"供应 12 辆"}
+            record = self.record("supply_plan", 12)
+            for _ in range(2):
+                path = "/" + self.api(http, body=body)["id"]
+                old = self.api(http, path + "/import", {"revision":1, "source":source, "records":[record]})
+                self.api(http, path + "/records", {"revision":old["revision"], "changes":[
+                    {"id":old["records"][0]["id"], "quantity":20, "status":"confirmed"}]})
+            pool = self.api(http, "/workspace")
+            self.assertEqual(len(pool["sources"]), 1)
+            sole, = pool["records"]
+            self.assertEqual((sole["status"], sole["quantity"]), ("confirmed", 20))
+            replay = self.api(http, "/workspace/import", {"revision":pool["revision"], "source":source, "records":[record]})
+            self.assertEqual((replay["added_sources"], replay["added_records"]), (0, 0))
 
     def test_round_reuses_sop_shows_conflict_exports_and_persists(self):
         with self.running() as (http, store):

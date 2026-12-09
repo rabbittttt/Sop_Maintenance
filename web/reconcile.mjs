@@ -2,48 +2,28 @@ const ROOT = '/api/reconcile';
 const PAGE_SIZE = 100;
 const statusNames = {pending:'待确认', confirmed:'已确认', excluded:'已排除'};
 const sourceNames = {excel:'Excel', text:'消息', image:'截图', shared:'共享 Excel'};
-const grainNames = {month:'月', week:'周', day:'日'};
 const targetLevels = {summary:'汇总车型', model:'单代际', generation:'单代际', version:'版本'};
 const stockFields = ['opening_stock', 'inbound_actual', 'locked_orders', 'adjustments', 'closing_stock'];
 const preferredMetrics = ['sop_plan', 'locked_orders', 'supply_plan', 'inbound_actual', 'demand_plan', 'transit', 'inbound_forecast', 'opening_stock', 'adjustments', 'closing_stock'];
 const importEntries = [['shared', '共享 Excel'], ['excel', '本地 Excel'], ['text', '粘贴消息'], ['image', '导入截图']];
 const resultViews = {
-  locks: {label:'计划与锁单', metrics:['sop_plan', 'demand_plan', 'locked_orders', 'inbound_actual']},
-  supply: {label:'计划与供应', metrics:['sop_plan', 'supply_plan']},
+  locks: {label:'计划与锁单', metrics:['sop_plan', 'demand_plan', 'rep_forecast', 'locked_orders', 'inbound_actual']},
+  supply: {label:'计划与供应', metrics:['sop_plan', 'supply_plan', 'supply_actual']},
   stock: {label:'库存平衡', metrics:stockFields},
   all: {label:'全部指标'},
 };
 const path = id => ROOT + '/' + encodeURIComponent(id);
 
-function importMonths(records, fallback) {
-  const months = [];
-  for (const record of records) {
-    const month = (record.period || '').slice(0, 7);
-    if (!/^(?:19|20|21)\d{2}-(?:0[1-9]|1[0-2])$/.test(month)) continue;
-    months.push(month);
-    if (record.granularity === 'week' && /^\d{4}-\d{2}-\d{2}$/.test(record.period)) {
-      const end = new Date(record.period + 'T00:00:00Z');
-      if (Number.isNaN(end.getTime())) continue;
-      end.setUTCDate(end.getUTCDate() + 6);
-      if (end.getUTCFullYear() <= 2199) months.push(end.toISOString().slice(0, 7));
-    }
-  }
-  months.sort();
-  const start = months[0] || fallback, end = months.at(-1) || fallback;
-  const monthNumber = value => Number(value.slice(0, 4)) * 12 + Number(value.slice(5));
-  if (monthNumber(end) - monthNumber(start) >= 60) throw new Error('资料跨度超过 60 个月，请按期间拆分导入。');
-  return [start, end];
-}
-
 export function createReconcilePage({
   host, api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
-  isActive, getOwner, canWrite, rememberOwner, isOwnerLocked = () => false,
+  isActive, getOwner, canWrite:serviceWritable, rememberOwner, isOwnerLocked = () => false,
 }) {
-  let rounds = [], snapshots = [], currentMonth = '', metrics = {}, detail = null, selectedRound = '';
+  let rounds = [], weekly = [], currentMonth = '', currentDate = '', detail = null;
+  let selectedReport = 'workspace';
   let view = 'sources', status = 'pending', resultFilter = 'locks', sourceFilter = '', resultTarget = '';
-  let defaults = null, selectedMonth = '';
   let request = 0, pageNumber = 0, selectedRecords = new Set();
 
+  const canWrite = () => selectedReport === 'workspace' && serviceWritable();
   const option = (value, label, chosen) =>
     '<option value="' + esc(value) + '"' + (String(value) === String(chosen) ? ' selected' : '') + '>' + esc(label) + '</option>';
   const action = (key, label, {id='', primary=false, write=false, disabled=false, title=''}={}) =>
@@ -56,7 +36,8 @@ export function createReconcilePage({
   const cell = value => '<td>' + esc(value ?? '—') + '</td>';
   const numericCell = value => '<td class="rec-number">' + esc(fmt(value)) + '</td>';
   const date = value => value ? dateText(value) : '—';
-  const roundPath = () => path(detail.id);
+  const roundPath = () => selectedReport.startsWith('weekly/')
+    ? ROOT + '/weekly/' + encodeURIComponent(selectedReport.slice(7)) : path(selectedReport);
   const clearSelection = () => { pageNumber = 0; selectedRecords = new Set(); };
   function showSelection() {
     const count = host.querySelector('[data-rec-selected-count]');
@@ -189,7 +170,7 @@ export function createReconcilePage({
       const hasIssues = detail.result?.issues?.length;
       return filters + emptyState('暂无待确认记录', action('view', hasIssues ? '核对异常' : '查看对账结果', {id:hasIssues ? 'issues' : 'results'}));
     }
-    return filters + table(['选择', '车型', '指标', '期间 / 库区', '数量', '核对状态', '原始资料', '操作'],
+    return filters + table(['选择', '车型', '指标', '月份 / 库区', '数量', '核对状态', '原始资料', '操作'],
       rows, '没有符合条件的记录', {pinActions:true}) + pager(records.length);
   }
 
@@ -202,7 +183,7 @@ export function createReconcilePage({
     const groups = (detail?.result?.groups || []).filter(group =>
       (!resultTarget || group.target_id === resultTarget) && (!scope || scope.some(key => hasMetric(group, key))));
     const byTarget = new Map((detail?.targets || []).map(target => [target.id, target.label]));
-    const labels = detail?.metrics || metrics;
+    const labels = detail?.metrics || {};
     const metricKeys = scope?.filter(key => key in labels) || [...new Set([...preferredMetrics, ...Object.keys(labels)])].filter(key => key in labels &&
       (['sop_plan', 'locked_orders', 'supply_plan'].includes(key) || groups.some(group => hasMetric(group, key))));
     const showGap = resultFilter === 'all' || resultFilter === 'supply';
@@ -221,7 +202,7 @@ export function createReconcilePage({
     const extra = resultFilter === 'all' ? Object.keys(formulas).filter(key => !['supply_gap', 'expected_closing'].includes(key)) : [];
     const rows = visiblePage(groups).map(group => '<tr>' +
       cell(byTarget.get(group.target_id) || group.model) +
-      cell(group.period + (group.granularity === 'month' ? '' : ' · ' + (grainNames[group.granularity] || ''))) +
+      cell(group.period) +
       cell(group.location || '全部仓库') +
       metricKeys.map(key => {
         const value = group.values?.[key], baseline = group.baseline_values?.[key];
@@ -233,7 +214,7 @@ export function createReconcilePage({
       (showGap ? '<td class="rec-number' + (group.supply_gap > 0 ? ' rec-shortfall' : '') + '">' +
       esc(fmt(group.supply_gap)) + (gapNote(group) ? '<small>' + esc(gapNote(group)) + '</small>' : '') + '</td>' : '') +
       (showStock ? numericCell(group.balance?.expected_closing) + numericCell(group.balance?.difference) : '') + extra.map(key => numericCell(group.calculated?.[key])).join('') + '</tr>');
-    return table(['车型', '期间', '库区', ...metricKeys.map(key => labels[key]), ...(showGap ? [formulas.supply_gap?.label || '供应缺口'] : []),
+    return table(['车型', '月份', '库区', ...metricKeys.map(key => labels[key]), ...(showGap ? [formulas.supply_gap?.label || '供应缺口'] : []),
       ...(showStock ? [formulas.expected_closing?.label || '计算期末库存', '库存差额'] : []), ...extra.map(key => formulas[key].label)], rows, detail ? '暂无可对账数据' : '暂无对账数据') + pager(groups.length);
   }
 
@@ -253,7 +234,7 @@ export function createReconcilePage({
   }
 
   function resultsTable() {
-    if (!detail) return emptyState('暂无对账数据', action('baseline', '读取 SOP 基准', {write:true}));
+    if (!detail) return emptyState('暂无对账数据');
     const targetIds = new Set((detail?.result?.groups || []).map(group => group.target_id));
     const targets = (detail?.targets || []).filter(target => targetIds.has(target.id));
     const toggles = '<div class="segmented rec-segmented" role="group" aria-label="对账项目">' +
@@ -263,11 +244,9 @@ export function createReconcilePage({
       option('', '全部车型及版本', resultTarget) +
       targets.map(target => option(target.id, target.label, resultTarget)).join('') +
       '</select></label>';
-    const snapshot = snapshots.find(item => String(item.id) === String(detail.snapshot_id));
-    const baseline = snapshot ? '基准快照 · ' + snapshot.label : 'SOP 基准 · ' + date(detail.baseline_at);
-    const tools = '<div class="rec-row rec-filter"><span class="rec-count">' + esc(baseline) + '</span>' +
-      '<div class="rec-actions">' + action('baseline', '更新基准', {write:true}) +
-      action('summary', '例会摘要') + '</div></div>';
+    const months = detail.months || [...new Set(detail.result.groups.map(group => group.period))].sort();
+    const tools = '<div class="rec-row rec-filter"><span class="rec-count">覆盖月份　' + esc(months.join('、') || '暂无') +
+      '</span><div class="rec-actions">' + action('summary', '例会摘要') + '</div></div>';
     return tools + '<div class="rec-row rec-filter">' + toggles + picker + '</div>' + groupsTable();
   }
 
@@ -292,18 +271,15 @@ export function createReconcilePage({
 
   function render() {
     if (!isActive()) return;
-    const periods = rounds.filter(item => item.start_month <= selectedMonth && item.end_month >= selectedMonth);
-    const months = [...new Set([currentMonth, ...rounds.map(item => item.start_month)])].sort().reverse();
-    const picker = '<label class="field inline-field">对账月份<input type="month" data-rec-change="month" list="rec-months" value="' +
-      esc(selectedMonth) + '"></label><datalist id="rec-months">' + months.map(month => option(month, month, '')).join('') + '</datalist>';
-    const history = periods.length > 1 ? '<label class="field inline-field">历史记录<select data-rec-change="round">' +
-      periods.map(item => option(item.id, item.name + ' · ' + date(item.created_at), selectedRound)).join('') + '</select></label>' : '';
-    const range = detail && detail.start_month !== detail.end_month ? '<span class="rec-period">' +
-      esc(detail.start_month + ' 至 ' + detail.end_month) + '</span>' : '';
+    const weeklyOptions = weekly.map(item => option('weekly/' + item.week_of, item.week_of + ' 周报', selectedReport)).join('');
+    const history = rounds.map(item => option(item.id, item.name, selectedReport)).join('');
+    const picker = '<label class="field inline-field">对账批次<select data-rec-change="report">' +
+      option('workspace', '当前资料', selectedReport) + (weeklyOptions ? '<optgroup label="周一对账">' + weeklyOptions + '</optgroup>' : '') +
+      (history ? '<optgroup label="历史记录">' + history + '</optgroup>' : '') + '</select></label>';
     const activeView = view;
-    const primary = '<div class="rec-toolbar"><div class="rec-row rec-batch">' + picker + history + range +
+    const primary = '<div class="rec-toolbar"><div class="rec-row rec-batch">' + picker +
       '</div><div class="rec-actions">' + action('metrics', '指标维护', {write:true}) +
-      action('export', '导出 Excel', {disabled:!detail, title:detail ? '' : '有对账数据后可导出'}) + '</div></div>';
+      action('export', '导出 Excel', {disabled:!detail}) + '</div></div>';
     const panels = {sources:inbox, records:recordsTable, results:resultsTable, issues:issuesTable};
     host.innerHTML = primary + workflow(activeView) + '<section class="card rec-card" role="tabpanel" id="rec-panel" tabindex="0" aria-labelledby="rec-tab-' + activeView + '">' + panels[activeView]() + '</section>';
   }
@@ -315,15 +291,10 @@ export function createReconcilePage({
       const index = await api(ROOT);
       if (ticket !== request || !isActive()) return;
       rounds = index.rounds || [];
-      snapshots = index.snapshots || [];
+      weekly = index.weekly_results || [];
       currentMonth = index.current_month;
-      metrics = index.metrics || {};
-      defaults = {metrics, formulas:index.formulas, revision:index.defaults_revision};
-      selectedMonth ||= currentMonth;
-      const matches = rounds.filter(item => item.start_month <= selectedMonth && item.end_month >= selectedMonth);
-      selectedRound = (matches.find(item => item.id === selectedRound) ||
-        matches.find(item => item.start_month === item.end_month) || matches[0])?.id || '';
-      const next = selectedRound ? await api(path(selectedRound)) : null;
+      currentDate = index.current_date;
+      const next = await api(roundPath());
       if (ticket !== request || !isActive()) return;
       detail = next;
       render();
@@ -338,12 +309,6 @@ export function createReconcilePage({
     if (isOwnerLocked()) return '<input type="hidden" name="owner" value="' + esc(getOwner()) + '">';
     return '<label class="field">操作人<input id="rec-owner" name="owner" maxlength="100" required value="' +
       esc(getOwner()) + '"></label>';
-  }
-
-  function snapshotPicker(value) {
-    return '<label class="field">SOP 基准<select name="snapshot_id">' + option('', '当前 SOP 数据', value) +
-      snapshots.map(item => option(item.id, (item.label || '历史快照') + ' · ' + date(item.cutoff), value)).join('') +
-      '</select></label>';
   }
 
   function formDialog(title, fields, submitLabel, save, {editable=true, afterSave, onBack, confirmPending=false}={}) {
@@ -387,19 +352,10 @@ export function createReconcilePage({
     });
   }
 
-  async function openPeriod(start, end, owner, snapshotId) {
-    const target = await api(ROOT, {start_month:start, end_month:end, owner, snapshot_id:snapshotId, reuse_period:true});
-    selectedRound = target.id;
-    selectedMonth = start;
-    await load();
-    if (detail?.id !== target.id) throw new Error('读取对账资料失败，请重试。');
-    return detail;
-  }
-
   function editMetrics() {
-    const editingDefault = !detail;
-    const {metrics: labels, formulas, revision} = detail || defaults;
-    const url = (editingDefault ? path('defaults') : roundPath()) + '/metrics';
+    if (!canWrite()) return;
+    const {metrics: labels, formulas, revision} = detail;
+    const url = roundPath() + '/metrics';
     const newKey = () => 'custom_' + Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(36)).join('');
     function row(key, label, expression) {
       const formula = expression !== undefined;
@@ -415,8 +371,8 @@ export function createReconcilePage({
       id + '">' + rows + '</div><button type="button" class="button" data-add="' + id + '">新增' + title + '</button></fieldset>';
     const fields = group('rec-base', '基础指标', Object.entries(labels).map(([key, label]) => row(key, label)).join('')) +
       group('rec-formulas', '计算指标', formulaRows) +
-      (editingDefault ? '' : '<label class="checkbox-label"><input type="checkbox" name="template">用作以后月份的默认值</label>') + ownerInput();
-    formDialog(editingDefault ? '默认指标维护' : '指标维护', fields, '保存', async values => {
+      ownerInput();
+    formDialog('指标维护', fields, '保存', async values => {
       const metrics = {}, nextFormulas = {};
       for (const item of form.querySelectorAll('#rec-base [data-rule]')) {
         metrics[item.dataset.rule] = item.querySelector('[data-label]').value.trim();
@@ -438,9 +394,9 @@ export function createReconcilePage({
         }
         nextFormulas[item.dataset.rule] = {label, terms:parts.map(part => part[1] + names.get(part[2].trim()))};
       }
-      const saved = await api(url, {owner:values.owner, revision, metrics, formulas:nextFormulas, use_as_default:values.template === 'on'});
-      if (editingDefault) await load();
-      else { detail = saved; render(); }
+      const saved = await api(url, {owner:values.owner, revision, metrics, formulas:nextFormulas});
+      detail = saved;
+      render();
       toast('指标已保存');
     });
     const form = document.getElementById('rec-form');
@@ -453,16 +409,6 @@ export function createReconcilePage({
         list.lastElementChild.querySelector('input').focus();
       }
     });
-  }
-
-  function changeBaseline() {
-    formDialog('更新对账基准', snapshotPicker(detail?.snapshot_id || '') + ownerInput(), '更新',
-      async values => {
-        if (detail) detail = await api(roundPath() + '/baseline', {...values, revision:detail.revision});
-        else await openPeriod(selectedMonth, selectedMonth, values.owner, values.snapshot_id);
-        render();
-        toast('对账基准已更新');
-      });
   }
 
   function recordDialog(record, baseline = false, returnToIssue) {
@@ -483,12 +429,13 @@ export function createReconcilePage({
     const fields = original + (errors ? '<div class="rec-full rec-warnings">' + errors + '</div>' : '') + warnings +
       select('target_id', '车型', [['', '未关联' + (record.model ? ' · ' + record.model : '')], ...targets]) +
       select('metric', '指标', [['', '请选择'], ...Object.entries(detail.metrics)]) +
-      textInput('period', '期间') + select('granularity', '粒度', Object.entries(grainNames)) +
+      (editable ? textInput('period', '对账月份', 'month') : textInput('period', '资料期间')) +
       textInput('quantity', '数量', 'number') + textInput('location', '库区') + textInput('batch', '车辆批次') +
       select('scope', '范围', [['total', '合计'], ['detail', '明细']]) +
       select('status', '状态', Object.entries(statusNames)) + (editable ? ownerInput() : '');
     formDialog('核对记录', fields, '保存', async values => {
       const {owner, ...changes} = values;
+      changes.granularity = 'month';
       changes.quantity = values.quantity === '' ? null : Number(values.quantity);
       await saveChanges([{id:record.id, ...changes}], owner);
     }, {editable, onBack:returnToIssue, afterSave:returnToIssue, confirmPending:editable && record.status === 'pending'});
@@ -596,16 +543,12 @@ export function createReconcilePage({
   async function addSource(initialKind) {
     if (!canWrite()) return;
     const current = detail;
-    const {openImportDialog} = await import('./reconcile_ingest/dialog.mjs?v=5');
+    const {openImportDialog} = await import('./reconcile_ingest/dialog.mjs?v=weekly-1');
     if (!isActive() || detail !== current) return;
     await openImportDialog({
-      openDialog, closeDialog, api, serviceFetch, metrics:current?.metrics || metrics,
+      openDialog, closeDialog, api, serviceFetch, metrics:current.metrics, currentMonth, currentDate,
       owner:getOwner(), ownerReadOnly:isOwnerLocked(), esc, toast, initialKind,
-      async getRound(records, owner) {
-        const [start, end] = importMonths(records, selectedMonth);
-        if (current && current.start_month <= start && current.end_month >= end) return current;
-        return openPeriod(start, end, owner);
-      },
+      getRound:() => api(path('workspace')),
       onImported(updated, operator) {
         const existing = new Set(detail?.sources.map(source => source.id));
         const newSources = updated.sources.filter(source => !existing.has(source.id));
@@ -642,7 +585,6 @@ export function createReconcilePage({
     try {
       if (rec === 'retry') await load();
       else if (rec === 'metrics') editMetrics();
-      else if (rec === 'baseline') changeBaseline();
       else if (rec === 'import') await addSource(id);
       else if (rec === 'source') await sourceDialog(id);
       else if (rec === 'source-pending') openSourceRecords(id, 'pending');
@@ -696,16 +638,12 @@ export function createReconcilePage({
       showSelection();
     } else if (recChange) {
       clearSelection();
-      if (recChange === 'round' || recChange === 'month') {
-        if (recChange === 'month') {
-          if (!event.target.value) { event.target.value = selectedMonth; return; }
-          selectedMonth = event.target.value;
-          selectedRound = '';
-        } else selectedRound = event.target.value;
-        view = 'sources';
+      if (recChange === 'report') {
+        selectedReport = event.target.value;
+        view = selectedReport === 'workspace' ? 'sources' : 'results';
         sourceFilter = '';
         resultTarget = '';
-        resultFilter = 'locks';
+        resultFilter = selectedReport === 'workspace' ? 'locks' : 'all';
         await load();
       } else {
         if (recChange === 'status') status = event.target.value;

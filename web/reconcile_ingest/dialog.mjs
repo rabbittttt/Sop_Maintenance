@@ -2,6 +2,7 @@ import {
   MAX_POST_BYTES, MAX_RAW_TEXT, MAX_RECORDS, checkFileSize, columnLabel, extractRows, extractText,
   fileBase64, metricFromHeader, readLegacyBackup, readWorkbook, recognizeImage, suggestMapping,
 } from './index.mjs?v=2';
+import {historicalFlow, monthlyRecords} from './monthly.mjs';
 
 const kinds = [['shared', '共享 Excel'], ['excel', '本地 Excel'], ['text', '消息'], ['image', '截图'], ['backup', '旧版备份']];
 const scopes = [['total', '合计'], ['detail', '明细']];
@@ -62,14 +63,14 @@ function verifyImage(file) {
   throw new Error('请选择 PNG、JPG 或 WebP 截图。');
 }
 
-export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, metrics, getRound, owner, ownerReadOnly = false,
+export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, metrics, getRound, currentMonth, currentDate, owner, ownerReadOnly = false,
   onImported, esc, toast, initialKind = 'excel' }) {
   const sharedPath = '/api/reconcile/shared';
   const draft = {
     kind: kinds.some(([kind]) => kind === initialKind) ? initialKind : 'excel',
-    owner: owner || '', context: { ...contextDefaults, metrics }, text: '', shared: null,
+    owner: owner || '', context: { ...contextDefaults, metrics, currentMonth }, text: '', shared: null,
     shared_id: '', file: null, sheets: [], sheetIndex: 0, mapping: null, mappingOpen: false,
-    imports: null, busy: false, saving: false, error: '', progress: '', controller: null,
+    imports: null, prepared:null, busy: false, saving: false, error: '', progress: '', controller: null,
   };
   openDialog('<h2>添加资料</h2><div data-reconcile-import></div>');
   const dialog = document.querySelector('#edit-dialog');
@@ -133,6 +134,17 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
 
   function render() {
     if (!active()) return;
+    if (draft.prepared) {
+      const {count, first, last} = draft.prepared;
+      host.innerHTML = `<p>${esc(first === last ? first : first + ' 至 ' + last)} 的 ${count} 条入库或供应数据是否为已发生的实绩？</p>
+        <p class="field-error" role="alert">${esc(draft.error)}</p><div class="dialog-actions">
+        <button type="button" class="button" data-import-command="back">返回</button>
+        <button type="button" class="button secondary" data-import-command="planned">按计划或预计导入</button>
+        <button type="button" class="button primary" data-import-command="confirmed">按实绩导入</button></div>`;
+      host.querySelectorAll('button').forEach(button => { button.disabled = draft.busy; });
+      if (closeButton) closeButton.disabled = draft.saving;
+      return;
+    }
     host.innerHTML = `<div role="group" aria-label="资料类型">${kinds.map(([key, label]) => `<button type="button"
       class="button small ${draft.kind === key ? 'primary' : 'secondary'}" data-import-kind="${key}" aria-pressed="${draft.kind === key}" ${draft.busy ? 'disabled' : ''}>${label}</button>`).join(' ')}</div>
       <hr class="divider"><form novalidate>
@@ -284,9 +296,23 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
       else if (draft.file) body.source.content_base64 = await fileBase64(draft.file);
       body.records = records;
     }
+    const entries = isBackup ? body.imports : [body];
+    const past = entries.flatMap(entry => entry.records).filter(record => historicalFlow(record, currentDate));
+    if (past.length) {
+      const periods = past.map(record => record.period).sort();
+      draft.prepared = {entries, count:past.length, first:periods[0], last:periods.at(-1), ocrFailed};
+      return;
+    }
+    await submitEntries(entries, ocrFailed);
+  }
+
+  async function submitEntries(entries, ocrFailed, decision) {
+    const isBackup = draft.kind === 'backup';
+    const converted = entries.map(({source, records}) => ({source, records:monthlyRecords(records, currentDate, decision)}));
+    const round = await getRound(draft.owner);
+    const body = {owner:draft.owner, revision:round.revision,
+      ...(decision ? {past_actuals:decision} : {}), ...(isBackup ? {imports:converted} : converted[0])};
     if (new Blob([JSON.stringify(body)]).size > MAX_POST_BYTES) throw new Error('导入内容超过 26 MB，请分批导入。');
-    const round = await getRound(isBackup ? body.imports.flatMap(entry => entry.records) : body.records, draft.owner);
-    body.revision = round.revision;
     const roundPath = '/api/reconcile/' + encodeURIComponent(round.id);
     const updated = await api(roundPath + (isBackup ? '/restore' : '/import'), body);
     if (isWorkbook()) rememberMapping(sheet(), draft.mapping, draft.context.metric);
@@ -353,11 +379,23 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
       return;
     }
     if (draft.busy) return;
+    if (draft.prepared) {
+      const choice = button.dataset.importCommand;
+      if (choice === 'back') {
+        draft.prepared = null;
+        draft.error = '';
+        render();
+      } else if (['planned','confirmed'].includes(choice)) {
+        const {entries, ocrFailed} = draft.prepared;
+        void run(() => submitEntries(entries, ocrFailed, choice), {saving:true});
+      }
+      return;
+    }
     syncInputs();
     if (button.dataset.importKind && button.dataset.importKind !== draft.kind) {
       resetContent();
       draft.kind = button.dataset.importKind;
-      draft.context = { ...contextDefaults, metrics };
+      draft.context = { ...contextDefaults, metrics, currentMonth };
       draft.error = '';
       showKind();
     } else if (button.dataset.importCommand === 'ocr' && draft.file) {
