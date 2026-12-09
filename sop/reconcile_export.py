@@ -49,13 +49,19 @@ def workbook_bytes(detail):
     monthly = detail["id"] == "workspace" or bool(detail.get("week_of"))
     period_headers = ["月份"] if monthly else ["期间", "粒度"]
     formulas = detail["formulas"]
-    _table(workbook, "对账结果", ["车型", *period_headers, "库区", *metrics.values(), "SOP基准量", "锁单基准量",
-                               *(rule["label"] for rule in formulas.values()), "库存差额（辆）", "部分基准"],
-           ((group["model"], group["period"], *([] if monthly else [GRAIN_LABELS[group["granularity"]]]), group["location"],
+    cutoffs = detail.get("period_cutoffs")
+    archived_balance = "expected_closing" in formulas and "closing_stock" in metrics
+    _table(workbook, "对账结果", ["车型", *period_headers, *(["数据截止（北京时间）"] if cutoffs is not None else []),
+                               "库区", *metrics.values(), "SOP基准量", "锁单基准量",
+                               *(rule["label"] for rule in formulas.values()), *(["库存差额（辆）"] if archived_balance else []), "部分基准"],
+           ((group["model"], group["period"], *([] if monthly else [GRAIN_LABELS[group["granularity"]]]),
+             *([cutoffs.get(group["period"])] if cutoffs is not None else []), group["location"],
              *(group["values"].get(key) for key in metrics), group["baseline_values"].get("sop_plan"),
-             group["baseline_values"].get("locked_orders"), *(group["calculated"][key] for key in formulas), group["balance"]["difference"],
+             group["baseline_values"].get("locked_orders"), *(group["calculated"][key] for key in formulas),
+             *([group["balance"]["difference"]] if archived_balance else []),
              "、".join(metrics[key] for key in group["partial_baseline_metrics"])) for group in groups.values()),
-           [34, 16, *([] if monthly else [10]), 20, *([15] * len(metrics)), 16, 16, *([20] * len(formulas)), 20, 24])
+           [34, 16, *([] if monthly else [10]), *([26] if cutoffs is not None else []), 20, *([15] * len(metrics)),
+            16, 16, *([20] * len(formulas)), *([20] if archived_balance else []), 24])
     _table(workbook, "异常", ["类型", "车型", "期间", "说明", "来源位置", "记录编号"],
            ((issue["title"], groups.get(issue["group_key"], {}).get("model"), groups.get(issue["group_key"], {}).get("period"),
              issue["detail"], "；".join(f"{sources.get(records[rid]['source_id'], '')} / {records[rid]['source_ref']}"
@@ -64,7 +70,7 @@ def workbook_bytes(detail):
     _table(workbook, "资料明细", ["状态", "车型", "原文车型", "原文版本", "期间", "粒度", "指标", "数量", "库区", "批次",
                                "范围", "来源", "来源位置", "原文", "记录编号"],
            ((STATUS_LABELS[row["status"]], targets.get(row["target_id"]), row["model"], row.get("variant"),
-             row["period"], GRAIN_LABELS.get(row["granularity"]), metrics.get(row["metric"]), row["quantity"],
+             row["period"], GRAIN_LABELS.get(row["granularity"]), metrics.get(row["metric"], row.get("legacy_metric_label")), row["quantity"],
              row["location"], row["batch"], {"total": "合计", "detail": "明细"}.get(row["scope"]), sources.get(row["source_id"]),
              row["source_ref"], row["original_text"], row["id"]) for row in detail["records"]),
            [12, 34, 24, 18, 16, 10, 18, 14, 18, 18, 12, 28, 40, 56, 40])

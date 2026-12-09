@@ -241,9 +241,47 @@ class ReconcileHTTPTest(unittest.TestCase):
             body = {"source": source, "records":[record], "revision":pool["revision"]}
             self.api(http, "/workspace/import", body, expected=400)
             pool = self.api(http, "/workspace/import", {**body, "past_actuals":"planned"})
-            self.assertEqual(pool["records"][0]["metric"], "inbound_forecast")
+            self.assertEqual(pool["records"][0]["metric"], "sop_plan")
             body.update(revision=pool["revision"], records=[{**record, "source_start_date":"2026-10-04"}])
             self.api(http, "/workspace/import", {**body, "past_actuals":"confirmed"}, expected=400)
+
+            body["records"] = [{**record, "metric": "sop_plan", "original_metric": "inbound_forecast"}]
+            self.api(http, "/workspace/import", body, expected=400)
+            pool = self.api(http, "/workspace/import", {**body, "past_actuals":"confirmed"})
+            self.assertEqual(pool["records"][-1]["metric"], "inbound_actual")
+
+    def test_inventory_upgrade_keeps_evidence_and_uses_month_end_cutoff(self):
+        from sop.reconcile_engine import METRICS
+        with self.running() as (http, store):
+            pool = self.api(http, "/workspace")
+            old_metrics = {"closing_stock": "期末库存", "opening_stock": "期初库存", "transit": "在途车辆",
+                           "inbound_forecast": "预计入库", "custom_arrival": "自定义到货", "custom_stock":"月末库存"}
+            old_formulas = {"expected_closing": {"label": "计算期末库存", "terms": ["+opening_stock"]},
+                            "custom_free": {"label": "可用量", "terms": ["+closing_stock", "+inbound_forecast"]},
+                            "custom_road": {"label": "含在途", "terms": ["+closing_stock", "+transit"]}}
+            store.db.execute("UPDATE reconcile_rules SET payload=? WHERE round_id='workspace'",
+                             (json.dumps({"metrics":old_metrics, "formulas":old_formulas}),))
+            pool = self.api(http, "/workspace")
+            self.assertEqual(pool["metrics"], {**METRICS, "custom_arrival": "自定义到货", "custom_stock":"月末库存（历史）"})
+            self.assertEqual(set(pool["formulas"]), {"supply_gap","custom_free"})
+            self.assertEqual(pool["formulas"]["custom_free"]["terms"], ["+monthly_stock", "+sop_plan"])
+            source = {"name":"旧库存表", "type":"text", "raw_text":"期末库存 37，在途 5"}
+            pool = self.api(http, "/workspace/restore", {"revision":pool["revision"], "imports":[{
+                "source":source, "records":[self.record("closing_stock", 37), self.record("transit", 5)]}]})
+            stock, archived = pool["records"]
+            self.assertEqual((stock["metric"], archived["status"], archived["legacy_metric_label"]),
+                             ("monthly_stock", "excluded", "在途车辆"))
+            pool = self.api(http, "/workspace/records", {"revision":pool["revision"], "changes":[
+                {"id":stock["id"], "status":"confirmed"}]})
+            self.assertEqual(pool["period_cutoffs"]["2026-11"], "2026-11-30 24:00")
+            _, _, blob = request(http, "/sop/api/reconcile/workspace/export")
+            with BytesIO(blob) as stream:
+                book = openpyxl.load_workbook(stream, read_only=True)
+                rows = list(book["对账结果"].values)
+                self.assertIn("月末库存", rows[0])
+                self.assertNotIn("库存差额（辆）", rows[0])
+                self.assertEqual(rows[1][rows[0].index("数据截止（北京时间）")], "2026-11-30 24:00")
+                book.close()
 
     def test_workspace_reuses_legacy_evidence_and_saved_review(self):
         with self.running() as (http, _):
@@ -261,6 +299,67 @@ class ReconcileHTTPTest(unittest.TestCase):
             self.assertEqual((sole["status"], sole["quantity"]), ("confirmed", 20))
             replay = self.api(http, "/workspace/import", {"revision":pool["revision"], "source":source, "records":[record]})
             self.assertEqual((replay["added_sources"], replay["added_records"]), (0, 0))
+
+    def test_frozen_inventory_report_keeps_original_results_and_export(self):
+        from sop.reconcile import Reconciliation
+        with self.running() as (http, store):
+            service = Reconciliation(store, self.root)
+            service.ensure_weekly()
+            report = self.api(http, "/weekly/latest")
+            # Simulate a frozen report produced before the inventory simplification.
+            report.pop("period_cutoffs")
+            report["metrics"].pop("monthly_stock")
+            report["metrics"]["closing_stock"] = "期末库存"
+            report["formulas"]["expected_closing"] = {"label":"计算期末库存", "terms":["+opening_stock"]}
+            for group in report["result"]["groups"]:
+                group["values"]["closing_stock"] = 30
+                group["calculated"]["expected_closing"] = 31
+                group["balance"] = {"expected_closing":31, "difference":-1}
+            store.db.execute("UPDATE reconcile_weekly_results SET payload=? WHERE week_of=?",
+                             (json.dumps(report), report["week_of"]))
+            self.assertEqual(self.api(http, "/weekly/latest"), report)
+            _, _, blob = request(http, "/sop/api/reconcile/weekly/latest/export")
+            book = openpyxl.load_workbook(BytesIO(blob), read_only=True)
+            rows = list(book["对账结果"].values)
+            self.assertEqual(rows[1][rows[0].index("库存差额（辆）")], -1)
+            self.assertEqual(rows[1][rows[0].index("计算期末库存")], 31)
+            self.assertNotIn("数据截止（北京时间）", rows[0])
+            self.assertNotIn("月末库存", rows[0])
+            book.close()
+
+    def test_manual_round_keeps_its_original_inventory_rules(self):
+        from sop.reconcile_engine import FORMULAS
+        with self.running() as (http, store):
+            key = self.api(http, body={"name":"旧批次", "start_month":"2026-11", "end_month":"2026-11"})["id"]
+            path = "/" + key
+            old = {"metrics":{"closing_stock":"已报期末库存"}, "formulas":{**FORMULAS,
+                   "expected_closing":{"label":"计算期末库存",
+                                       "terms":["+opening_stock", "+inbound_actual", "-locked_orders", "+adjustments"]}}}
+            store.db.execute("UPDATE reconcile_rules SET payload=? WHERE round_id=?", (json.dumps(old), key))
+            amounts = {"opening_stock":10, "inbound_actual":3, "locked_orders":2, "adjustments":-1, "closing_stock":8}
+            records = [{**self.record(metric, value), "location":"东库"} for metric, value in amounts.items()]
+            records.append(self.record("opening_stock", 18))
+            detail = self.api(http, path + "/import", {"revision":1, "source":{"name":"旧表", "type":"text",
+                                                                               "raw_text":"东库库存核对"}, "records":records})
+            self.assertIn("库区", "".join(detail["records"][-1]["confirmation_errors"]))
+            detail = self.api(http, path + "/records", {"revision":detail["revision"], "changes":[
+                {"id":r["id"], "status":"confirmed"} for r in detail["records"][:-1]]})
+            group = next(g for g in detail["result"]["groups"] if g["location"] == "东库")
+            self.assertEqual(group["balance"], {"actual_closing":8, "expected_closing":10, "difference":-2, "missing":[]})
+            mismatch = next(i for i in detail["result"]["issues"] if i["type"] == "balance_mismatch")
+            self.assertEqual(len(mismatch["record_ids"]), 5)
+            self.assertNotIn("period_cutoffs", detail)
+            _, _, blob = request(http, "/sop/api/reconcile" + path + "/export")
+            book = openpyxl.load_workbook(BytesIO(blob), read_only=True)
+            header, *rows = list(book["对账结果"].values)
+            east = next(r for r in rows if r[header.index("库区")] == "东库")
+            self.assertEqual((east[header.index("库存差额（辆）")], east[header.index("已报期末库存")]), (-2, 8))
+            self.assertIn("期末库存存在差额", [r[0] for r in book["异常"].values])
+            book.close()
+            pool = self.api(http, "/workspace")
+            self.assertEqual(set(pool["formulas"]), {"supply_gap"})
+            self.assertIn("monthly_stock", pool["metrics"])
+            self.assertTrue(any(r["metric"] == "monthly_stock" and r["status"] == "confirmed" for r in pool["records"]))
 
     def test_round_reuses_sop_shows_conflict_exports_and_persists(self):
         with self.running() as (http, store):

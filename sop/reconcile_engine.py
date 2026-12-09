@@ -16,18 +16,14 @@ METRICS = {
     "rep_forecast": "计划代表预测销量",
     "supply_plan": "供应计划",
     "supply_actual": "实际供应量",
-    "transit": "在途车辆",
-    "inbound_forecast": "预计入库",
     "inbound_actual": "实际入库量",
-    "opening_stock": "期初库存",
-    "closing_stock": "期末库存",
-    "adjustments": "库存调整",
+    "monthly_stock": "月末库存",
 }
 FORMULAS = {
     "supply_gap": {"label": "供应缺口", "terms": ["+sop_plan", "-supply_plan"]},
-    "expected_closing": {"label": "计算期末库存", "terms": ["+opening_stock", "+inbound_actual", "-locked_orders", "+adjustments"]},
 }
-STOCK_METRICS = ("opening_stock", "inbound_actual", "adjustments", "closing_stock")
+LEGACY_INVENTORY = {"transit": "在途车辆", "inbound_forecast": "预计入库", "opening_stock": "期初库存",
+                    "closing_stock": "期末库存", "adjustments": "库存调整"}
 GRAINS = {"day": "日", "week": "周", "month": "月"}
 STATUSES = ("pending", "confirmed", "excluded")
 MAX_SAFE_INTEGER = 2**53 - 1
@@ -70,10 +66,12 @@ def validate_record(record, labels=METRICS):
         errors.append("数量缺失，不能按 0 处理")
     elif type(quantity) is not int or abs(quantity) > MAX_SAFE_INTEGER:
         errors.append("数量必须是安全范围内的整数")
-    elif quantity < 0 and metric != "adjustments":
+    elif quantity < 0 and not (metric == "adjustments" and metric in labels):
         errors.append("该指标数量不能为负数")
 
     granularity = _text(record.get("granularity"))
+    if metric == "monthly_stock" and granularity != "month":
+        errors.append("库存须填写自然月末的观测值")
     if granularity not in GRAINS:
         errors.append("请选择日、周或月")
     else:
@@ -86,8 +84,11 @@ def validate_record(record, labels=METRICS):
         errors.append("请选择合计或明细")
     if record.get("status") not in STATUSES:
         errors.append("确认状态无效")
-    if metric in STOCK_METRICS and not record.get("baseline") and not _text(record.get("location")):
-        errors.append("库存及出入库指标须明确库区，可填写“全部仓库”")
+    if not record.get("baseline") and not _text(record.get("location")):
+        if "closing_stock" in labels and metric in ("opening_stock", "closing_stock", "inbound_actual", "adjustments"):
+            errors.append("库存及出入库指标须明确库区，可填写“全部仓库”")
+        elif metric == "inbound_actual":
+            errors.append("实际入库量须明确库区，可填写“全部仓库”")
     return errors
 
 
@@ -182,6 +183,23 @@ def _formula_value(rule, values, coverage, evidence, issue):
     return None
 
 
+def _historical_balance(formula, expected, values, coverage, metrics, issue):
+    keys = [term[1:] for term in formula["terms"]] + ["closing_stock"]
+    actual = values["closing_stock"]
+    difference = None
+    if expected is not None and _same_coverage(coverage, keys):
+        difference = actual - expected
+        evidence = [r for key in keys for r in metrics[key]]
+        if abs(difference) > MAX_SAFE_INTEGER:
+            issue("numeric_overflow", "库存差额超出整数范围", "请核对库存数量。", evidence)
+            difference = None
+        elif difference:
+            issue("balance_mismatch", "期末库存存在差额",
+                  f"记录期末 {actual} 辆，计算期末 {expected} 辆，相差 {difference} 辆。", evidence)
+    return {"expected_closing": expected, "actual_closing": actual, "difference": difference,
+            "missing": [key for key in keys if values[key] is None]}
+
+
 def reconcile(records, labels=METRICS, formulas=FORMULAS):
     """Calculate evidence groups and retain links to every supporting record."""
     issues = []
@@ -240,27 +258,13 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS):
         calculated = {key: _formula_value(rule, values, coverage, metrics, group_issue)
                       for key, rule in formulas.items()}
 
-        def operands(key):
-            return [term[1:] for term in formulas[key]["terms"]]
-
         gap = calculated["supply_gap"]
         if gap is not None and gap > 0:
+            evidence = [record for term in formulas["supply_gap"]["terms"] for record in metrics[term[1:]]]
             group_issue("supply_gap", formulas["supply_gap"]["label"] + "为正",
-                        f"同口径差额 {gap} 辆。", [r for key in operands("supply_gap") for r in metrics[key]], "warning")
-        expected = calculated["expected_closing"]
-        keys = operands("expected_closing") + ["closing_stock"]
-        difference = None
-        if expected is not None and _same_coverage(coverage, keys):
-            difference = values["closing_stock"] - expected
-            evidence = [r for key in keys for r in metrics[key]]
-            if abs(difference) > MAX_SAFE_INTEGER:
-                group_issue("numeric_overflow", "库存差额超出整数范围", "请核对库存数量。", evidence)
-                difference = None
-            elif difference:
-                group_issue("balance_mismatch", "期末库存存在差额",
-                            f"记录期末 {values['closing_stock']} 辆，计算期末 {expected} 辆，相差 {difference} 辆。", evidence)
+                        f"同口径差额 {gap} 辆。", evidence, "warning")
 
-        groups.append({
+        group = {
             "key": group_key, "target_id": target, "model": (baseline or rows)[0]["model"], "location": location,
             "period": period, "granularity": grain, "values": values, "supply_gap": gap,
             "baseline_values": {row["metric"]: row["quantity"] for row in baseline},
@@ -268,9 +272,11 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS):
             "record_ids": {metric: [row["id"] for row in evidence] for metric, evidence in metrics.items()},
             "conflicts": [metric for metric, evidence in metrics.items() if evidence and values[metric] is None],
             "calculated": calculated,
-            "balance": {"expected_closing": expected, "actual_closing": values["closing_stock"],
-                        "difference": difference, "missing": [key for key in keys if values[key] is None]},
-        })
+        }
+        if "expected_closing" in formulas and "closing_stock" in labels:
+            group["balance"] = _historical_balance(formulas["expected_closing"], calculated["expected_closing"],
+                                                   values, coverage, metrics, group_issue)
+        groups.append(group)
 
     _period_issues(groups, records_by_id, add_issue, labels)
     return {"groups": groups, "issues": issues, "stats": {

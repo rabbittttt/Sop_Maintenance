@@ -13,6 +13,8 @@ const columns = [
 const profilesKey = 'sop-reconcile-import-profiles-v1';
 const imageExtensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 const contextDefaults = { metric: '', scope: 'total' };
+const knownMetric = (labels, key) => Object.hasOwn(labels, key) || key === 'inbound_forecast';
+const displayedMetric = key => key === 'inbound_forecast' ? 'sop_plan' : key;
 
 function profileKey(row) {
   if (!row?.length || row.length > 150) return '';
@@ -42,18 +44,25 @@ function rememberMapping(sheet, mapping, metric) {
   }
 }
 
-function applyProfile(sheet, mapping, metrics) {
-  const key = profileKey(sheet?.rows[mapping.headerRow]);
-  const profile = key && mappingProfiles().get(key);
+export function applyProfile(sheet, mapping, metrics, profile) {
   const width = sheet.rows[mapping.headerRow]?.length ?? 0;
   const inBounds = column => Number.isInteger(column) && column >= 0 && column < width;
   if (!profile || !['long', 'wide'].includes(profile.layout) || !profile.columns ||
       !Object.values(profile.columns).every(inBounds) || !Array.isArray(profile.periodColumns) ||
       !profile.periodColumns.every(inBounds)) return mapping;
-  const columnMetric = profile.layout === 'long' ? metricFromHeader(sheet.rows[mapping.headerRow][profile.columns.quantity], metrics) : '';
+  const quantityHeader = profile.layout === 'long' ? String(sheet.rows[mapping.headerRow][profile.columns.quantity] ?? '') : '';
+  const columnMetric = quantityHeader ? metricFromHeader(quantityHeader, metrics) : '';
+  if (columnMetric === 'retired_stock' || (!columnMetric && /库存|结存/.test(quantityHeader) &&
+      ['closing_stock', 'monthly_stock'].includes(profile.metric))) {
+    if (mapping.layout !== 'long') return mapping;
+    const columns = {...profile.columns};
+    if (mapping.columns.quantity == null) delete columns.quantity;
+    else columns.quantity = mapping.columns.quantity;
+    return {...mapping, columns};
+  }
   return {
     ...mapping, layout: profile.layout, columns: profile.columns, periodColumns: profile.periodColumns,
-    suggestedMetric: columnMetric || (Object.hasOwn(metrics, profile.metric) ? profile.metric : ''),
+    suggestedMetric: columnMetric || (knownMetric(metrics, profile.metric) ? profile.metric : mapping.suggestedMetric),
   };
 }
 
@@ -109,7 +118,7 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
       input('header', '表头行', mapping.headerRow + 1, 'number', 'min="1" max="' + Math.max(1, selected.rows.length - 1) + '"') +
       select('layout', '表格布局', [['long', '单列数量'], ['wide', '按期间分列']], mapping.layout) +
       columnSelectors.join('') + wide +
-      select('metric', '默认指标', Object.entries(metrics), draft.context.metric, '待确认') +
+      select('metric', '默认指标', Object.entries(metrics), displayedMetric(draft.context.metric), '待确认') +
       select('scope', '汇总范围', scopes, draft.context.scope) + '</div></details>';
   }
 
@@ -163,7 +172,11 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
 
   function syncInputs() {
     const fields = ['metric', 'scope'];
-    fields.forEach(field => { if (readValue(field) !== undefined) draft.context[field] = readValue(field).trim(); });
+    fields.forEach(field => {
+      const value = readValue(field);
+      if (value === undefined || (field === 'metric' && value === displayedMetric(draft.context.metric))) return;
+      draft.context[field] = value.trim();
+    });
     draft.owner = readValue('reconcile-import-owner')?.trim() ?? draft.owner;
     draft.text = readValue('raw-text') ?? draft.text;
     if (!draft.mapping) return;
@@ -187,14 +200,15 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
     const selected = sheet();
     const mapping = headerIndex === undefined ? suggestMapping(selected.rows, metrics)
       : { ...suggestMapping([selected.rows[headerIndex] || []], metrics), headerRow: headerIndex };
-    draft.mapping = applyProfile(selected, mapping, metrics);
-    draft.context.metric = Object.hasOwn(metrics, draft.mapping.suggestedMetric) ? draft.mapping.suggestedMetric : '';
+    const profile = mappingProfiles().get(profileKey(selected.rows[mapping.headerRow]));
+    draft.mapping = applyProfile(selected, mapping, metrics, profile);
+    draft.context.metric = knownMetric(metrics, draft.mapping.suggestedMetric) ? draft.mapping.suggestedMetric : '';
   }
 
   function syncQuantityMetric() {
     const {layout, headerRow, columns} = draft.mapping;
     const metric = layout === 'long' ? metricFromHeader(sheet().rows[headerRow][columns.quantity], metrics) : '';
-    draft.context.metric = Object.hasOwn(metrics, metric) ? metric : '';
+    draft.context.metric = knownMetric(metrics, metric) ? metric : '';
     draft.mapping.suggestedMetric = draft.context.metric;
   }
 
@@ -308,7 +322,7 @@ export function openImportDialog({ openDialog, closeDialog, api, serviceFetch, m
 
   async function submitEntries(entries, ocrFailed, decision) {
     const isBackup = draft.kind === 'backup';
-    const converted = entries.map(({source, records}) => ({source, records:monthlyRecords(records, currentDate, decision)}));
+    const converted = entries.map(({source, records}) => ({source, records:monthlyRecords(records, currentDate, decision, isBackup)}));
     const round = await getRound(draft.owner);
     const body = {owner:draft.owner, revision:round.revision,
       ...(decision ? {past_actuals:decision} : {}), ...(isBackup ? {imports:converted} : converted[0])};

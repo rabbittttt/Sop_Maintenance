@@ -66,6 +66,7 @@ function mapRecord(record) {
     variant: boundedField(record.variant, 200, '版本'),
     period: boundedField(record.period, 40, '期间'),
     granularity: record.granularity,
+    ...(record.sourceClock ? {source_clock:record.sourceClock} : {}),
     metric: boundedField(record.metric, 60, '指标'),
     quantity,
     location: boundedField(record.location, 200, '库区'),

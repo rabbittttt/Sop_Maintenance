@@ -41,8 +41,10 @@ def seed_workspace(service, now):
             for change in json.loads(audit["payload"]):
                 original = change["before"]
                 originals.setdefault(original["id"], original)
-        for rec in service._records(row["id"]):
-            original = originals.get(rec["id"], rec)
+        for stored in db.execute("SELECT payload FROM reconcile_records WHERE round_id=? ORDER BY rowid", (row["id"],)):
+            raw = json.loads(stored["payload"])
+            rec = service._canonical_record(raw)
+            original = originals.get(rec["id"], raw)
             source_id = source_ids[rec["source_id"]]
             fingerprint = _digest({**{k: v for k, v in original.items() if k not in {
                 "id", "target_id", "warnings", "updated_by", "updated_at"}}, "status": "pending", "source_id": source_id})

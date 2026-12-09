@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { extractRows, extractText, suggestMapping } from '../web/reconcile_ingest/index.mjs';
+import { extractRows, extractText, metricFromHeader, suggestMapping } from '../web/reconcile_ingest/index.mjs';
+import { applyProfile } from '../web/reconcile_ingest/dialog.mjs';
 import { historicalFlow, monthlyRecords } from '../web/reconcile_ingest/monthly.mjs';
 
 const context = {metric:'supply_plan', period:'2026-11', granularity:'month', scope:'total'};
@@ -41,13 +42,19 @@ const summary = monthlyRecords(daily,today,'confirmed');
 const amounts = metric => summary.filter(r => r.metric === metric).map(r => r.quantity);
 assert.deepEqual(amounts('supply_actual'), [30,30]);
 assert.deepEqual(amounts('supply_plan'), [40]);
-assert.deepEqual(amounts('opening_stock'), [5,12]);
-assert.deepEqual(amounts('closing_stock'), [12,18]);
+assert.deepEqual(amounts('monthly_stock'), [12,18]);
+assert.equal(summary.filter(r => r.metric === 'opening_stock' || r.metric === 'closing_stock').length,0);
+assert.ok(summary.filter(r => !r.metric).every(r => r.quantity === null));
 assert.deepEqual(amounts('rep_forecast'), [35,55]);
 assert.deepEqual(monthlyRecords(daily,today,'planned').filter(r=>r.metric==='supply_plan').map(r=>r.quantity),[30,70]);
 assert.ok(summary.every(r=>r.granularity==='month'));
-const lateOpening = daily.find(r => r.metric==='opening_stock' && r.period==='2026-11-30');
-assert.equal(monthlyRecords([lateOpening],today)[0].quantity,null);
+const earlyObservation = daily.find(r => r.metric==='monthly_stock' && r.period==='2026-11-01');
+assert.equal(monthlyRecords([earlyObservation],today)[0].quantity,null);
+const stockRows = [['车型','日期','库存'], ['R7','2026-11-30 12:00',10], ['R7','2026-11-30 23:30',15]];
+const stockMapping = suggestMapping(stockRows);
+const stockRecords = extractRows(stockRows, stockMapping, {...importContext,metric:stockMapping.suggestedMetric});
+assert.equal(monthlyRecords(stockRecords,today)[0].quantity,15);
+assert.ok(monthlyRecords(stockRecords,today)[0].warnings.some(w => w.includes('23:30')));
 const firstDay = daily[0];
 assert.equal(monthlyRecords([firstDay, firstDay],today,'confirmed')[0].quantity,null);
 const reported = {...firstDay, period:'2026-11', granularity:'month', quantity:30};
@@ -60,4 +67,44 @@ assert.equal(dated[0].period,'2026-11');
 const undated = extractText('车型：智界 R7 2027款，实际入库50辆',importContext);
 assert.equal(monthlyRecords(undated,today)[0].period,'');
 assert.equal(historicalFlow(undated[0],today),false);
+const projected = extractText('车型：智界 R7 2027款，11月预计入库50辆',importContext);
+assert.equal(historicalFlow(projected[0],today),true);
+assert.equal(monthlyRecords(projected,today,'confirmed')[0].metric,'inbound_actual');
+assert.equal(monthlyRecords(projected,today,'planned')[0].metric,'sop_plan');
+assert.equal(monthlyRecords(projected,today,'planned')[0].original_metric,'inbound_forecast');
+const future = extractText('车型：智界 R7 2027款，2027年1月预计入库50辆',importContext);
+assert.equal(historicalFlow(future[0],today),false);
+assert.equal(monthlyRecords(future,today)[0].metric,'sop_plan');
+const sop = extractText('车型：智界 R7 2027款，11月SOP计划50辆',importContext);
+assert.equal(historicalFlow(sop[0],today),false);
+for (const label of ['期初库存','库存调整','在途库存']) {
+  const old = extractText('车型：智界 R7 2027款，11月' + label + '10辆',importContext);
+  assert.deepEqual(monthlyRecords(old,today),[]);
+}
+for (const label of ['库存','库存量','库存（辆）','库存为100辆','期末库存量']) {
+  assert.equal(metricFromHeader(label), 'monthly_stock', label);
+}
+for (const label of ['库存周转天数','库存金额（元）','月末库存周转率','月末库存为100天']) {
+  assert.equal(metricFromHeader(label),'',label);
+  const records = extractText('车型：智界 R7 2027款，11月' + label + '30', {metrics:{monthly_stock:'月末库存'},...importContext});
+  assert.ok(records.every(r => r.metric !== 'monthly_stock'), label);
+}
+assert.equal(metricFromHeader('月初实际入库'),'inbound_actual');
+assert.equal(metricFromHeader('周末供应计划'),'supply_plan');
+const oldLayout = [['车型','日期','期初库存','期末库存','供应计划'],['R7','2026-11-30',30,42,17]];
+const oldSheet = {rows:oldLayout}, labels = {monthly_stock:'月末库存', supply_plan:'供应计划'};
+const stockSuggestion = suggestMapping(oldLayout, labels);
+assert.equal(stockSuggestion.columns.quantity, 3);
+const oldProfile = {layout:'long',columns:{model:0,period:1,quantity:2},periodColumns:[],metric:'opening_stock'};
+const restored = applyProfile(oldSheet,stockSuggestion,labels,oldProfile);
+assert.equal(restored.columns.quantity,3);
+assert.equal(extractRows(oldLayout,restored,importContext)[0].quantity,42);
+const chosen = applyProfile(oldSheet,stockSuggestion,labels,{...oldProfile,columns:{...oldProfile.columns,quantity:4}});
+assert.equal(chosen.suggestedMetric,'supply_plan');
+assert.equal(extractRows(oldLayout,chosen,importContext)[0].quantity,17);
+const retiredOnly = oldLayout.map(row => row.slice(0,3));
+assert.deepEqual(extractRows(retiredOnly,suggestMapping(retiredOnly),importContext),[]);
+const turnover = [['车型','日期','库存周转天数','月末库存'],oldLayout[1].slice(0,4)];
+const turnoverProfile = {...oldProfile,metric:'monthly_stock'};
+assert.equal(applyProfile({rows:turnover},suggestMapping(turnover),labels,turnoverProfile).columns.quantity,3);
 console.log('PASS: reconciliation text quantities and model-total Excel rows.');

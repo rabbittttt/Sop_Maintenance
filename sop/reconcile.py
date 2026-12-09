@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from calendar import monthrange
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import date, timedelta
@@ -15,7 +16,7 @@ from uuid import uuid4
 
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
 from .reconcile_baseline import capture_baseline
-from .reconcile_engine import FORMULAS, METRICS, reconcile, validate_record
+from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, METRICS, reconcile, validate_record
 from .reconcile_weekly import live_baseline, record_months, seed_workspace
 from .source_rules import normalize_generation
 from .store import ConflictError, ValidationError, month_range, stamp, text_field as store_text_field, validate_month
@@ -30,6 +31,40 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 RECORD_FIELDS = {"target_id": ("关联车型", 160), "model": ("原文车型", 200), "variant": ("原文版本", 200),
                  "period": ("期间", 40), "granularity": ("时间粒度", 10), "metric": ("指标", 60),
                  "location": ("库区", 200), "batch": ("批次", 200), "scope": ("范围", 16)}
+METRIC_ALIASES = {"inbound_forecast": "sop_plan", "closing_stock": "monthly_stock"}
+RETIRED_METRICS = {"opening_stock": "期初库存", "transit": "在途车辆", "adjustments": "库存调整"}
+
+
+def _active_rules(saved):
+    labels = {**METRICS, **{key: name for key, name in saved["metrics"].items()
+                            if key not in METRIC_ALIASES and key not in RETIRED_METRICS}}
+    formulas = dict(FORMULAS)
+    for key, rule in saved["formulas"].items():
+        if key == "expected_closing":
+            continue
+        keys = [term[1:] for term in rule["terms"]]
+        mapped = [METRIC_ALIASES.get(k, k) for k in keys]
+        # A retired operand has no current value. Two formerly distinct
+        # operands can also collapse into one metric and double-count it.
+        if any(k not in labels for k in mapped) or len(set(keys)) != len(set(mapped)):
+            continue
+        formulas[key] = {**rule, "terms": [term[0] + k for term, k in zip(rule["terms"], mapped)]}
+    stock_name = METRICS["monthly_stock"]
+    if "monthly_stock" not in saved["metrics"]:
+        # The new standard label may already have belonged to a maintained
+        # metric or formula. Keep its key, values and references editable.
+        collisions = [(labels, k) for k, v in labels.items() if k != "monthly_stock" and v == stock_name]
+        collisions.extend((rule, "label") for rule in formulas.values() if rule["label"] == stock_name)
+        used = set(labels.values()) | {rule["label"] for rule in formulas.values()}
+        for item, key in collisions:
+            index = 1
+            name = stock_name + "（历史）"
+            while name in used:
+                index += 1
+                name = f"{stock_name}（历史{index}）"
+            item[key] = name
+            used.add(name)
+    return {"metrics": labels, "formulas": formulas}
 
 
 def _encode(value):
@@ -130,10 +165,13 @@ class Reconciliation:
         return json.loads(self.db.execute("SELECT payload FROM reconcile_baselines WHERE round_id=? AND version=?",
                                          (row["id"], row["baseline_version"])).fetchone()[0])
 
-    def _rules(self, round_id):
+    def _rules(self, round_id, *, historical=False):
         row = self.db.execute("SELECT payload FROM reconcile_rules WHERE round_id=?", (round_id,)).fetchone()
         rules = json.loads(row[0]) if row else {"metrics": {}, "formulas": dict(FORMULAS)}
-        return {**rules, "metrics": {**METRICS, **rules["metrics"]}}
+        if historical and round_id not in ("", "workspace") and "expected_closing" in rules["formulas"]:
+            labels = {k: v for k, v in METRICS.items() if k != "monthly_stock"}
+            return {**rules, "metrics": {**labels, **LEGACY_INVENTORY, **rules["metrics"]}}
+        return _active_rules(rules)
 
     def _ensure_workspace(self):
         if not self.db.execute("SELECT 1 FROM reconcile_rounds WHERE id='workspace'").fetchone():
@@ -180,14 +218,14 @@ class Reconciliation:
         if not isinstance(labels, dict) or not METRICS.keys() <= labels.keys() or len(labels) > 64:
             raise ValidationError("须保留基础指标，最多可设置64个指标。")
         if not isinstance(formulas, dict) or not FORMULAS.keys() <= formulas.keys() or len(formulas) > 32:
-            raise ValidationError("须保留供应缺口与计算期末库存公式，最多可设置32个公式。")
+            raise ValidationError("须保留供应缺口公式，最多可设置32个公式。")
         names = set()
         for key, label in [*labels.items(), *((k, v.get("label") if isinstance(v, dict) else None) for k, v in formulas.items())]:
             if key not in METRICS and key not in FORMULAS and not re.fullmatch(r"custom_[a-z0-9]{1,40}", key):
                 raise ValidationError("指标编号无效。")
             if not isinstance(label, str) or not label.strip() or len(label) > 40 or any(c in label for c in "+-＋－\n\r"):
                 raise ValidationError("指标名称须为1至40个字符，不能含加减号或换行。")
-            if label != label.strip() or label in names or label == "库存差额":
+            if label != label.strip() or label in names:
                 raise ValidationError("指标名称重复或含首尾空格。")
             names.add(label)
         if labels.keys() & formulas.keys():
@@ -198,8 +236,6 @@ class Reconciliation:
                 isinstance(t, str) and t[:1] in {"+", "-"} and t[1:] in labels for t in terms
             ):
                 raise ValidationError(formula["label"] + "的公式须由基础指标和加减号组成。")
-            if key == "expected_closing" and any(t[1:] == "closing_stock" for t in terms):
-                raise ValidationError("计算期末库存不能引用实盘期末库存。")
         rules = {"metrics": labels, "formulas": formulas}
         with self._transaction():
             if round_id == "defaults":
@@ -224,7 +260,15 @@ class Reconciliation:
         return self.detail(round_id)
 
     @staticmethod
-    def _canonical_record(record):
+    def _canonical_record(record, *, historical=False):
+        metric = record["metric"]
+        if not historical and metric in RETIRED_METRICS:
+            return {**record, "status": "excluded", "legacy_metric_label": RETIRED_METRICS[metric]}
+        if not historical and metric in METRIC_ALIASES:
+            migrated = {**record, "metric": METRIC_ALIASES[metric], "original_metric": metric}
+            if metric == "closing_stock" and record["granularity"] != "month" and record["status"] == "confirmed":
+                migrated["status"] = "pending"
+            return migrated
         if record["metric"] == "sales_actual":
             return {**record, "metric": "locked_orders"}
         if record["metric"] in {"sales_plan", "outbound_actual"}:
@@ -234,8 +278,8 @@ class Reconciliation:
                     "warnings": [*record.get("warnings", []), "旧指标口径已变更，请重新核对原文。"]}
         return record
 
-    def _records(self, round_id):
-        return [self._canonical_record(json.loads(row[0])) for row in self.db.execute(
+    def _records(self, round_id, *, historical=False):
+        return [self._canonical_record(json.loads(row[0]), historical=historical) for row in self.db.execute(
             "SELECT payload FROM reconcile_records WHERE round_id=? ORDER BY rowid", (round_id,))]
 
     def detail(self, round_id, *, include_baseline=False, first_month=None):
@@ -243,8 +287,9 @@ class Reconciliation:
             if round_id == "workspace":
                 self._ensure_workspace()
             row = self._round(round_id)
-            rules = self._rules(round_id)
-            records = self._records(round_id)
+            rules = self._rules(round_id, historical=True)
+            historical = "expected_closing" in rules["formulas"]
+            records = self._records(round_id, historical=historical)
             if first_month:
                 records = [r for r in records if r["granularity"] == "month" and r["period"] >= first_month]
             current = stamp(self.store.clock())[:7]
@@ -258,13 +303,16 @@ class Reconciliation:
         candidates = [{**r, "model": labels.get(r["target_id"], r["model"])} for r in records]
         result = reconcile(baseline["records"] + candidates, rules["metrics"], rules["formulas"])
         months = sorted({g["period"] for g in result["groups"]} | record_months(records))
+        cutoffs = {month: f"{month}-{monthrange(int(month[:4]), int(month[5:]))[1]} 24:00"
+                   for month in months if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month)}
         issue_record_ids = {rid for issue in result["issues"] for rid in issue["record_ids"]}
         review = [{**record, "confirmation_errors": self._confirmation_errors(candidate, row, rules["metrics"])}
                   if record["status"] != "confirmed" else record for record, candidate in zip(records, candidates)]
         if round_id == "workspace":
             row.pop("start_month")
             row.pop("end_month")
-        return {**row, "months": months, "sources": sources, "records": (baseline["records"] + records if include_baseline else review),
+        return {**row, "months": months, **({} if historical else {"period_cutoffs": cutoffs}), "sources": sources,
+                "records": (baseline["records"] + records if include_baseline else review),
                 "targets": [{key: t[key] for key in ("id", "label", "level")} for t in baseline["targets"]],
                 "result": result, "baseline_count": len(baseline["records"]), **rules,
                 "baseline_records": [r for r in baseline["records"] if r["id"] in issue_record_ids]}
@@ -504,7 +552,16 @@ class Reconciliation:
                     candidate = self._candidate(value, source_id, targets, aliases)
                     if live is not None:
                         self._monthly_input(candidate, value, body, now[:10], restore)
-                    fingerprint = _digest({key: val for key, val in candidate.items() if key not in {"warnings", "target_id"}})
+                    identity = {key: val for key, val in candidate.items() if key not in {"warnings", "target_id", "original_metric"}}
+                    fingerprint = _digest(identity)
+                    if existing and candidate["metric"] in {"monthly_stock", "sop_plan"}:
+                        # Reimporting the same source after upgrading must match
+                        # its original candidate fingerprint, including reviewed rows.
+                        previous_metric = "closing_stock" if candidate["metric"] == "monthly_stock" else "inbound_forecast"
+                        old_fingerprint = _digest({**identity, "metric": previous_metric})
+                        if self.db.execute("SELECT 1 FROM reconcile_records WHERE source_id=? AND fingerprint=?",
+                                           (source_id, old_fingerprint)).fetchone():
+                            continue
                     candidate.update(id=uuid4().hex, updated_at=now, updated_by=owner)
                     cursor = self.db.execute("INSERT OR IGNORE INTO reconcile_records VALUES (?,?,?,?,?)",
                                              (candidate["id"], round_id, source_id, fingerprint, _encode(candidate)))
@@ -523,6 +580,13 @@ class Reconciliation:
     @staticmethod
     def _monthly_input(record, raw, body, today, restore):
         month = record["period"]
+        input_metric = record["metric"]
+        marker = raw.get("original_metric")
+        if marker in ("inbound_actual", "inbound_forecast") and input_metric in ("sop_plan", "inbound_actual", "inbound_forecast"):
+            input_metric = marker
+        if input_metric in ("inbound_actual", "inbound_forecast") and (marker or input_metric == "inbound_forecast"):
+            record["original_metric"] = input_metric
+        record["metric"] = METRIC_ALIASES.get(record["metric"], record["metric"])
         if record["granularity"] != "month":
             if restore:
                 record["warnings"].append("历史资料需要核对月度数量。")
@@ -541,10 +605,10 @@ class Reconciliation:
             record["source_start_date"] = day
         if not month or not (month < today[:7] or day and day < today):
             return
-        past_metrics = {"inbound_actual": ("inbound_actual", "inbound_forecast"),
-                        "inbound_forecast": ("inbound_actual", "inbound_forecast"),
+        past_metrics = {"inbound_actual": ("inbound_actual", "sop_plan"),
+                        "inbound_forecast": ("inbound_actual", "sop_plan"),
                         "supply_plan": ("supply_actual", "supply_plan"), "supply_actual": ("supply_actual", "supply_plan")}
-        choices = past_metrics.get(record["metric"])
+        choices = past_metrics.get(input_metric)
         if choices:
             decision = body.get("past_actuals")
             if decision not in ("confirmed", "planned"):
@@ -584,7 +648,8 @@ class Reconciliation:
             row = self._round(round_id, body)
             baseline = live or self._baseline(row)
             targets = {target["id"]: target for target in baseline["targets"]}
-            labels = self._rules(round_id)["metrics"]
+            rules = self._rules(round_id, historical=True)
+            labels = rules["metrics"]
             edits = []
             seen = set()
             for change in changes:
@@ -596,7 +661,7 @@ class Reconciliation:
                 if not stored:
                     raise ValidationError("待更新记录不存在。")
                 before = json.loads(stored["payload"])
-                merged = {**self._canonical_record(before), **change}
+                merged = {**self._canonical_record(before, historical="expected_closing" in rules["formulas"]), **change}
                 record = {**before, **self._record_fields(merged), "status": merged["status"]}
                 if record["status"] not in ("pending", "confirmed", "excluded"):
                     raise ValidationError("确认状态无效。")

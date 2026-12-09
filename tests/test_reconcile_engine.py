@@ -78,19 +78,15 @@ class ReconcileEngineTests(unittest.TestCase):
                 self.assertIsNone(result["groups"][0]["values"]["supply_plan"])
                 self.assertEqual(result["issues"][0]["type"], expected)
 
-    def test_stock_balance_requires_actual_flows_and_explicit_adjustment(self):
-        evidence = [
-            record(metric, metric, quantity, location="全部仓库")
-            for metric, quantity in (("opening_stock", 100), ("inbound_actual", 30),
-                                     ("locked_orders", 20), ("closing_stock", 105))
-        ]
-        result = reconcile(evidence)
+    def test_month_end_inventory_is_an_observation(self):
+        stock = record("stock", "monthly_stock", 0)
+        result = reconcile([stock, record("lock", "locked_orders", 20)])
         self.assertEqual(result["issues"], [])
-        self.assertIsNone(result["groups"][0]["balance"]["difference"])
-        result = reconcile(evidence + [record("adjustment", "adjustments", 0, location="全部仓库")])
-        self.assertEqual(result["groups"][0]["balance"]["expected_closing"], 110)
-        self.assertEqual(result["groups"][0]["balance"]["difference"], -5)
-        self.assertEqual(result["issues"][0]["type"], "balance_mismatch")
+        group, = result["groups"]
+        self.assertEqual(group["values"]["monthly_stock"], 0)
+        self.assertNotIn("balance", group)
+        self.assertEqual(set(group["calculated"]), {"supply_gap"})
+        self.assertTrue(validate_record({**stock, "granularity": "day", "period": "2026-11-12"}))
 
     def test_period_overlap_and_invalid_confirmation(self):
         month = record("month", "sop_plan", 30)

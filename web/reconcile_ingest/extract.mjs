@@ -2,8 +2,7 @@
 const LABELS = Object.freeze({
   locked_orders: '交车锁单量', sop_plan: 'SOP计划量', demand_plan: '要货计划', rep_forecast: '计划代表预测销量',
   supply_plan: '供应计划', supply_actual: '实际供应量',
-  transit: '在途量', inbound_forecast: '预计入库', inbound_actual: '实际入库量',
-  opening_stock: '期初库存', closing_stock: '期末库存', adjustments: '库存调整',
+  inbound_actual: '实际入库量', monthly_stock: '月末库存',
 });
 export function metricLabel(key) { return LABELS[key] || '待选择口径'; }
 export function columnLabel(index) {
@@ -33,21 +32,27 @@ const metricRules = [
   ['demand_plan', /要货计划|计划要货|官方(?:销量预测|预测销量)|计划销量/],
   ['supply_actual', /实际供应(?:量)?|供应实绩|实际供货(?:量)?|供货实绩|已供应|已供货/],
   ['supply_plan', /供应计划|供货计划|计划供应|计划供货|预计供应|预计供货|供应承诺|可供应|排产计划|计划排产|排产|供应量|供货量|供应|供货/],
-  ['transit', /在途(?:数量|车辆|量)?/],
-  ['opening_stock', /期初库存|周初库存|月初库存|初始库存|期初/],
-  ['closing_stock', /期末库存|周末库存|月末库存|期末结存|期末/],
-  ['adjustments', /库存调整|调整量|调整数量|盘盈|盘亏/],
+  ['retired_stock', /(?:期初|月初|周初|周末|初始)(?:库存|结存)|库存(?:期初|月初|调整|盘盈|盘亏)|(?:盘盈|盘亏|在途)(?:库存|量|车辆|数量)?|调整(?:量|数量)/],
+  ['monthly_stock', /(?:(?:月末|期末)(?:库存|结存)|库存)(?:数量|量|台数|辆数)?(?:\s*[（(]\s*(?:万?辆|台)\s*[）)])?/],
   ['inbound_forecast', /预计入库|计划入库|预测入库|预估入库|入库预测|入库计划|入库预计|入库预估/],
   ['inbound_actual', /实际入库|入库实绩|已入库|完成入库|入库实际|入库量|入库/],
   ['locked_orders', /实际销量|实际销售|销量实绩|销售实绩|已销售|已售|销量|销售量/],
 ];
+// A quantity label can end here or precede a vehicle count. Longer names such
+// as 库存周转天数 are distinct metrics, even when a configured label is a prefix.
+const stockQuantityTail = /^\s*(?:$|[，,；;。]|(?:为|是|共|[:：=])?\s*[+-]?\d[\d.,，]*\s*(?:万?辆|台|(?=[，,；;。]|$)))/;
 function metricFrom(value, labels = LABELS) {
   const text = clean(value);
+  if (text === 'inbound_forecast') return text;
+  if (text === 'closing_stock') return 'monthly_stock';
+  if (['opening_stock', 'transit', 'adjustments'].includes(text)) return 'retired_stock';
   if (Object.hasOwn(labels, text)) return text;
   const exact = Object.entries(labels).find(([, label]) => text === label);
   if (exact) return exact[0];
   if (/销量预测|销售预测|预测销量|预计销量/.test(text) && !/计划代表|官方/.test(text)) return '';
-  for (const [key, pattern] of metricRules) if (pattern.test(text)) {
+  for (const [key, pattern] of metricRules) {
+    const match = pattern.exec(text);
+    if (!match || (key === 'monthly_stock' && !stockQuantityTail.test(text.slice(match.index + match[0].length)))) continue;
     if (['inbound_actual', 'locked_orders'].includes(key) && /预计|计划|预测|拟|承诺|目标|待|将/.test(text)) return key === 'inbound_actual' && /预计|计划|预测|预估/.test(text) ? 'inbound_forecast' : '';
     return key;
   }
@@ -64,6 +69,13 @@ function monday(date) { const result = new Date(date); result.setUTCDate(result.
 function contextDate(context) {
   const match = clean(context.asOf).match(/^(\d{4})-(\d{2})-(\d{2})/);
   return match ? dateParts(match[1], match[2], match[3]) : null;
+}
+function clockAfterDate(text, dateMatch) {
+  const clock = text.slice(dateMatch.index + dateMatch[0].length).match(/^[T\s]*(\d{1,2})[:：](\d{2})(?:[:：](\d{2}))?/);
+  if (!clock) return '';
+  const [, h, m, sec = '00'] = clock;
+  if (+h > 24 || +m > 59 || +sec > 59 || (+h === 24 && (+m || +sec))) return 'invalid';
+  return h.padStart(2, '0') + ':' + m + ':' + sec;
 }
 function periodFrom(value, context = {}) {
   const result = { period: '', granularity: 'month', warnings: [] };
@@ -94,7 +106,7 @@ function periodFrom(value, context = {}) {
       return {...result, granularity:'range', warnings:['检测到日期范围，请核对所属月与数量。']};
     }
     if (grain === 'week') result.warnings.push('明确日日期按所选周粒度归属到周一，请确认此数量确为整周口径（即使原日期恰为周一）');
-    return { period: iso(grain === 'week' ? monday(date) : date), granularity: grain, warnings: result.warnings };
+    return { period: iso(grain === 'week' ? monday(date) : date), granularity: grain, clock:clockAfterDate(text,match), warnings: result.warnings };
   }
   match = text.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})(?:月)?(?!\d)/)
     || text.match(/^(19\d{2}|20\d{2}|21\d{2})(0[1-9]|1[0-2])$/);
@@ -110,7 +122,7 @@ function periodFrom(value, context = {}) {
     if (!year) return { ...result, warnings: ['日期缺少年份，请补全日期'] };
     const date = dateParts(year, match[1], match[2]);
     if (!date) return { ...result, warnings: ['日期无效，请核对'] };
-    return { period: iso(date), granularity: 'day', warnings: [yearHint] };
+    return { period: iso(date), granularity: 'day', clock:clockAfterDate(text,match), warnings: [yearHint] };
   }
   match = text.match(/(\d{1,2})月/);
   if (match) {
@@ -131,7 +143,7 @@ function periodFrom(value, context = {}) {
 function looksLikePeriod(value) {
   const text = clean(value);
   if (/^(?:19|20|21)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])?$/.test(text)) return true;
-  return /^\s*(?:(?:\d{4}[-/.年])?\d{1,2}(?:[-/.月]\d{1,2}(?:日|号)?)?|(?:\d{4}[-年/]?)?[Ww]\d{1,2}|\d{1,2}月|本周|下周|本月|下月)(?:月|周|\s*\(.*\))?\s*$/.test(text) && /[-/.年月周w]/i.test(text);
+  return /^\s*(?:(?:\d{4}[-/.年])?\d{1,2}(?:[-/.月]\d{1,2}(?:日|号)?)?|(?:\d{4}[-年/]?)?[Ww]\d{1,2}|\d{1,2}月|本周|下周|本月|下月)(?:月|周|\s*\(.*\))?(?:[T\s]+\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)?\s*$/.test(text) && /[-/.年月周w]/i.test(text);
 }
 function parseQuantity(value, metric) {
   const text = clean(value);
@@ -141,7 +153,7 @@ function parseQuantity(value, metric) {
   if (!match) return { quantity: null, warnings: ['数量格式无法可靠识别，请手动确认'] };
   if (match[3] === '单' && metric !== 'locked_orders') return { quantity: null, warnings: ['原数量以订单为单位，请确认指标口径'] };
   const quantity = Number(match[1].replaceAll(',', '')) * (match[2] ? 10000 : 1);
-  if (!Number.isSafeInteger(quantity) || (metric !== 'adjustments' && quantity < 0)) return { quantity: null, warnings: ['数量必须为安全范围内整数；只有库存调整允许负数'] };
+  if (!Number.isSafeInteger(quantity) || quantity < 0) return { quantity: null, warnings: ['数量须为非负整数'] };
   return { quantity, warnings: match[2] ? ['数量已按明确“万”单位换算为辆，请确认'] : [] };
 }
 function candidate(context, fields = {}) {
@@ -152,7 +164,7 @@ function candidate(context, fields = {}) {
   };
   record.warnings = unique([
     ...record.warnings, !record.model && '车型缺失，请补全', !record.period && '周期缺失，请补全',
-    !Object.hasOwn(context.metrics || LABELS, record.metric) && '业务口径未明确，请选择',
+    record.metric !== 'inbound_forecast' && !Object.hasOwn(context.metrics || LABELS, record.metric) && '业务口径未明确，请选择',
     record.quantity == null && '数量尚未明确',
   ]);
   return record;
@@ -184,6 +196,7 @@ export async function readWorkbook(file) {
             const month = String(parts.y).padStart(4, '0') + '-' + String(parts.m).padStart(2, '0');
             const format = cell.z.replace(/"[^"]*"|\[[^\]]*\]|\\./g, '');
             value = /m/i.test(format) && !/[dhs]/i.test(format) ? month : month + '-' + String(parts.d).padStart(2, '0');
+            if (/[hs]/i.test(format)) value += ' ' + [parts.H, parts.M, parts.S].map(v => String(v).padStart(2,'0')).join(':');
           }
         }
         row.push(value);
@@ -214,7 +227,12 @@ export function suggestMapping(rows, labels = LABELS) {
   const { headerRow, columns, periodColumns, metricColumns, score } = best;
   const warnings = [], layout = periodColumns.length ? 'wide' : 'long';
   let suggestedMetric = '';
-  if (layout === 'long' && columns.quantity == null && metricColumns.length) { columns.quantity = metricColumns[0].c; suggestedMetric = metricColumns[0].metric; }
+  const activeColumns = metricColumns.filter(item => item.metric !== 'retired_stock');
+  if (layout === 'long' && columns.quantity == null && metricColumns.length) {
+    const preferred = activeColumns[0] || metricColumns[0];
+    columns.quantity = preferred.c;
+    suggestedMetric = preferred.metric;
+  }
   if (!suggestedMetric) {
     const title = rows.slice(0, headerRow + 1).flat().map(clean).filter(Boolean).join(' ');
     const metrics = unique(metricRules.filter(([, pattern]) => pattern.test(title)).map(([metric]) => metric));
@@ -223,7 +241,7 @@ export function suggestMapping(rows, labels = LABELS) {
   if (score < 8) warnings.push('未可靠识别标题行，请手动选择标题行与列映射');
   if (columns.model == null) warnings.push('未识别车型列，请手动指定或填写默认车型');
   if (layout === 'long' && columns.quantity == null) warnings.push('未识别数量列，请手动指定');
-  if (layout === 'long' && metricColumns.length > 1) warnings.push('检测到多个指标数量列；当前只选择第一列，请分次选择其他口径导入');
+  if (layout === 'long' && activeColumns.length > 1) warnings.push('检测到多个指标数量列；当前只选择第一项有效指标，请分次选择其他口径导入');
   if (layout === 'wide') warnings.push('横表将逐个日期列生成候选；请核对年、粒度与默认业务口径');
   return { headerRow, layout, columns, periodColumns: layout === 'wide' ? periodColumns : [], suggestedMetric, warnings };
 }
@@ -245,6 +263,7 @@ export function extractRows(rows, mapping = {}, context = {}) {
   const results = [], columns = mapping.columns || {}, headerRow = Number.isInteger(mapping.headerRow) ? mapping.headerRow : 0;
   if (!Array.isArray(rows)) return results;
   const headers = rows[headerRow] || [], merges = mapping.merges || context.merges || rows.merges || [];
+  if (mapping.layout === 'long' && metricFrom(headers[columns.quantity], context.metrics) === 'retired_stock') return [];
   const formulaCells = new Set(mapping.formulaCells || context.formulaCells || rows.formulaCells || []);
   const selectedPeriods = unique((mapping.periodColumns || []).map(Number).filter(index => Number.isInteger(index) && index >= 0));
   for (let r = headerRow + 1; r < rows.length; r++) {
@@ -288,7 +307,7 @@ export function extractRows(rows, mapping = {}, context = {}) {
       if (formulaCells.has(quantityAddress)) warnings.push('数量来自工作簿保存的公式缓存；未重新计算，请核对原表');
       results.push(candidate(context, {
         sourceRef: `${context.sheetName || '工作表'}!${unique([...refs, quantityAddress, mapping.layout === 'wide' && Number.isInteger(c) ? `${columnLabel(c)}${headerRow + 1}` : '']).join(', ') || `第${r + 1}行`}`,
-        model, variant, location, batch, metric, period: period.period, granularity: period.granularity,
+        model, variant, location, batch, metric, period: period.period, granularity: period.granularity, sourceClock:period.clock,
         quantity: quantity.quantity, warnings: [...warnings, ...period.warnings, ...quantity.warnings], originalText,
       }));
     }
@@ -324,15 +343,15 @@ function allMetricHits(text, labels) {
     }
   }
   for (const [metric, pattern] of metricRules) for (const match of text.matchAll(new RegExp(pattern.source, pattern.flags + 'g'))) hits.push({ metric, index: match.index, text: match[0] });
-  hits.sort((a, b) => a.index - b.index || b.text.length - a.text.length);
-  return hits.filter((hit, index, all) => !all.slice(0, index).some(previous => hit.index >= previous.index && hit.index < previous.index + previous.text.length));
+  const recognized = hits.filter(hit => hit.metric !== 'monthly_stock' || stockQuantityTail.test(text.slice(hit.index + hit.text.length)));
+  recognized.sort((a, b) => a.index - b.index || b.text.length - a.text.length);
+  return recognized.filter((hit, index, all) => !all.slice(0, index).some(previous => hit.index >= previous.index && hit.index < previous.index + previous.text.length));
 }
 
 const explicitAmountPattern = /(?<![\d.+\-−－])(?<!\d[,，])[+-]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?\s*(?:万\s*)?(?:辆|台车|台|单)(?![A-Za-z])/g;
 
 function defaultAmount(segment, metric, labels = LABELS) {
-  if (!Object.hasOwn(labels, metric) || /约|大概|左右|上下|可能|暂估|待确认|至少|至多|不少于|不超过|以上|以下|以内|[<>≤≥]/.test(segment)) return null;
-  if (metric === 'adjustments' && /盘亏|减少|扣减|调减|减去/.test(segment)) return null;
+  if ((!Object.hasOwn(labels, metric) && metric !== 'inbound_forecast') || /约|大概|左右|上下|可能|暂估|待确认|至少|至多|不少于|不超过|以上|以下|以内|[<>≤≥]/.test(segment)) return null;
   const amounts = [...segment.matchAll(explicitAmountPattern)];
   if (amounts.length !== 1) return null;
   const [amount] = amounts;
@@ -376,7 +395,7 @@ export function extractText(text, context = {}) {
         if (!amount && localModels.length === 1 && label === localModels[0] && (lineHasMetric || lineHasOneAmount)) continue;
         records.push(candidate(context, {
           sourceRef: `第 ${lineIndex + 1} 行 · 片段 ${segmentIndex + 1}`, model, variant, location, batch, scope,
-          period: resolvedPeriod.period, granularity: resolvedPeriod.granularity, metric: amount ? context.metric : '',
+          period: resolvedPeriod.period, granularity: resolvedPeriod.granularity, sourceClock:resolvedPeriod.clock, metric: amount ? context.metric : '',
           quantity: amount?.quantity ?? null, originalText: line,
           warnings: [...baseWarnings, ...(amount ? amount.warnings : ['未识别出明确的数量与业务口径，原文已保留，请人工补全'])],
         }));
@@ -406,7 +425,7 @@ export function extractText(text, context = {}) {
         if (localModels.length > 1) quantity.quantity = null;
         records.push(candidate(context, {
           sourceRef: `第 ${lineIndex + 1} 行 · 片段 ${segmentIndex + 1} · ${hit.text}`,
-          model, variant, location, batch, period: hitPeriod.period, granularity: hitPeriod.granularity,
+          model, variant, location, batch, period: hitPeriod.period, granularity: hitPeriod.granularity, sourceClock:hitPeriod.clock,
           metric, quantity: quantity.quantity, scope,
           warnings: [...warnings, ...quantity.warnings], originalText: line,
         }));
