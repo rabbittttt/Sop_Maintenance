@@ -4,6 +4,7 @@ import json
 import tempfile
 import threading
 import unittest
+from tests import write_rules
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,9 +18,9 @@ class GenerationAPITest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.config = self.root / "shared_config.py"
-        self.config.write_text("MERGE_GROUPS = {'A Total': ['A One', 'A Two']}\n", encoding="utf-8")
-        rule_patch = patch("sop.source_rules.DEFAULT_CONFIG_PATH", self.config)
+        self.config = self.root / "rules.sqlite3"
+        write_rules(self.config, {'A Total': ['A One', 'A Two']})
+        rule_patch = patch("sop.source_rules.RULES_DB_PATH", self.config)
         rule_patch.start()
         self.addCleanup(rule_patch.stop)
         source = self.root / "sales.json"
@@ -63,15 +64,15 @@ class GenerationAPITest(unittest.TestCase):
     def test_poll_reloads_rule_change_and_exposes_invalid_config(self):
         path = "/api/status"
         first = self.request(path)[1]["generation_view"]
-        self.config.write_text("MERGE_GROUPS = {'A Total': ['A One', 'A Six']}\n", encoding="utf-8")
+        write_rules(self.config, {'A Total': ['A One', 'A Six']})
         second = self.request(path)[1]["generation_view"]
         self.assertNotEqual(first["rule_signature"], second["rule_signature"])
-        self.config.write_text("MERGE_GROUPS = BROKEN\n", encoding="utf-8")
+        write_rules(self.config, "invalid")
         code, invalid = self.request(path)
         self.assertEqual(code, 200)
-        self.assertIn("MERGE_GROUPS", invalid["generation_view"]["error"])
+        self.assertIn("代际合并规则", invalid["generation_view"]["error"])
         code, invalid = self.request("/api/settings", {"generation_mode": "summary"})
         self.assertEqual(code, 400, invalid)
         self.assertEqual(self.store.settings().get("generation_mode", "detail"), "detail")
-        self.config.write_text("MERGE_GROUPS = {}\n", encoding="utf-8")
+        write_rules(self.config, {})
         self.assertNotIn("error", self.request(path)[1]["generation_view"])

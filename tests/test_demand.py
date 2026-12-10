@@ -5,6 +5,7 @@ import json
 import tempfile
 import threading
 import unittest
+from tests import write_rules
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,9 +23,9 @@ class DemandTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.rules = self.root / 'rules.py'
-        self.rules.write_text('MERGE_GROUPS = {}', encoding='utf-8')
-        rule_patch = patch.dict('os.environ', {'SOP_SHARED_CONFIG': str(self.rules)})
+        self.rules = self.root / 'rules.sqlite3'
+        write_rules(self.rules, {})
+        rule_patch = patch.dict('os.environ', {'SOP_VEHICLE_RULES_DB': str(self.rules)})
         rule_patch.start()
         self.addCleanup(rule_patch.stop)
         self.store = SOPStore(self.root / 'store.sqlite3', self.root / 'sales.json',
@@ -79,7 +80,7 @@ class DemandTest(unittest.TestCase):
         self.assertEqual(len(snapshot['demand_plans']), 4)
 
     def test_summary_and_members_export_only_direct_inputs(self):
-        self.rules.write_text("MERGE_GROUPS = {'智界 全新 2027款汇总': ['智界 A 2027款', '智界 B 2027款']}", encoding='utf-8')
+        write_rules(self.rules, {'智界 全新 2027款汇总': ['智界 A 2027款', '智界 B 2027款']})
         self.store.read_sales()
         demand.import_content(self.store, self.table([
             ['智界', 'A 2027款', 10, 2], ['智界', 'B 2027款', 20, 3],

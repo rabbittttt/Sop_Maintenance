@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from tests import write_rules
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -29,8 +30,8 @@ class ReconcileHTTPTest(unittest.TestCase):
         self.orders.mkdir()
         self.docs = self.root / "对账资料"
         self.docs.mkdir()
-        self.rules = self.root / "shared_config.py"
-        self.rules.write_text("MERGE_GROUPS = {}", encoding="utf-8")
+        self.rules = self.root / "rules.sqlite3"
+        write_rules(self.rules, {})
         self.source = self.root / "sales.json"
         self.source.write_text(json.dumps({
             "products": [{"id": "max", "brand": "智界", "model": "R7", "generation": "智界 R7 2027款", "version": "Max"}],
@@ -39,7 +40,7 @@ class ReconcileHTTPTest(unittest.TestCase):
                              "metric": "locked_orders", "value": 1500}],
         }), encoding="utf-8")
         self.clock = lambda: datetime(2026, 11, 10, 9, tzinfo=TZ)
-        environment = patch.dict("os.environ", {"SOP_SHARED_CONFIG": str(self.rules), "SOP_SOURCE_DIR": str(self.orders),
+        environment = patch.dict("os.environ", {"SOP_VEHICLE_RULES_DB": str(self.rules), "SOP_SOURCE_DIR": str(self.orders),
                                                 "SOP_RECONCILE_DIR": str(self.docs)})
         environment.start()
         self.addCleanup(environment.stop)

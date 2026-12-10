@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+from tests import write_rules
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -18,11 +19,11 @@ class SummaryHierarchyTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="sop-summary-hierarchy-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.rules_file = self.root / "shared_config.py"
+        self.rules_file = self.root / "rules.sqlite3"
         self.group = "智界 R7 2026款汇总"
         self.groups = {self.group: ["智界 R7 2025款", "智界 R7 2026款"]}
         self.write_rules()
-        rule_patch = patch("sop.source_rules.DEFAULT_CONFIG_PATH", self.rules_file)
+        rule_patch = patch("sop.source_rules.RULES_DB_PATH", self.rules_file)
         rule_patch.start(); self.addCleanup(rule_patch.stop)
         self.source = self.root / "sales.json"
         self.source.write_text(json.dumps({"meta": {}, "products": [
@@ -39,7 +40,7 @@ class SummaryHierarchyTest(unittest.TestCase):
         self.addCleanup(lambda: self.store.close())
 
     def write_rules(self):
-        self.rules_file.write_text("MERGE_GROUPS = " + repr(self.groups), encoding="utf-8")
+        write_rules(self.rules_file, self.groups)
 
     def parent(self, state=None):
         state = state or self.store.state()

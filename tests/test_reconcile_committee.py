@@ -2,6 +2,7 @@ import json
 from io import BytesIO
 import tempfile
 import unittest
+from tests import write_rules
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -22,9 +23,9 @@ class CommitteeReconciliationTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        rule = self.root / "rules.py"
-        rule.write_text("MERGE_GROUPS = {}", encoding="utf-8")
-        env = patch.dict("os.environ", {"SOP_SHARED_CONFIG":str(rule)})
+        rule = self.root / "rules.sqlite3"
+        write_rules(rule, {})
+        env = patch.dict("os.environ", {"SOP_VEHICLE_RULES_DB":str(rule)})
         env.start()
         self.addCleanup(env.stop)
         source = self.root / "sales.json"

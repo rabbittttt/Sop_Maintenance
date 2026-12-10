@@ -1,7 +1,7 @@
-import hashlib
 import json
 import tempfile
 import unittest
+from tests import write_rules
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -15,10 +15,10 @@ class GenerationModeTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="sop-generation-view-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.rules = self.root / "shared_config.py"
+        self.rules = self.root / "rules.sqlite3"
         self.groups = {"问界 M5 2026款汇总": ["问界 M5 2025款", "问界 M5 2026款"]}
         self.write_rules()
-        self.patch = patch("sop.source_rules.DEFAULT_CONFIG_PATH", self.rules)
+        self.patch = patch("sop.source_rules.RULES_DB_PATH", self.rules)
         self.patch.start()
         self.addCleanup(self.patch.stop)
         products = [
@@ -45,7 +45,7 @@ class GenerationModeTest(unittest.TestCase):
             {"product_id": "other", "month": "2026-10", "forecast": None, "sop": 3, "revision": 0}]})
 
     def write_rules(self):
-        self.rules.write_text("import os\nraise RuntimeError('must never execute')\nMERGE_GROUPS = " + repr(self.groups), encoding="utf-8")
+        write_rules(self.rules, self.groups)
 
     def test_modes_are_exclusive_and_summary_plans_are_derived_readonly(self):
         detail = self.store.state()
@@ -98,24 +98,20 @@ class GenerationModeTest(unittest.TestCase):
         self.assertTrue(plan["partial"])
         self.assertEqual(state["generation_view"]["warnings"], [])
 
-    def test_shared_config_encoding_and_raw_signature(self):
-        for encoding, header in [('utf-8-sig', ''), ('gbk', '# coding: gbk\n')]:
-            with self.subTest(encoding=encoding):
-                source = (header + 'MERGE_GROUPS = ' + repr(self.groups)).encode(encoding)
-                self.rules.write_bytes(source)
-                rules = load_merge_rules(self.rules)
-                self.assertEqual(rules['groups'], self.groups)
-                self.assertEqual(rules['signature'], hashlib.sha256(source).hexdigest())
+    def test_only_publication_changes_effective_rules(self):
+        old = load_merge_rules(self.rules)
+        write_rules(self.rules, {"Draft": ["One"]}, state_id=1)
+        self.assertEqual(load_merge_rules(self.rules), old)
+        write_rules(self.rules, {"Published": ["One"]})
+        self.assertNotEqual(load_merge_rules(self.rules)["signature"], old["signature"])
 
     def test_alias_does_not_hide_explicit_member_and_invalid_groups_fail_closed(self):
         self.assertNotIn("问界 M5 2026款", summary_names(load_merge_rules()))
-        invalid = ["MERGE_GROUPS = {'A':['X'], 'B':['X']}",
-                   "MERGE_GROUPS = {'A':['B'], 'B':['A']}",
-                   "MERGE_GROUPS = {'A':['X'], 'A':['Y']}",
-                   "MERGE_GROUPS = dict(A=['X'])"]
-        for source in invalid:
-            with self.subTest(source=source):
-                self.rules.write_text(source, encoding="utf-8")
+        invalid = [{"A": ["X"], "B": ["X"]}, {"A": ["B"], "B": ["A"]},
+                   [{"name": "A", "members": ["X"]}, {"name": "A", "members": ["Y"]}], "invalid"]
+        for groups in invalid:
+            with self.subTest(groups=groups):
+                write_rules(self.rules, groups)
                 with self.assertRaises(MergeRuleError):
                     load_merge_rules()
 

@@ -3,6 +3,7 @@ from datetime import datetime
 from pathlib import Path
 import tempfile
 import unittest
+from tests import write_rules
 from unittest.mock import patch
 
 import openpyxl
@@ -15,10 +16,9 @@ class OptionMixTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.rules = self.root / "shared_config.py"
-        self.rules.write_text("MERGE_GROUPS = {'享界 X4 2026款汇总': ['享界 S9 2026款', '享界 S9T 2026款'], "
-                              "'尊界 X6M 2026款汇总': ['尊界 V680 2026款']}\n", encoding="utf-8")
-        rule_patch = patch("sop.source_rules.DEFAULT_CONFIG_PATH", self.rules)
+        self.rules = self.root / "rules.sqlite3"
+        write_rules(self.rules, {'享界 X4 2026款汇总': ['享界 S9 2026款', '享界 S9T 2026款'], '尊界 X6M 2026款汇总': ['尊界 V680 2026款']})
+        rule_patch = patch("sop.source_rules.RULES_DB_PATH", self.rules)
         rule_patch.start()
         self.addCleanup(rule_patch.stop)
         self.path = self.root / SOURCE_NAME
@@ -143,7 +143,7 @@ class OptionMixTest(unittest.TestCase):
             read_option_mix(self.root)
         self.save(("享界 X4 2026款", .7))
         self.assertFalse(any(row["generation"] == "享界 X4 2026款" for row in read_option_mix(self.root)["rows"]))
-        self.rules.write_text("MERGE_GROUPS = {'享界 OTHER 2026款汇总': ['享界 S9 2026款']}\n", encoding="utf-8")
+        write_rules(self.rules, {'享界 OTHER 2026款汇总': ['享界 S9 2026款']})
         result = read_option_mix(self.root)
         self.assertTrue(any(row["generation"] == "享界 X4 2026款" for row in result["rows"]))
         self.assertEqual([item["generation"] for item in result["missing_summaries"]],

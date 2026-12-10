@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from tests import empty_rules_db
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -34,7 +35,7 @@ class ReleaseSmokeTest(unittest.TestCase):
                 "sales": [], "model_sales": []}), encoding="utf-8")
             env = {**os.environ, "PLANHUB_DATA_ROOT": str(root), "SOP_DATA_DIR": str(data),
                    "SOP_LOG_DIR": str(root / "logs"), "SHARED_DATA_ROOT": str(root / "shared"),
-                   "SOP_SOURCE_DIR": str(root / "input"), "SOP_SHARED_CONFIG": str(ROOT / "tests/fixtures/shared_config.py")}
+                   "SOP_SOURCE_DIR": str(root / "input"), "SOP_VEHICLE_RULES_DB": str(empty_rules_db)}
             env["PYTHONIOENCODING"] = "cp1252:strict"
             executable = sys.executable
             if os.name == "nt" and sys.prefix != sys.base_prefix:

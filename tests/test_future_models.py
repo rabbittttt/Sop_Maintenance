@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from tests import write_rules
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -19,9 +20,9 @@ class FutureModelTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="sop-future-model-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        rules = self.root / "shared_config.py"
-        rules.write_text("MERGE_GROUPS = {}\n", encoding="utf-8")
-        environment = patch.dict(os.environ, {"SOP_SHARED_CONFIG": str(rules)})
+        rules = self.root / "rules.sqlite3"
+        write_rules(rules, {})
+        environment = patch.dict(os.environ, {"SOP_VEHICLE_RULES_DB": str(rules)})
         environment.start()
         self.addCleanup(environment.stop)
         self.source = self.root / "sales.json"

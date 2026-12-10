@@ -1,5 +1,6 @@
 """Editable summary parents and their member generations share one Excel grid."""
 import unittest
+from tests import write_rules
 
 import openpyxl
 
@@ -91,7 +92,7 @@ class SummaryHierarchyExcelTest(unittest.TestCase):
             self.assertEqual(self.store.db.execute("SELECT sop FROM plans WHERE product_id='a' AND month='2026-10'").fetchone()[0], 10)
 
     def test_identical_parent_and_member_model_names_keep_distinct_inputs(self):
-        self.config.write_text("MERGE_GROUPS = {'智界 A 2026款汇总': ['智界 A 2026款', '智界 B 2026款']}\n", encoding="utf-8")
+        write_rules(self.config, {'智界 A 2026款汇总': ['智界 A 2026款', '智界 B 2026款']})
         parent = self.parent()
         service, path, _, context = self.export()
         self.assertIn("a", context["selected_product_ids"])

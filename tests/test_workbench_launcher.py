@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from tests import write_rules
 from contextlib import closing
 from datetime import datetime, timezone
 from http.client import HTTPConnection
@@ -55,11 +56,11 @@ class WorkbenchLauncherTest(unittest.TestCase):
         (self.root / "data/sales.json").write_text(json.dumps({"meta": {}, "products": [
             {"id": "launcher-test", "brand": "智界", "model": "测试 2026款", "version": "Max"}],
             "sales": []}), encoding="utf-8")
-        rules = Path(self.temp.name) / "订单分析/scripts/config/shared_config.py"
+        rules = Path(self.temp.name) / "工作台数据/database/vehicle-config/rules/rules.sqlite3"
         rules.parent.mkdir(parents=True)
-        rules.write_text("MERGE_GROUPS = {}\n", encoding="utf-8")
+        write_rules(rules, {})
         self.env = {**os.environ, "PLANHUB_DATA_ROOT": str(self.root.parent / "工作台数据"),
-                    "SOP_DATA_DIR": str(self.root / "data"), "SOP_SHARED_CONFIG": str(rules), "SOP_PYTHON_PATH": sys.executable,
+                    "SOP_DATA_DIR": str(self.root / "data"), "SOP_VEHICLE_RULES_DB": str(rules), "SOP_PYTHON_PATH": sys.executable,
                     "PYTHONIOENCODING": "utf-8"}
         self.processes, self.handles = [], []
         self.service_processes = {}

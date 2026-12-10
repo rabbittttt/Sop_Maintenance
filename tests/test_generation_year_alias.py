@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+from tests import write_rules
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -54,13 +55,13 @@ class GenerationYearAliasTest(unittest.TestCase):
     def test_version_edit_does_not_persist_beta_or_year_display_normalization(self):
         with tempfile.TemporaryDirectory(prefix="sop-year-catalog-") as directory:
             root = Path(directory)
-            config = root / "shared_config.py"
-            config.write_text("MERGE_GROUPS = {}\n", encoding="utf-8")
+            config = root / "rules.sqlite3"
+            write_rules(config, {})
             source = root / "sales.json"
             product = {"id": "beta", "brand": "尊界", "model": "V800 BETA", "version": "Max",
                        "generation": "尊界 V800 BETA 2026款"}
             source.write_text(json.dumps({"meta": {}, "products": [product], "sales": []}), encoding="utf-8")
-            with patch("sop.source_rules.DEFAULT_CONFIG_PATH", config):
+            with patch("sop.source_rules.RULES_DB_PATH", config):
                 store = SOPStore(root / "test.sqlite3", source, lambda: datetime(2026, 10, 28, 12, tzinfo=TZ))
                 try:
                     for model, version in [("V800 BETA", "Ultra"), ("V800 2026款", "Premium")]:

@@ -63,7 +63,7 @@ class GatewayConfig:
     def load(cls, path):
         raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
         allowed = {"base_path", "public_origin", "proxy_secret_env", "allow_writes",
-                   "data_dir", "source_dir", "shared_config", "plan_file"}
+                   "data_dir", "source_dir", "shared_config", "vehicle_rules_db", "plan_file"}
         if not isinstance(raw, dict) or set(raw) - allowed:
             raise ValueError("Gateway configuration contains unsupported fields.")
         base = raw.get("base_path")
@@ -80,7 +80,7 @@ class GatewayConfig:
         if not isinstance(writes, bool):
             raise ValueError("allow_writes must be a boolean.")
         paths = {}
-        for name in ("data_dir", "source_dir", "shared_config", "plan_file"):
+        for name in ("data_dir", "source_dir", "vehicle_rules_db", "plan_file"):
             if name in raw:
                 value = raw[name]
                 if not isinstance(value, str) or not Path(value).is_absolute():
@@ -90,7 +90,7 @@ class GatewayConfig:
 
     def configure_environment(self):
         for field_name, env_name in (("data_dir", "SOP_DATA_DIR"), ("source_dir", "SOP_SOURCE_DIR"),
-                                     ("shared_config", "SOP_SHARED_CONFIG")):
+                                     ("vehicle_rules_db", "SOP_VEHICLE_RULES_DB")):
             if field_name in self.paths:
                 os.environ[env_name] = str(self.paths[field_name])
 

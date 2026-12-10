@@ -4,6 +4,7 @@ import json
 import tempfile
 import threading
 import unittest
+from tests import write_rules
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,9 +28,9 @@ class SingleSourcePublishTest(unittest.TestCase):
         self.input_dir = self.root / 'input_file'
         self.input_dir.mkdir()
         self.source = self.input_dir / SOURCE_NAME
-        self.rules = self.root / 'shared_config.py'
-        self.rules.write_text('MERGE_GROUPS = {}\n', encoding='utf-8')
-        rules_patch = patch.dict('os.environ', {'SOP_SHARED_CONFIG': str(self.rules)})
+        self.rules = self.root / 'rules.sqlite3'
+        write_rules(self.rules, {})
+        rules_patch = patch.dict('os.environ', {'SOP_VEHICLE_RULES_DB': str(self.rules)})
         rules_patch.start()
         self.addCleanup(rules_patch.stop)
         self.save_source(10, .2)

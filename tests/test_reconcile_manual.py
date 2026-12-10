@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from tests import write_rules
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -17,9 +18,9 @@ class ManualReportTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        rules = self.root / "rules.py"
-        rules.write_text("MERGE_GROUPS = {}", encoding="utf-8")
-        env = patch.dict("os.environ", {"SOP_SHARED_CONFIG": str(rules)})
+        rules = self.root / "rules.sqlite3"
+        write_rules(rules, {})
+        env = patch.dict("os.environ", {"SOP_VEHICLE_RULES_DB": str(rules)})
         env.start()
         self.addCleanup(env.stop)
         self.sales_file = self.root / "sales.json"

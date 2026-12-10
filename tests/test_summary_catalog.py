@@ -3,6 +3,7 @@ import json
 from contextlib import contextmanager
 import tempfile
 import unittest
+from tests import write_rules
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -41,11 +42,11 @@ class SummaryCatalogTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="sop-summary-catalog-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        config = self.root / "shared_config.py"
-        config.write_text("MERGE_GROUPS = " + repr({
+        config = self.root / "rules.sqlite3"
+        write_rules(config, {
             "问界 M5 汇总": ["问界 M5 2025款", "问界 M5 2026款"],
-            "智界 S10 2026款汇总": ["智界 S10 2026款"]}), encoding="utf-8")
-        rule_patch = patch("sop.source_rules.DEFAULT_CONFIG_PATH", config)
+            "智界 S10 2026款汇总": ["智界 S10 2026款"]})
+        rule_patch = patch("sop.source_rules.RULES_DB_PATH", config)
         rule_patch.start()
         self.addCleanup(rule_patch.stop)
         self.source = self.root / "sales.json"

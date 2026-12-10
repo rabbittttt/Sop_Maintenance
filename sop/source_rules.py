@@ -1,5 +1,7 @@
-"""Read shared generation rules for each operation; never cache Python imports."""
-import ast
+"""Read published generation groups from the vehicle configuration ledger."""
+from contextlib import closing
+import json
+import sqlite3
 import hashlib
 import os
 import re
@@ -8,8 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from .paths import PROJECT_ROOT, project_path
 
-CONFIG_RELATIVE_PATH = Path("..") / "订单分析" / "scripts" / "config" / "shared_config.py"
-DEFAULT_CONFIG_PATH = PROJECT_ROOT / CONFIG_RELATIVE_PATH
+RULES_DB_PATH = Path("database/vehicle-config/rules/rules.sqlite3")
 MODES = {"detail", "summary"}
 
 
@@ -113,20 +114,19 @@ def _display_labels(data):
 
 
 def load_merge_rules(path=None):
-    """Read only the literal MERGE_GROUPS assignment; never execute the file."""
-    path = Path(path) if path is not None else project_path(
-        PROJECT_ROOT, os.environ.get("SOP_SHARED_CONFIG") or DEFAULT_CONFIG_PATH)
-    label = CONFIG_RELATIVE_PATH.as_posix() if path == DEFAULT_CONFIG_PATH else str(path)
+    """Read published vehicle configuration (state 2) in a fresh SQLite snapshot."""
+    base = project_path(PROJECT_ROOT, os.environ.get("PLANHUB_DATA_ROOT") or "../工作台数据")
+    path = project_path(PROJECT_ROOT, path or os.environ.get("SOP_VEHICLE_RULES_DB") or base / RULES_DB_PATH)
+    label = str(path)
     try:
-        source = path.read_bytes()
-        tree = ast.parse(source, filename=label)
-        assignments = [node for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign))
-                       and any(isinstance(target, ast.Name) and target.id == "MERGE_GROUPS"
-                               for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))]
-        if len(assignments) != 1 or not isinstance(assignments[0].value, ast.Dict):
-            raise ValueError("需要唯一的 MERGE_GROUPS 字典常量")
-        literal = assignments[0].value
-        pairs = [(ast.literal_eval(key), ast.literal_eval(value)) for key, value in zip(literal.keys, literal.values)]
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT data FROM state WHERE id=2").fetchone()
+        if row is None:
+            raise ValueError("车型配置尚无已发布规则")
+        rows = json.loads(row[0])["merge_groups"]
+        if not isinstance(rows, list):
+            raise ValueError("已发布的代际合并规则格式无效")
+        pairs = [(item["name"], item["members"]) for item in rows]
         groups, owners, normalized_summaries = {}, {}, set()
         for summary, members in pairs:
             if not isinstance(summary, str) or not summary.strip():
@@ -151,9 +151,9 @@ def load_merge_rules(path=None):
             groups[summary] = normalized
         if normalized_summaries & set(owners):
             raise ValueError("汇总代际不能同时作为单代际成员，不能嵌套或循环汇总")
-    except (OSError, UnicodeError, SyntaxError, ValueError, TypeError) as error:
+    except (sqlite3.Error, OSError, KeyError, ValueError, TypeError) as error:
         raise MergeRuleError(f"无法读取汇总代际规则 {label}：{error}。请恢复有效配置后重试。") from error
-    return {"groups": groups, "signature": hashlib.sha256(source).hexdigest(), "config_path": label}
+    return {"groups": groups, "signature": hashlib.sha256(json.dumps(groups, sort_keys=True, ensure_ascii=False).encode()).hexdigest(), "config_path": label}
 
 
 def _generations(product):

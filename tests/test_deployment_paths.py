@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from tests import write_rules
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,8 +22,8 @@ class DeploymentPathsTest(unittest.TestCase):
             root.mkdir()
             elsewhere = parent / 'different-cwd'
             elsewhere.mkdir()
-            rules = parent / 'rules.py'
-            rules.write_text('MERGE_GROUPS = {}', encoding='utf-8')
+            rules = parent / 'rules.sqlite3'
+            write_rules(rules, {})
             previous = Path.cwd()
             try:
                 os.chdir(elsewhere)
@@ -32,7 +33,7 @@ class DeploymentPathsTest(unittest.TestCase):
                 with patch.dict(os.environ, {'SHARED_DATA_ROOT': '../工作台数据/shared'}):
                     self.assertEqual(source_directory(root), parent / '工作台数据' / 'shared' / '订单汇总')
                 with patch.dict(os.environ, {'SOP_SOURCE_DIR': '../sales', 'SOP_PLAN_DIR': '../plans',
-                                            'SOP_DATA_DIR': './state', 'SOP_SHARED_CONFIG': '../rules.py'}), \
+                                            'SOP_DATA_DIR': './state', 'SOP_VEHICLE_RULES_DB': '../rules.sqlite3'}), \
                      patch.object(sop_source_rules, 'PROJECT_ROOT', root):
                     self.assertEqual(source_directory(root), parent / 'sales')
                     self.assertEqual(runtime_data_directory(root), root / 'state')
@@ -53,14 +54,14 @@ class DeploymentPathsTest(unittest.TestCase):
                 options, _ = server.runtime_options(['--data-dir', str(explicit)])
                 self.assertEqual(options.data_dir, explicit)
                 self.assertEqual(runtime_data_directory(root), explicit)
-                rules = root / 'rules.py'
-                rules.write_text('MERGE_GROUPS = {}', encoding='utf-8')
+                rules = root / 'rules.sqlite3'
+                write_rules(rules, {})
                 config = root / 'gateway.json'
                 deployed = root / 'gateway-data'
                 plan = root / 'gateway-plan.xlsx'
                 config.write_text(json.dumps({'base_path': '/sop', 'public_origin': 'https://example.test',
                     'proxy_secret_env': 'TEST_PROXY_KEY', 'allow_writes': True,
-                    'data_dir': str(deployed), 'plan_file': str(plan), 'shared_config': str(rules)}), encoding='utf-8')
+                    'data_dir': str(deployed), 'plan_file': str(plan), 'vehicle_rules_db': str(rules)}), encoding='utf-8')
                 os.environ['TEST_PROXY_KEY'] = 'fixture-key-' * 4
                 options, _ = server.runtime_options(['--data-dir', str(explicit), '--gateway-config', str(config)])
                 self.assertEqual(options.data_dir, deployed)
@@ -114,9 +115,9 @@ class DeploymentPathsTest(unittest.TestCase):
 
     def test_shared_rules_are_read_from_explicit_deployment_configuration(self):
         with tempfile.TemporaryDirectory() as folder:
-            rules = Path(folder) / 'shared.py'
-            rules.write_text('MERGE_GROUPS = {}', encoding='utf-8')
-            with patch.dict(os.environ, {'SOP_SHARED_CONFIG': str(rules)}):
+            rules = Path(folder) / 'rules.sqlite3'
+            write_rules(rules, {})
+            with patch.dict(os.environ, {'SOP_VEHICLE_RULES_DB': str(rules)}):
                 self.assertEqual(load_merge_rules()['groups'], {})
                 self.assertEqual(load_merge_rules()['config_path'], str(rules))
 

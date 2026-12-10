@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from tests import write_rules
 from unittest.mock import patch
 
 from server import make_handler
@@ -27,9 +28,9 @@ class UserViewsTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix="sop-view-test-")
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        config = self.root / "shared_config.py"
-        config.write_text("MERGE_GROUPS = {}\n", encoding="utf-8")
-        patcher = patch.dict("os.environ", {"SOP_SHARED_CONFIG": str(config)})
+        config = self.root / "rules.sqlite3"
+        write_rules(config, {})
+        patcher = patch.dict("os.environ", {"SOP_VEHICLE_RULES_DB": str(config)})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.store = self.open_store()

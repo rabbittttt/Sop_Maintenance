@@ -8,7 +8,7 @@
 
 ## 门户模式
 
-`server.py --gateway-config <配置文件>` 显式启用前缀、同源嵌入和可信代理模式。配置包含 `base_path`、`public_origin`、`proxy_secret_env`、`allow_writes`，以及可选的 `data_dir`、`source_dir`、`shared_config`、`plan_file` 绝对路径。
+`server.py --gateway-config <配置文件>` 显式启用前缀、同源嵌入和可信代理模式。配置包含 `base_path`、`public_origin`、`proxy_secret_env`、`allow_writes`，以及可选的 `data_dir`、`source_dir`、`vehicle_rules_db`、`plan_file` 绝对路径。
 
 `plan_file`、`--plan-file` 和 `SOP_PLAN_DIR` 仅保留旧配置兼容。当前服务不再监控、回读或生成服务器上的维护表，已有文件保留不动；计划以持久数据库为准，通过网页保存，或从页面导出 Excel、修改后再导入。`source_dir` 仍只选择销售输入。
 

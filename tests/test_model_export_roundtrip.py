@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from tests import write_rules
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -24,9 +25,9 @@ class ModelExportRoundtripTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="sop-model-export-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.rules = self.root / "shared_config.py"
-        self.rules.write_text("MERGE_GROUPS = {'智界 Together 2026款汇总': ['智界 A 2026款', '智界 B 2026款']}\n", encoding="utf-8")
-        environment = patch.dict(os.environ, {"SOP_SHARED_CONFIG": str(self.rules)})
+        self.rules = self.root / "rules.sqlite3"
+        write_rules(self.rules, {'智界 Together 2026款汇总': ['智界 A 2026款', '智界 B 2026款']})
+        environment = patch.dict(os.environ, {"SOP_VEHICLE_RULES_DB": str(self.rules)})
         environment.start(); self.addCleanup(environment.stop)
         self.source = self.root / "sales.json"
         self.payload = {"meta": {}, "products": [

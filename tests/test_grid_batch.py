@@ -5,6 +5,7 @@ import json
 import tempfile
 import threading
 import unittest
+from tests import write_rules
 import uuid
 from datetime import datetime, timedelta
 from itertools import count
@@ -21,9 +22,9 @@ class GridBatchTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="sop-grid-test-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.config = self.root / "shared_config.py"
-        self.config.write_text("MERGE_GROUPS = {'智界 Together 2026款汇总': ['智界 A 2026款', '智界 B 2026款']}\n", encoding="utf-8")
-        rule_patch = patch("sop.source_rules.DEFAULT_CONFIG_PATH", self.config)
+        self.config = self.root / "rules.sqlite3"
+        write_rules(self.config, {'智界 Together 2026款汇总': ['智界 A 2026款', '智界 B 2026款']})
+        rule_patch = patch("sop.source_rules.RULES_DB_PATH", self.config)
         rule_patch.start()
         self.addCleanup(rule_patch.stop)
         source = self.root / "sales.json"
@@ -138,7 +139,7 @@ class GridBatchTest(unittest.TestCase):
         self.assertEqual(self.store.save_grid_batch(self.body(changes=[self.edit(sop=12)]))["saved_count"], 1)
         self.assertEqual(self.plan("a")["sop"], 12)
         request = self.body(changes=[self.edit(pid="c")])
-        self.config.write_text("MERGE_GROUPS = {}\n", encoding="utf-8")
+        write_rules(self.config, {})
         with self.assertRaisesRegex(ValidationError, "共享规则"): self.store.save_grid_batch(request)
 
     def test_new_entries_reject_duplicates_and_allow_expanded_single_generations(self):
@@ -235,7 +236,7 @@ class GridBatchTest(unittest.TestCase):
         original = self.store.read_sales
         def changed():
             result = original()
-            self.config.write_text("MERGE_GROUPS = {}\n", encoding="utf-8")
+            write_rules(self.config, {})
             return result
         with patch.object(self.store, "read_sales", side_effect=changed), self.assertRaisesRegex(ValidationError, "规则正在变化"):
             self.store.save_grid_batch(request)

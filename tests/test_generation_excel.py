@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+from tests import write_rules
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -22,9 +23,9 @@ class GenerationExcelTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="sop-generation-excel-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.config = self.root / "shared_config.py"
-        self.config.write_text("MERGE_GROUPS = {'智界 Combo 2026款汇总': ['智界 A 2025款', '智界 B 2026款']}\n", encoding="utf-8")
-        rules = patch("sop.source_rules.DEFAULT_CONFIG_PATH", self.config)
+        self.config = self.root / "rules.sqlite3"
+        write_rules(self.config, {'智界 Combo 2026款汇总': ['智界 A 2025款', '智界 B 2026款']})
+        rules = patch("sop.source_rules.RULES_DB_PATH", self.config)
         rules.start(); self.addCleanup(rules.stop)
         products = [{"id": pid, "brand": "智界", "model": model, "version": "Max", "generation": generation}
                     for pid, model, generation in [("a", "A", "智界 A 2025款"), ("b", "B", "智界 B 2026款"),
@@ -75,7 +76,7 @@ class GenerationExcelTest(unittest.TestCase):
 
     def beta_members(self):
         """Keep model years separate and merge BETA only with its own year."""
-        self.config.write_text("MERGE_GROUPS = {'享界 X4 2026款汇总': ['享界 S9 2026款', '享界 S9T 2026款']}\n", encoding="utf-8")
+        write_rules(self.config, {'享界 X4 2026款汇总': ['享界 S9 2026款', '享界 S9T 2026款']})
         products = [
             {"id": pid, "brand": "享界", "model": model, "version": "Max", "generation": generation}
             for pid, model, generation in [
@@ -192,7 +193,7 @@ class GenerationExcelTest(unittest.TestCase):
     def test_changed_rule_rejects_stale_export(self):
         self.summary()
         _, _, body = self.download()
-        self.config.write_text("MERGE_GROUPS = {'智界 Combo 2026款汇总': ['智界 A 2025款']}\n", encoding="utf-8")
+        write_rules(self.config, {'智界 Combo 2026款汇总': ['智界 A 2025款']})
         with self.assertRaisesRegex(ValidationError, "规则或展示模式已变化"):
             PlanRoundtrip(self.store).prepare(body)
 

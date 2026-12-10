@@ -4,6 +4,7 @@ import http.client
 import json
 import threading
 import unittest
+from tests import write_rules
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -170,7 +171,7 @@ class PlainModelImportTest(unittest.TestCase):
         self.assertEqual(self.f.value(self.f.model_id('Future 2027款'), '2027-03'), 12)
 
     def test_plain_table_maps_same_named_summary_before_its_child(self):
-        self.f.rules.write_text("MERGE_GROUPS = {'智界 A 2026款汇总': ['智界 A 2026款', '智界 B 2026款']}\n", encoding='utf-8')
+        write_rules(self.f.rules, {'智界 A 2026款汇总': ['智界 A 2026款', '智界 B 2026款']})
         root = next(p for p in self.f.store.read_sales()['products'] if p.get('summary_generation') == '智界 A 2026款汇总' and is_model_plan(p))
         self.table([['智界', 'A 2026款', 555]])
         self.assertTrue(self.load()['ok'])
@@ -181,7 +182,7 @@ class PlainModelImportTest(unittest.TestCase):
     def test_removed_summary_does_not_capture_a_new_visible_model_plan(self):
         old_id = self.f.model_id('Together 2026款')
         self.f.save(old_id, 70)
-        self.f.rules.write_text('MERGE_GROUPS = {}\n', encoding='utf-8')
+        write_rules(self.f.rules, {})
         self.table([['智界', 'Together 2026款', 321]])
         result = self.load()
         self.assertTrue(result['ok'])

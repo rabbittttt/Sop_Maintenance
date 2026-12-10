@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime
 import tempfile
 import unittest
+from tests import write_rules
 from pathlib import Path
 from unittest.mock import patch
 
@@ -168,12 +169,12 @@ class PlainModelTableTest(unittest.TestCase):
                                                    (True, None, False), (False, None, False)):
             with self.subTest(add_model=add_model, model_value=model_value, handwritten=handwritten), tempfile.TemporaryDirectory(prefix="sop-plain-maintenance-") as folder:
                 root = Path(folder)
-                rules = root / "rules.py"; rules.write_text("MERGE_GROUPS = {}", encoding="utf-8")
+                rules = root / "rules.sqlite3"; write_rules(rules, {})
                 source = root / "sales.json"
                 source.write_text(json.dumps({"meta": {}, "products": [
                     {"id": pid, "brand": "智界", "model": "Future", "version": version, "generation": "智界 Future 2027款"}
                     for pid, version in (("max", "Max"), ("pro", "Pro"))], "sales": []}), encoding="utf-8")
-                with patch.dict(os.environ, {"SOP_SHARED_CONFIG": str(rules)}):
+                with patch.dict(os.environ, {"SOP_VEHICLE_RULES_DB": str(rules)}):
                     store = SOPStore(root / "test.sqlite3", source, lambda: datetime(2026, 10, 29, 12, tzinfo=TZ))
                     try:
                         store.save_plans({"owner": "test", "changes": [

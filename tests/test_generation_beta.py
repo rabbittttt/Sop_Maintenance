@@ -2,6 +2,7 @@
 import copy
 import tempfile
 import unittest
+from tests import write_rules
 from pathlib import Path
 
 from sop.source_rules import MergeRuleError, generation_model_key, load_merge_rules, project_generation_sources
@@ -11,11 +12,11 @@ class GenerationBetaTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="sop-beta-rules-")
         self.addCleanup(temporary.cleanup)
-        self.config = Path(temporary.name) / "shared_config.py"
+        self.config = Path(temporary.name) / "rules.sqlite3"
         self.groups = {"享界 X4 2026款汇总": ["享界 S9 2026款", "享界 S9T 2026款"]}
 
     def rules(self):
-        self.config.write_text("MERGE_GROUPS = " + repr(self.groups), encoding="utf-8")
+        write_rules(self.config, self.groups)
         return load_merge_rules(self.config)
 
     @staticmethod
