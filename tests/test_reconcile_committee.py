@@ -11,7 +11,7 @@ from openpyxl import load_workbook
 from sop.committee import _model_key
 from sop.reconcile import Reconciliation
 from sop.reconcile_committee import _frozen_values
-from sop.reconcile_export import workbook_bytes
+from sop.reconcile_export import summary_bytes, workbook_bytes
 from sop.store import SOPStore, TZ
 
 
@@ -60,6 +60,40 @@ class CommitteeReconciliationTest(unittest.TestCase):
 
     def groups(self):
         return self.service.detail("workspace")["result"]["groups"]
+
+    def test_saved_alert_keeps_committee_dates_and_thresholds_in_exports(self):
+        self.now = datetime(2026, 11, 24, 9, tzinfo=TZ)
+        self.edit(a=1000, b=100)
+        self.decide("2026-11-24", 1)
+        self.now = datetime(2026, 12, 9, 9, tzinfo=TZ)
+        self.edit(a=900)
+        self.decide("2026-12-08", 2)
+        self.edit(a=1250)
+        snapshot = self.service.create_manual({"request_id":str(uuid4()), "owner":"计划员", "name":"排产复核"})
+        saved = self.service.manual(snapshot["id"])
+        group = next(g for g in saved["result"]["groups"] if g["target_id"] == "a" and g["period"] == self.period)
+        issue, = [i for i in saved["result"]["issues"] if i["group_key"] == group["key"] and i["type"] == "plan_change_large"]
+        for date in ("2026-11-24", "2026-12-08"):
+            self.assertIn(date, issue["detail"])
+        live = self.service.detail("workspace")
+        relaxed = {"min_units":400, "min_percent":10, "large_units":1000}
+        updated = self.service.update_rules("workspace", {"owner":"计划员", "revision":live["revision"],
+            "metrics":live["metrics"], "formulas":live["formulas"], "alert_thresholds":relaxed})
+        self.assertFalse(any(i["type"] == "plan_change_large" and i["group_key"] == group["key"]
+                             for i in updated["result"]["issues"]))
+        frozen = self.service.manual(snapshot["id"])
+        with BytesIO(workbook_bytes(frozen)) as content:
+            book = load_workbook(content, read_only=True)
+            try:
+                self.assertIn(issue["detail"], [row[3] for row in book["异常"].values])
+                headers, data = list(book["对账基准"].values)
+                rule = data[headers.index("重大偏差预警口径")]
+                self.assertIn("500 辆", rule)
+            finally:
+                book.close()
+        summary = summary_bytes(frozen).decode("utf-8-sig")
+        self.assertIn(issue["detail"], summary)
+        self.assertIn(rule, summary)
 
     def test_each_model_uses_its_latest_in_scope_decision_for_each_window(self):
         self.edit(a=30, b=10, c=20)

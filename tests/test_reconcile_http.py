@@ -174,6 +174,80 @@ class ReconcileHTTPTest(unittest.TestCase):
             created = self.api(http, body={"name": "月度核对", "start_month": "2026-11", "end_month": "2026-11"})
             self.assertEqual(self.api(http, "/" + created["id"])["metrics"], payload["metrics"])
 
+    def test_alert_threshold_validation_inheritance_and_legacy_updates(self):
+        with self.running() as (http, store):
+            index = self.api(http)
+            preset = {"min_units":100, "min_percent":10, "large_units":500}
+            self.assertEqual(index["alert_thresholds"], preset)
+            defaults = {k:index[k] for k in ("metrics", "formulas")}
+            inherited = {"min_units":20, "min_percent":100, "large_units":20}
+            self.api(http, "/defaults/metrics", {**defaults, "revision":index["defaults_revision"],
+                                                "alert_thresholds":inherited})
+            pool = self.api(http, "/workspace")
+            self.assertEqual(pool["alert_thresholds"], inherited)
+            body = {key:pool[key] for key in ("metrics", "formulas", "revision")}
+            invalid = [None, {}, {**preset,"other":10}, {**preset,"min_units":True},
+                       {**preset,"min_units":0}, {**preset,"large_units":99}, {**preset,"large_units":2**53},
+                       {**preset,"min_percent":0}, {**preset,"min_percent":101}, {**preset,"min_percent":0.5}]
+            for setting in invalid:
+                with self.subTest(setting=setting):
+                    self.api(http, "/workspace/metrics", {**body,"alert_thresholds":setting}, expected=400)
+            self.assertEqual(self.api(http, "/workspace")["revision"], pool["revision"])
+            updated = self.api(http, "/workspace/metrics", {**body, "alert_thresholds":preset})
+            self.api(http, "/workspace/metrics", {**body, "alert_thresholds":inherited}, expected=409)
+            old_client = self.api(http, "/workspace/metrics",
+                                  {**body, "revision":updated["revision"], "use_as_default":True})
+            self.assertEqual(old_client["alert_thresholds"], preset)
+            self.assertEqual(self.api(http)["alert_thresholds"], inherited)
+            self.api(http, "/workspace/metrics", {**body, "revision":old_client["revision"],
+                                                  "alert_thresholds":preset, "use_as_default":True})
+            self.assertEqual(self.api(http)["alert_thresholds"], preset)
+            audit = store.db.execute("SELECT payload FROM reconcile_audit WHERE round_id='workspace' AND action='metrics' "
+                                     "ORDER BY revision DESC LIMIT 1").fetchone()
+            self.assertEqual(json.loads(audit[0])["alert_thresholds"], preset)
+
+    def test_alert_thresholds_freeze_with_weekly_monthly_and_manual_results(self):
+        from sop.reconcile import Reconciliation
+        with self.running() as (http, store):
+            service = Reconciliation(store, self.root)
+            pool = self.api(http, "/workspace")
+            measures = {"sop_plan":500, "demand_plan":1000, "supply_plan":1000, "supply_actual":400}
+            pool = self.api(http, "/workspace/import", {"revision":pool["revision"],
+                "source":{"name":"供应计划核对", "type":"text", "raw_text":"11月计划和供应", "as_of":"2026-11-10"},
+                "records":[self.record(metric, amount) for metric, amount in measures.items()]})
+            pool = self.api(http, "/workspace/records", {"revision":pool["revision"],
+                "changes":[{"id":r["id"], "status":"confirmed"} for r in pool["records"]]})
+            def types(detail):
+                return {issue["type"] for issue in detail["result"]["issues"]}
+            self.assertIn("demand_plan_deviation", types(pool))
+            service.ensure_weekly()
+            weekly = self.api(http, "/weekly/latest")
+            key = self.api(http, "/manual", {"name":"阈值冻结","request_id":str(uuid4())})["id"]
+            manual = self.api(http, "/manual/" + key)
+            for report in (weekly, manual):
+                self.assertEqual(report["alert_thresholds"], pool["alert_thresholds"])
+                self.assertIn("demand_plan_deviation", types(report))
+            with patch.object(store, "clock", return_value=datetime(2026,12,1,9,tzinfo=TZ)):
+                service.ensure_monthly()
+                draft = self.api(http, "/monthly/2026-11")
+                self.assertNotIn("supply_actual_shortfall", types(draft))
+                pool = self.api(http, "/workspace/import", {"revision":pool["revision"],"past_actuals":"confirmed",
+                    "source":{"name":"11月终报", "type":"text", "raw_text":"全月供应400辆", "as_of":"2026-11-30"},
+                    "records":[self.record("supply_actual", 400)]})
+                pool = self.api(http, "/workspace/records", {"revision":pool["revision"], "changes":[
+                    {"id":pool["records"][-1]["id"],"status":"confirmed"}]})
+                draft = self.api(http, "/monthly/2026-11")
+                self.assertIn("supply_actual_shortfall", types(draft))
+                final = self.api(http, "/monthly/2026-11/finalize",
+                                 {"revision":draft["revision"],"review_token":draft["review_token"]})
+                raised = {"min_units":2000, "min_percent":100, "large_units":2000}
+                current = self.api(http, "/workspace/metrics", {
+                    **{k:pool[k] for k in ("metrics","formulas","revision")}, "alert_thresholds":raised})
+                self.assertNotIn("supply_actual_shortfall", types(current))
+                self.assertEqual(self.api(http, "/monthly/2026-11"), final)
+                self.assertEqual(self.api(http, "/weekly/latest"), weekly)
+                self.assertEqual(self.api(http, "/manual/" + key), manual)
+
     def test_fixed_forecast_rules_and_preexisting_manual_round(self):
         with self.running() as (http, store):
             detail = self.api(http, "/workspace")
@@ -522,6 +596,7 @@ class ReconcileHTTPTest(unittest.TestCase):
             report = self.api(http, "/weekly/latest")
             # Simulate a frozen report produced before the inventory simplification.
             report.pop("period_cutoffs")
+            report.pop("alert_thresholds")
             report["metrics"].pop("monthly_stock")
             report["metrics"]["closing_stock"] = "期末库存"
             report["formulas"]["expected_closing"] = {"label":"计算期末库存", "terms":["+opening_stock"]}

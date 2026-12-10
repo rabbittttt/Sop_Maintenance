@@ -56,6 +56,7 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
             applicable = g["target_id"] not in version_months or g["period"] in version_months[g["target_id"]]
             if applicable and not formal["partial"] and not formal_conflict and "sop_plan" not in g["conflicts"]:
                 current = formal["quantity"]
+                g["current_sop_record_id"] = formal["id"]
         g["current_sop_plan"] = current
         g["plan_change"] = {slot: {"month": m, "decision_id": None, "meeting_date": None,
                                    "level": None, "plan": None, "delta": None} for slot, m in slots.items()}

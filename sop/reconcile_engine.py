@@ -195,6 +195,26 @@ def _same_coverage(coverage, metrics):
     return first is not None and all(coverage[metric] == first for metric in metrics[1:])
 
 
+def _alert_input(rows, quantity, coverage):
+    if coverage is None or quantity is None:
+        return None
+    scope = ["total"] if coverage[0] == "total" else ["detail", *sorted(coverage[1])]
+    complete = [r for r in rows if not r.get("partial")]
+    return {"quantity": quantity, "scope": scope, "record_ids": [r["id"] for r in complete],
+            "dates": sorted({r.get("as_of") or "" for r in complete})}
+
+
+def _month_end_supply(rows, period, label):
+    # A post-close plan amendment (or a plan with no documented date) cannot
+    # replace the commitment for the month which is now being settled.
+    dated = [r for r in rows if r.get("as_of") and r["as_of"][:7] <= period]
+    if not dated:
+        return None
+    selected, _ = _metric_versions(dated, label, None)
+    quantity, coverage = _metric_value(selected, label, lambda *_: None, corroborate=True)
+    return _alert_input(selected, quantity, coverage)
+
+
 def _period_interval(group):
     grain = group["granularity"]
     start = _period_start(group["period"], grain)
@@ -307,6 +327,11 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
         values = {}
         coverage = {}
         versions = {}
+        alert_inputs = {}
+        if time_slices and grain == "month" and (not as_of or period < as_of[:7]) and metrics.get("supply_plan"):
+            commitment = _month_end_supply(metrics["supply_plan"], period, labels["supply_plan"])
+            if commitment:
+                alert_inputs["month_end_supply_plan"] = commitment
         all_ids = {metric: [r["id"] for r in evidence] for metric, evidence in metrics.items()}
         for metric, evidence in metrics.items():
             dated = False
@@ -316,6 +341,10 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
                 dated = any(row.get("as_of") for row in evidence)
             values[metric], coverage[metric] = _metric_value(evidence, labels[metric], group_issue,
                 corroborate=dated or (time_slices and metric == "inbound_actual"))
+            if time_slices and grain == "month" and metric in {"sop_plan", "demand_plan", "rep_forecast", "locked_orders", "supply_actual"}:
+                accepted = _alert_input(evidence, values[metric], coverage[metric])
+                if accepted:
+                    alert_inputs[metric] = accepted
         baseline = [r for evidence in metrics.values() for r in evidence if r.get("baseline") is True]
 
         calculated = {}
@@ -359,6 +388,8 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
         }
         if versions:
             group["time_slices"] = versions
+        if alert_inputs:
+            group["alert_inputs"] = alert_inputs
         if forecast_basis:
             group["forecast_basis"] = forecast_basis
         if "expected_closing" in formulas and "closing_stock" in labels:

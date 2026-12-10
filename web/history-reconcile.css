@@ -99,6 +99,8 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 
 .rec-rule-group { grid-column: 1 / -1; min-width: 0; margin: 0; border: 1px solid #ccd8e1; border-radius: 8px; padding: .75rem; }
 .rec-rule-group legend { font-weight: 650; }
+.rec-threshold-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .5rem; }
+.rec-rule-group [data-threshold-expression] { margin: .5rem 0 0; font-size: var(--type-note); color: var(--muted); }
 #rec-base { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .5rem; }
 .rec-rule-row { display: flex; align-items: end; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem; }
 .rec-rule-row .field { flex: 1 1 9rem; min-width: 0; }

@@ -52,6 +52,12 @@ def _forecast_columns(group):
             official.get("forecast"), representative.get("forecast"))
 
 
+def _threshold_text(limits):
+    units, percent, large = limits["min_units"], limits["min_percent"], limits["large_units"]
+    return (f"差额绝对值达到 {large} 辆，或达到 {units} 辆且偏差率达到 {percent}%。"
+            f"基准为 0 时，差额达到 {units} 辆即提醒。")
+
+
 def _slice_rows(groups, metrics):
     for group in groups:
         for key, info in group.get("time_slices", {}).items():
@@ -122,22 +128,29 @@ def workbook_bytes(detail):
              row["source_ref"], row["original_text"], row["id"], *([row.get("as_of")] if has_slices else [])) for row in detail["records"]),
            [12, 34, 24, 18, 16, 10, 18, 14, 18, 18, 12, 28, 40, 56, 40, *([16] if has_slices else [])])
     if detail.get("month_of"):
-        _table(workbook, "对账基准", ["名称", "结算月份", "状态", "生成时间", "基准时间", "定稿时间", "定稿人", "资料修订"],
-               [(detail["name"], detail["month_of"], MONTH_END_STATUS[detail["status"]], detail["created_at"],
-                 detail["baseline_at"], detail.get("finalized_at"), detail.get("finalized_by"), detail["revision"])],
-               [28, 16, 14, 32, 32, 32, 20, 16])
+        headers = ["名称", "结算月份", "状态", "生成时间", "基准时间", "定稿时间", "定稿人", "资料修订"]
+        values = [detail["name"], detail["month_of"], MONTH_END_STATUS[detail["status"]], detail["created_at"],
+                  detail["baseline_at"], detail.get("finalized_at"), detail.get("finalized_by"), detail["revision"]]
+        widths = [28, 16, 14, 32, 32, 32, 20, 16]
     elif detail.get("manual_id"):
-        _table(workbook, "对账基准", ["批次名称", "覆盖月份", "创建时间", "创建人", "基准时间", "资料修订"],
-               [(detail["name"], "、".join(detail["months"]), detail["created_at"], detail["owner"],
-                 detail["baseline_at"], detail["revision"])], [32, 50, 32, 24, 32, 16])
+        headers = ["批次名称", "覆盖月份", "创建时间", "创建人", "基准时间", "资料修订"]
+        values = [detail["name"], "、".join(detail["months"]), detail["created_at"], detail["owner"],
+                  detail["baseline_at"], detail["revision"]]
+        widths = [32, 50, 32, 24, 32, 16]
     elif monthly:
-        _table(workbook, "对账基准", ["名称", "周一日期", "覆盖月份", "基准时间", "资料修订"],
-               [(detail["name"], detail.get("week_of"), "、".join(detail["months"]), detail["baseline_at"], detail["revision"])],
-               [28, 16, 50, 30, 16])
+        headers = ["名称", "周一日期", "覆盖月份", "基准时间", "资料修订"]
+        values = [detail["name"], detail.get("week_of"), "、".join(detail["months"]), detail["baseline_at"], detail["revision"]]
+        widths = [28, 16, 50, 30, 16]
     else:
-        _table(workbook, "对账基准", ["对账记录", "开始月份", "结束月份", "基准时间", "快照编号", "基准版本", "记录修订", "创建人"],
-               [tuple(detail[key] for key in ("name", "start_month", "end_month", "baseline_at", "snapshot_id",
-                                              "baseline_version", "revision", "owner"))], [32, 16, 16, 30, 14, 14, 14, 26])
+        headers = ["对账记录", "开始月份", "结束月份", "基准时间", "快照编号", "基准版本", "记录修订", "创建人"]
+        values = [detail[key] for key in ("name", "start_month", "end_month", "baseline_at", "snapshot_id",
+                                          "baseline_version", "revision", "owner")]
+        widths = [32, 16, 16, 30, 14, 14, 14, 26]
+    if detail.get("alert_thresholds"):
+        headers.append("重大偏差预警口径")
+        values.append(_threshold_text(detail["alert_thresholds"]))
+        widths.append(100)
+    _table(workbook, "对账基准", headers, [values], widths)
     if has_plan_change and any("plan_change" in group for group in groups.values()):
         _table(workbook, "计委对照", ["车型", "计划所属月", "库区", "对比基准", "基准月份", "计委日期", "计委级别",
                                     "当前SOP计划量", "计委计划量", "计划量改动", "结论编号"],
@@ -171,6 +184,8 @@ def summary_bytes(detail):
         if detail.get("finalized_at"):
             status += f" · {detail['finalized_at']} · {detail['finalized_by']}"
         lines.insert(2, "月末对账状态 " + status)
+    if detail.get("alert_thresholds"):
+        lines.insert(-1, "重大偏差预警口径　" + _threshold_text(detail["alert_thresholds"]))
     for issue in result["issues"]:
         group = groups.get(issue["group_key"], {})
         lines.append(" · ".join(filter(None, (group.get("model"), group.get("period"), issue["title"], issue["detail"]))))

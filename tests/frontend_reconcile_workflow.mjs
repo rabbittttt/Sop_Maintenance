@@ -79,7 +79,7 @@ const page = createReconcilePage({host, api:async (url, body) => {
     return observationRequest();
   }
   if (url.endsWith('/workspace')) return emptyWorkspace ? {...detail,sources:[],records:[],result:{groups:[],issues:[]}} : detail;
-  if (url.endsWith('/workspace/metrics')) { savedRules = body; return detail; }
+  if (url.endsWith('/workspace/metrics')) { savedRules = body; detail.alert_thresholds = body.alert_thresholds; return detail; }
   if (url === '/api/reconcile/manual') {
     saveRequests.push(body);
     if (!manualSnapshot) {
@@ -270,7 +270,8 @@ globalThis.document = {getElementById:() => form, querySelectorAll:selector =>
     dataset:{recIssueRecord:match[1]}, addEventListener(type, handler){openEvidence.push(handler);},
   })) : []};
 let batchName = '';
-globalThis.FormData = class extends Map {constructor(){super([['owner','测试员'],['name',batchName]]);}};
+let thresholdInputs = {large_units:'500',min_units:'100',min_percent:'10'};
+globalThis.FormData = class extends Map {constructor(){super([['owner','测试员'],['name',batchName],...Object.entries(thresholdInputs)]);}};
 const submit = async () => submits.submit({preventDefault(){}});
 await click('issue','stock-issue');
 assert.equal(openEvidence.length, 2);
@@ -278,13 +279,56 @@ openEvidence[1]();
 assert.match(dialog, /name="period"[^>]*value="2027-02"[^>]*disabled/);
 await click('metrics');
 assert.ok(dialog.indexOf('id="rec-formulas"') < dialog.indexOf('id="rec-base"'));
+assert.match(dialog, /<legend>业务预警阈值<\/legend>/);
+assert.match(dialog, /绝对差 ≥ 500 辆，或绝对差 ≥ 100 辆且偏差率 ≥ 10%。基准为 0 时，绝对差 ≥ 100 辆/);
 assert.match(dialog, /<legend>计算指标[^<]*(?:<[^>]+>)*5/);
 for (const rule of Object.values(detail.formulas)) assert.ok(dialog.includes('value="' + rule.label + '"'));
 assert.match(dialog, /月前周报的要货计划 - 交车锁单量" readonly/);
 assert.match(dialog, /<textarea data-expr readonly[^>]*>本次SOP计划量 − 两个月前一级计委结论计划量/);
 assert.match(dialog, /本次SOP计划量 − 本月最近一次计委结论计划量<\/textarea>/);
+for (const [key, value, error] of [['min_units','0','正整数'],['large_units','12.5','正整数'],
+  ['min_percent','101','100%'],['large_units','99','大于或等于']]) {
+  const before = thresholdInputs[key];
+  thresholdInputs[key] = value;
+  await submit();
+  assert.ok(errorField.textContent.includes(error));
+  assert.equal(savedRules,undefined);
+  thresholdInputs[key] = before;
+}
+thresholdInputs = {large_units:'750',min_units:'150',min_percent:'12'};
 await submit();
 assert.deepEqual(savedRules.formulas, detail.formulas);
+assert.deepEqual(savedRules.alert_thresholds, {large_units:750,min_units:150,min_percent:12});
+await click('metrics');
+assert.match(dialog,/绝对差 ≥ 750 辆，或绝对差 ≥ 150 辆且偏差率 ≥ 12%/);
+
+const alerts = [
+  {id:'plan-alert',type:'plan_change_large',title:'计划量改动过大',record_ids:[]},
+  {id:'demand-alert',type:'demand_plan_deviation',title:'要货计划偏差过大',record_ids:['unmatched-stock']},
+  {id:'forecast-alert',type:'forecast_bias_large',title:'月结预测偏差过大',record_ids:[]},
+  {id:'supply-alert',type:'supply_actual_shortfall',title:'供应兑现缺口过大',record_ids:['record-0']},
+].map(item=>({...item,group_key:'model-nov',detail:'偏差 750 辆，基准 1000 辆。'}));
+detail.result.issues.push(...alerts);
+await click('show-issues');
+assert.ok(markup.indexOf('data-id="plan-alert"') < markup.indexOf('data-id="plan-issue"'));
+assert.ok(markup.indexOf('data-id="plan-alert"') < markup.indexOf('data-id="stock-issue"'));
+await click('result-filter','locks');
+assert.match(markup,/计划量改动过大/);
+assert.match(markup,/要货计划偏差过大/);
+assert.match(markup,/月结预测偏差过大/);
+assert.doesNotMatch(markup,/供应兑现缺口过大/);
+await click('issue','plan-alert');
+assert.match(dialog,/智界 R7 2027款 · 2026-11 · 全部仓库/);
+assert.match(dialog,/偏差 750 辆，基准 1000 辆/);
+assert.doesNotMatch(dialog,/data-rec-issue-record/);
+await click('result-filter','supply');
+assert.match(markup,/供应兑现缺口过大/);
+assert.doesNotMatch(markup,/计划量改动过大|要货计划偏差过大|月结预测偏差过大/);
+await click('result-filter','stock');
+assert.doesNotMatch(markup,/计划量改动过大|要货计划偏差过大|月结预测偏差过大|供应兑现缺口过大/);
+await change('report','weekly/2026-11-16');
+assert.doesNotMatch(markup,/计划量改动过大|要货计划偏差过大|月结预测偏差过大|供应兑现缺口过大/);
+detail.result.issues.splice(-alerts.length);
 await change('report','monthly/2026-11');
 writes = false;
 await click('retry');

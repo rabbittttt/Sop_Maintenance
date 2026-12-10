@@ -15,9 +15,10 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
+from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts
 from .reconcile_baseline import capture_baseline
 from .reconcile_committee import add_plan_changes
-from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, METRICS, reconcile, validate_record
+from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, MAX_SAFE_INTEGER, METRICS, reconcile, validate_record
 from .reconcile_forecast import frozen_forecasts
 from .reconcile_observations import ObservationHistory, VERSIONED_METRICS
 from .reconcile_weekly import live_baseline, record_months, seed_workspace
@@ -76,7 +77,21 @@ def _active_rules(saved, *, manual=False):
                 occupied.add(replacement)
                 break
             index += 1
-    return {"metrics": labels, "formulas": formulas}
+    rules = {"metrics": labels, "formulas": formulas}
+    if not manual or "alert_thresholds" in saved:
+        rules["alert_thresholds"] = dict(saved.get("alert_thresholds", DEFAULT_ALERT_THRESHOLDS))
+    return rules
+
+
+def _validate_alert_thresholds(value):
+    if not isinstance(value, dict) or value.keys() != DEFAULT_ALERT_THRESHOLDS.keys():
+        raise ValidationError("请完整填写提醒的起报量、偏差百分比和大额差异量。")
+    if any(type(n) is not int or not 1 <= n <= MAX_SAFE_INTEGER for n in value.values()):
+        raise ValidationError("提醒阈值须为安全范围内的正整数。")
+    if value["min_percent"] > 100:
+        raise ValidationError("偏差百分比须为 1 至 100。")
+    if value["large_units"] < value["min_units"]:
+        raise ValidationError("大额差异量不能小于起报量。")
 
 
 def _encode(value):
@@ -382,22 +397,30 @@ class Reconciliation:
             ):
                 raise ValidationError(formula["label"] + "的公式须由基础指标和加减号组成。")
         rules = {"metrics": labels, "formulas": formulas}
+        if "alert_thresholds" in body:
+            _validate_alert_thresholds(body["alert_thresholds"])
+            rules["alert_thresholds"] = body["alert_thresholds"]
         with self._transaction():
+            current = self._rules("" if round_id == "defaults" else round_id)
+            if "alert_thresholds" not in rules and "alert_thresholds" in current:
+                rules["alert_thresholds"] = current["alert_thresholds"]
             if round_id == "defaults":
-                if body.get("revision") != _digest(self._rules("")):
+                if body.get("revision") != _digest(current):
                     raise ConflictError([{"reason": "默认指标已更新，请刷新后重新维护。"}])
                 self.db.execute("INSERT OR REPLACE INTO reconcile_rules VALUES ('',?)", (_encode(rules),))
                 revision = self.db.execute("SELECT COALESCE(MAX(revision),0)+1 FROM reconcile_audit WHERE round_id=''").fetchone()[0]
                 self._audit("", revision, "metrics", rules, stamp(self.store.clock()), owner)
                 return {**rules, "defaults_revision": _digest(rules)}
             row = self._round(round_id, body)
-            removed = self._rules(round_id)["metrics"].keys() - labels.keys()
+            removed = current["metrics"].keys() - labels.keys()
             if removed and any(r["metric"] in removed for r in self._records(round_id)):
                 raise ValidationError("已有资料使用该指标，请保留指标。")
             payload = _encode(rules)
             self.db.execute("INSERT OR REPLACE INTO reconcile_rules VALUES (?,?)", (round_id, payload))
             if body.get("use_as_default") is True:
-                self.db.execute("INSERT OR REPLACE INTO reconcile_rules VALUES ('',?)", (payload,))
+                defaults = rules if "alert_thresholds" in body else {
+                    **rules, "alert_thresholds": self._rules("")["alert_thresholds"]}
+                self.db.execute("INSERT OR REPLACE INTO reconcile_rules VALUES ('',?)", (_encode(defaults),))
             revision = row["revision"] + 1
             self.db.execute("UPDATE reconcile_rounds SET revision=? WHERE id=?", (revision, round_id))
             self._audit(round_id, revision, "metrics", {**rules, "use_as_default": body.get("use_as_default") is True},
@@ -493,6 +516,8 @@ class Reconciliation:
             with self.store.lock:
                 add_plan_changes(self.db, result["groups"], committee_targets, baseline["records"],
                                  baseline["captured_at"], today)
+        if round_id == "workspace":
+            add_planning_alerts(result, rules["alert_thresholds"], current, reporting_month=reporting_month)
         months = [reporting_month] if reporting_month else sorted({g["period"] for g in result["groups"]} | record_months(records))
         cutoffs = {month: f"{month}-{monthrange(int(month[:4]), int(month[5:]))[1]} 24:00"
                    for month in months if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month)}

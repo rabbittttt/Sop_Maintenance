@@ -6,6 +6,17 @@ const targetLevels = {summary:'汇总车型', model:'单代际', generation:'单
 const legacyStockFields = ['opening_stock', 'inbound_actual', 'locked_orders', 'adjustments', 'closing_stock'];
 const forecastResults = ['official_forecast_bias', 'rep_forecast_bias', 'rep_sop_gap'];
 const observedMetrics = ['sop_plan', 'rep_forecast', 'demand_plan', 'locked_orders'];
+const businessAlertViews = {
+  plan_change_large:'locks', demand_plan_deviation:'locks', forecast_bias_large:'locks',
+  supply_actual_shortfall:'supply',
+};
+const issueViews = {...businessAlertViews, supply_gap:'supply', balance_mismatch:'stock'};
+const defaultThresholds = {min_units:100, min_percent:10, large_units:500};
+const thresholdFields = [
+  ['large_units', '大额差值（辆）'],
+  ['min_units', '最小差值（辆）'],
+  ['min_percent', '最小偏差率（%）'],
+];
 const planComparisons = [
   ['two_months_prior_l1', '两个月前一级计委'],
   ['previous_month_l1', '上月一级计委'],
@@ -198,18 +209,20 @@ export function createReconcilePage({
     const byGroup = new Map(), unmatched = [];
     const inProject = record => !scope || scope.includes(record.metric);
     const groupKeys = new Set(detail.result.groups.map(group => group.key));
-    for (const issue of detail.result.issues) {
+    const priority = issue => Object.hasOwn(businessAlertViews, issue.type) ? 1 : 0;
+    const issues = [...detail.result.issues].sort((a,b) => priority(b) - priority(a));
+    for (const issue of issues) {
       const records = [...new Set(issue.record_ids || [])].flatMap(id => evidence.get(id) || []);
-      if (resultFilter !== 'all' && ((issue.type === 'supply_gap' && resultFilter !== 'supply') ||
-          (issue.type === 'balance_mismatch' && resultFilter !== 'stock'))) continue;
+      const issueView = issueViews[issue.type];
+      if (issueView && resultFilter !== 'all' && resultFilter !== issueView) continue;
       if (issue.group_key && groupKeys.has(issue.group_key)) {
-        if (scope && records.length && !records.some(inProject)) continue;
+        if (!issueView && scope && records.length && !records.some(inProject)) continue;
         if (!byGroup.has(issue.group_key)) byGroup.set(issue.group_key, []);
         byGroup.get(issue.group_key).push(issue);
       } else {
         const matches = records.filter(record => (!resultMonth || record.period?.slice(0, 7) === resultMonth) &&
-          (!resultTarget || record.target_id === resultTarget) && inProject(record));
-        if (!matches.length && (resultMonth || resultTarget || scope)) continue;
+          (!resultTarget || record.target_id === resultTarget) && (issueView || inProject(record)));
+        if (!matches.length && (resultMonth || resultTarget || (scope && !issueView))) continue;
         const record = matches[0] || {};
         unmatched.push({group:{target_id:record.target_id, model:record.model || '未归组',
           period:record.period || '—', location:record.location || '—'}, issues:[issue]});
@@ -221,6 +234,7 @@ export function createReconcilePage({
         byGroup.has(group.key) || (resultFilter === 'locks' && forecastResults.some(key => group.calculated?.[key] != null))));
     const entries = [...unmatched, ...groups.filter(group => !onlyIssues || byGroup.has(group.key))
       .map(group => ({group, issues:byGroup.get(group.key) || []}))];
+    if (onlyIssues) entries.sort((a,b) => Number(b.issues.some(priority)) - Number(a.issues.some(priority)));
     const showIssues = entries.some(entry => entry.issues.length);
     const byTarget = new Map((detail?.targets || []).map(target => [target.id, target.label]));
     const sourceNamesById = new Map(detail.sources.map(source => [source.id, source.name]));
@@ -573,6 +587,7 @@ export function createReconcilePage({
   function editMetrics() {
     if (!canWrite()) return;
     const {metrics: labels, formulas, revision} = detail;
+    const thresholds = {...defaultThresholds, ...detail.alert_thresholds};
     const url = roundPath() + '/metrics';
     const newKey = () => 'custom_' + Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(36)).join('');
     function row(key, label, expression, fixed = false) {
@@ -597,11 +612,28 @@ export function createReconcilePage({
     const group = (id, title, rows) => '<fieldset class="rec-rule-group"><legend>' + title +
       (id === 'rec-base' ? ' · 月末 24:00' : '（<span data-formula-count>' + Object.keys(formulas).length + '</span>）') + '</legend><div id="' +
       id + '">' + rows + '</div><button type="button" class="button" data-add="' + id + '">新增' + title + '</button></fieldset>';
-    const fields = group('rec-formulas', '计算指标', formulaRows) +
+    function thresholdExpression(values) {
+      const large = values.large_units || '—', units = values.min_units || '—', percent = values.min_percent || '—';
+      return '绝对差 ≥ ' + large + ' 辆，或绝对差 ≥ ' + units + ' 辆且偏差率 ≥ ' + percent +
+        '%。基准为 0 时，绝对差 ≥ ' + units + ' 辆。';
+    }
+    const alertSettings = '<fieldset class="rec-rule-group"><legend>业务预警阈值</legend><div class="rec-threshold-fields">' +
+      thresholdFields.map(([key,label]) => '<label class="field">' + label + '<input type="number" name="' + key +
+        '" data-rec-threshold min="1" step="1" required' + (key === 'min_percent' ? ' max="100"' : '') +
+        ' value="' + esc(thresholds[key]) + '"></label>').join('') + '</div><p data-threshold-expression>' +
+      esc(thresholdExpression(thresholds)) + '</p></fieldset>';
+    const fields = group('rec-formulas', '计算指标', formulaRows) + alertSettings +
       group('rec-base', '基础指标', Object.entries(labels).map(([key, label]) => row(key, label)).join('')) +
       ownerInput();
     formDialog('指标维护', fields, '保存', async values => {
-      const metrics = {}, nextFormulas = {};
+      const metrics = {}, nextFormulas = {}, nextThresholds = {};
+      for (const [key,label] of thresholdFields) {
+        const value = Number(values[key]);
+        if (!Number.isSafeInteger(value) || value < 1) throw new Error(label + '须为正整数。');
+        nextThresholds[key] = value;
+      }
+      if (nextThresholds.min_percent > 100) throw new Error('最小偏差率须在 1% 至 100% 之间。');
+      if (nextThresholds.large_units < nextThresholds.min_units) throw new Error('大额差值须大于或等于最小差值。');
       for (const item of form.querySelectorAll('#rec-base [data-rule]')) {
         metrics[item.dataset.rule] = item.querySelector('[data-label]').value.trim();
       }
@@ -627,12 +659,17 @@ export function createReconcilePage({
         }
         nextFormulas[key] = {label, terms:parts.map(part => part[1] + names.get(part[2].trim()))};
       }
-      const saved = await api(url, {owner:values.owner, revision, metrics, formulas:nextFormulas});
+      const saved = await api(url, {owner:values.owner, revision, metrics, formulas:nextFormulas, alert_thresholds:nextThresholds});
       detail = saved;
       render();
       toast('指标已保存');
     });
     const form = document.getElementById('rec-form');
+    form.addEventListener('input', event => {
+      if (event.target.hasAttribute('data-rec-threshold')) {
+        form.querySelector('[data-threshold-expression]').textContent = thresholdExpression(Object.fromEntries(new FormData(form)));
+      }
+    });
     form.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (button?.hasAttribute('data-remove')) {
@@ -754,6 +791,9 @@ export function createReconcilePage({
     const issue = detail.result.issues.find(item => item.id === id);
     if (!issue) return;
     const ids = new Set(issue.record_ids || []);
+    const group = detail.result.groups.find(item => item.key && item.key === issue.group_key);
+    const groupName = group && (detail.targets.find(target => target.id === group.target_id)?.label || group.model);
+    const scope = group ? [groupName,group.period,group.location || '全部仓库'].filter(Boolean).join(' · ') : '';
     const baselines = new Set(detail.baseline_records || []);
     const records = [...baselines, ...detail.records].filter(record => ids.has(record.id));
     const returnToIssue = () => {
@@ -761,12 +801,12 @@ export function createReconcilePage({
         item.record_ids.length === ids.size && item.record_ids.every(recordId => ids.has(recordId)));
       if (remaining) issueDialog(remaining.id);
     };
-    openDialog('<h2>' + esc(issue.title) + '</h2><p class="rec-wrap">' + esc(issue.detail) +
-      '</p><ul class="rec-issue-records">' + records.map((record, index) => '<li>' +
+    openDialog('<h2>' + esc(issue.title) + '</h2>' + (scope ? '<div class="rec-count">' + esc(scope) + '</div>' : '') +
+      '<p class="rec-wrap">' + esc(issue.detail) + '</p>' + (records.length ? '<ul class="rec-issue-records">' + records.map((record, index) => '<li>' +
         esc([baselines.has(record) ? 'SOP 基准' : detail.sources.find(source => source.id === record.source_id)?.name,
           record.model, record.period, detail.metrics[record.metric], fmt(record.quantity), record.source_ref]
           .filter(Boolean).join(' · ')) + ' <button type="button" class="button small" data-rec-issue-record="' +
-        index + '">' + (canWrite() && !baselines.has(record) ? '核对' : '查看') + '</button></li>').join('') + '</ul>');
+        index + '">' + (canWrite() && !baselines.has(record) ? '核对' : '查看') + '</button></li>').join('') + '</ul>' : ''));
     for (const button of document.querySelectorAll('[data-rec-issue-record]')) {
       button.addEventListener('click', () => {
         const record = records[Number(button.dataset.recIssueRecord)];
