@@ -5,6 +5,12 @@ const sourceNames = {excel:'Excel', text:'消息', image:'截图', shared:'共�
 const targetLevels = {summary:'汇总车型', model:'单代际', generation:'单代际', version:'版本'};
 const legacyStockFields = ['opening_stock', 'inbound_actual', 'locked_orders', 'adjustments', 'closing_stock'];
 const forecastResults = ['official_forecast_bias', 'rep_forecast_bias', 'rep_sop_gap'];
+const observedMetrics = ['sop_plan', 'rep_forecast', 'demand_plan', 'locked_orders'];
+const planComparisons = [
+  ['two_months_prior_l1', '两个月前一级计委'],
+  ['previous_month_l1', '上月一级计委'],
+  ['current_month_latest', '本月最近一次计委'],
+];
 const preferredMetrics = ['sop_plan', 'demand_plan', 'rep_forecast', 'locked_orders', 'supply_plan', 'supply_actual', 'inbound_actual', 'monthly_stock'];
 const resultViews = {
   locks: {label:'计划与锁单', metrics:['sop_plan', 'demand_plan', 'rep_forecast', 'locked_orders', 'inbound_actual']},
@@ -80,11 +86,16 @@ export function createReconcilePage({
   }
 
   function table(headers, rows, emptyLabel, {pinActions = false} = {}) {
-    const columns = headers.map(label => '<th scope="col">' + esc(label) + '</th>').join('');
+    const subcolumns = headers.flatMap(header => header.columns || []);
+    const columns = headers.map(header => header.columns
+      ? '<th scope="colgroup" colspan="' + header.columns.length + '">' + esc(header.label) + '</th>'
+      : '<th scope="col"' + (subcolumns.length ? ' rowspan="2"' : '') + '>' + esc(header) + '</th>').join('');
+    const columnCount = headers.reduce((count, header) => count + (header.columns?.length || 1), 0);
     const body = rows.length ? rows.join('') : '<tr><td class="empty-state compact" colspan="' +
-      headers.length + '">' + esc(emptyLabel) + '</td></tr>';
+      columnCount + '">' + esc(emptyLabel) + '</td></tr>';
     return '<div class="table-scroll" tabindex="0"><table class="rec-table' + (pinActions ? ' rec-table-actions' : '') + '"><thead><tr>' +
-      columns + '</tr></thead><tbody>' + body + '</tbody></table></div>';
+      columns + '</tr>' + (subcolumns.length ? '<tr>' + subcolumns.map(label => '<th scope="col">' + esc(label) +
+        '</th>').join('') + '</tr>' : '') + '</thead><tbody>' + body + '</tbody></table></div>';
   }
 
   function visiblePage(records) {
@@ -116,11 +127,11 @@ export function createReconcilePage({
       const name = '<td><strong>' + esc(source.name) + '</strong>' +
         (previous ? '<small>上版 ' + esc(previous.name) + ' · ' + esc(date(previous.created_at)) + '</small>' : '') + '</td>';
       return '<tr>' + name + cell(sourceNames[source.type] || source.type) +
-        cell(date(source.created_at)) + cell(source.owner || '—') + numericCell(count.total) +
+        cell(source.as_of || '—') + cell(date(source.created_at)) + cell(source.owner || '—') + numericCell(count.total) +
         '<td class="rec-number">' + (count.pending ? action('source-pending', '核对 ' + count.pending + ' 条', {id:source.id}) : '0') +
         '</td><td>' + action('source', '查看原始资料', {id:source.id}) + '</td></tr>';
     });
-    return table(['资料名称', '类型', '导入时间', '操作人', '记录数', '待确认', '操作'], rows, '暂无资料', {pinActions:true}) +
+    return table(['资料名称', '类型', '资料日期', '导入时间', '操作人', '记录数', '待确认', '操作'], rows, '暂无资料', {pinActions:true}) +
       pager(detail.sources.length);
   }
 
@@ -182,7 +193,7 @@ export function createReconcilePage({
     const viewMetrics = resultFilter === 'stock' && legacyStock ? legacyStockFields : resultViews[resultFilter].metrics;
     const rule = resultFilter === 'stock' ? legacyStock : resultFilter === 'supply' ? formulas.supply_gap : null;
     const scope = rule ? [...new Set([...viewMetrics, ...rule.terms.map(term => term.slice(1))])] : viewMetrics;
-    const hasMetric = (group, key) => group.record_ids?.[key]?.length ||
+    const hasMetric = (group, key) => group.record_ids?.[key]?.length || group.time_slices?.[key]?.slices?.length ||
       group.values?.[key] != null || group.baseline_values?.[key] != null;
     const byGroup = new Map(), unmatched = [];
     const inProject = record => !scope || scope.includes(record.metric);
@@ -212,9 +223,11 @@ export function createReconcilePage({
       .map(group => ({group, issues:byGroup.get(group.key) || []}))];
     const showIssues = entries.some(entry => entry.issues.length);
     const byTarget = new Map((detail?.targets || []).map(target => [target.id, target.label]));
+    const sourceNamesById = new Map(detail.sources.map(source => [source.id, source.name]));
     const labels = detail?.metrics || {};
     const metricKeys = scope?.filter(key => key in labels) || [...new Set([...preferredMetrics, ...Object.keys(labels)])].filter(key => key in labels &&
-      (['sop_plan', 'locked_orders', 'supply_plan'].includes(key) || groups.some(group => hasMetric(group, key))));
+      (['sop_plan', 'locked_orders', 'supply_plan'].includes(key) ||
+        (selectedReport === 'workspace' && observedMetrics.includes(key)) || groups.some(group => hasMetric(group, key))));
     const showGap = resultFilter === 'all' || resultFilter === 'supply';
     const showStock = legacyStock && (resultFilter === 'stock' || (resultFilter === 'all' &&
       groups.some(group => legacyStockFields.some(key => hasMetric(group, key)))));
@@ -227,8 +240,51 @@ export function createReconcilePage({
       if (fields.some(key => group.partial_baseline_metrics?.includes(key))) return '基准部分覆盖';
       return '合计范围不一致';
     }
-    const extra = resultFilter === 'all' ? Object.keys(formulas).filter(key => !['supply_gap', 'expected_closing'].includes(key)) :
+    const showPlanChange = formulas.plan_change?.basis === 'committee_plans' && ['all','locks'].includes(resultFilter);
+    const metricHeaders = metricKeys.flatMap(key => key === 'sop_plan' && showPlanChange
+      ? [labels[key], {label:formulas.plan_change.label, columns:planComparisons.map(([,label]) => label)}] : [labels[key]]);
+    const extra = resultFilter === 'all' ? Object.keys(formulas).filter(key => !['supply_gap', 'expected_closing'].includes(key) &&
+      !(showPlanChange && key === 'plan_change')) :
       resultFilter === 'locks' ? forecastResults.filter(key => key in formulas) : [];
+    function sliceDates(group, key) {
+      const series = group.time_slices?.[key], slices = series?.slices || [];
+      const canGetHistory = selectedReport === 'workspace' && group.key && group.target_id && observedMetrics.includes(key);
+      if (!slices.length && !canGetHistory) return '';
+      const used = new Set(series?.record_ids || []);
+      const selected = slices.filter(item => item.record_ids?.some(id => used.has(id)));
+      const dates = new Set(selected.map(item => item.as_of || '未注明'));
+      const selectedDate = series?.as_of || (dates.size > 1 ? '多个日期' : [...dates][0] || '—');
+      const summary = slices.length ? '取数日期 ' + selectedDate : '快照观测';
+      const rows = slices.map(item => {
+        const lines = new Set();
+        const records = item.observations || (item.record_ids || []).flatMap(id => evidence.get(id) || []);
+        for (const record of records) {
+          const source = sourceNamesById.get(record.source_id) || (record.source_id === 'baseline' ? 'SOP 基准' : '');
+          const origin = [source, record.source_ref].filter(Boolean).join(' · ');
+          if (origin) lines.add(origin + ' · ' + fmt(record.quantity));
+        }
+        const label = (item.as_of || '日期未注明') + ' · ' + fmt(item.quantity);
+        return '<li>' + esc(label) + (dates.size > 1 && selected.includes(item) ? '（本次取数）' : '') +
+          (item.conflict ? ' <span class="badge warn">待核对</span>' : '') +
+          [...lines].map(line => '<small>' + esc(line) + '</small>').join('') + '</li>';
+      });
+      return '<details class="rec-slices"' + (canGetHistory ? ' data-observe-metric="' + esc(key) +
+        '" data-observe-group="' + esc(group.key) + '"' : '') + '><summary>' + esc(summary) + '</summary>' +
+        (rows.length ? '<ul>' + rows.join('') + '</ul>' : '') +
+        (canGetHistory ? '<div data-observations aria-live="polite"></div>' : '') + '</details>';
+    }
+    function planChangeCells(group) {
+      return planComparisons.map(([key]) => {
+        const item = group.plan_change?.[key];
+        if (!item) return numericCell(null);
+        const difference = item.delta > 0 ? '+' + fmt(item.delta) : fmt(item.delta);
+        const level = {1:'一级计委', 2:'二级计委', 3:'三级计委'}[item.level] || item.level;
+        const context = [item.meeting_date ? '会议日 ' + item.meeting_date : item.month, level].filter(Boolean);
+        return '<td class="rec-number">' + esc(difference) +
+          (context.length ? '<small>' + esc(context.join(' · ')) + '</small>' : '') +
+          '<small>本次 ' + esc(fmt(group.current_sop_plan)) + ' − 结论 ' + esc(fmt(item.plan)) + '</small></td>';
+      }).join('');
+    }
     function calculatedCell(group, key) {
       const basis = group.forecast_basis?.[key];
       const week = basis?.forecast != null && basis.week_of;
@@ -247,13 +303,15 @@ export function createReconcilePage({
         const partial = group.partial_baseline_metrics?.includes(key);
         const note = partial ? '基准部分覆盖' : value == null && baseline != null ? '基准 ' + fmt(baseline) : '';
         const display = group.conflicts?.includes(key) ? '<span class="badge warn">冲突</span>' : esc(fmt(value));
-        return '<td class="rec-number">' + display + (note ? '<small>' + esc(note) + '</small>' : '') + '</td>';
+        return '<td class="rec-number">' + display + (note ? '<small>' + esc(note) + '</small>' : '') +
+          sliceDates(group, key) + '</td>' + (key === 'sop_plan' && showPlanChange ? planChangeCells(group) : '');
       }).join('') +
       (showGap ? '<td class="rec-number' + (group.supply_gap > 0 ? ' rec-shortfall' : '') + '">' +
       esc(fmt(group.supply_gap)) + (gapNote(group) ? '<small>' + esc(gapNote(group)) + '</small>' : '') + '</td>' : '') +
-      (showStock ? numericCell(group.balance?.expected_closing) + numericCell(group.balance?.difference) : '') + extra.map(key => calculatedCell(group, key)).join('') + '</tr>');
+      (showStock ? numericCell(group.balance?.expected_closing) + numericCell(group.balance?.difference) : '') +
+      extra.map(key => calculatedCell(group, key)).join('') + '</tr>');
     return table(['车型', ...(showIssues ? ['异常'] : []), detail.period_cutoffs ? '月份 / 统计截止' : '月份', '库区',
-      ...metricKeys.map(key => labels[key]), ...(showGap ? [formulas.supply_gap?.label || '供应缺口'] : []),
+      ...metricHeaders, ...(showGap ? [formulas.supply_gap?.label || '供应缺口'] : []),
       ...(showStock ? [legacyStock.label, '库存差额'] : []), ...extra.map(key => formulas[key].label)], rows,
       onlyIssues ? '当前筛选下暂无异常' : '当前筛选下暂无对账数据') + pager(entries.length);
   }
@@ -266,9 +324,10 @@ export function createReconcilePage({
   function resultsTable() {
     if (!detail) return emptyState('暂无对账数据');
     const issueIds = new Set(detail.result.issues.flatMap(issue => issue.record_ids || []));
-    const issueRecords = [...detail.records, ...(detail.baseline_records || [])].filter(record => issueIds.has(record.id));
+    const records = [...detail.records, ...(detail.baseline_records || [])];
+    const issueRecords = records.filter(record => issueIds.has(record.id));
     const evidence = new Map();
-    for (const record of issueRecords) {
+    for (const record of records) {
       if (!evidence.has(record.id)) evidence.set(record.id, []);
       evidence.get(record.id).push(record);
     }
@@ -520,11 +579,16 @@ export function createReconcilePage({
       const formula = expression !== undefined;
       return '<div class="rec-rule-row" data-rule="' + esc(key) + '"><label class="field">' +
         (formula ? '计算指标' : '基础指标') + '<input data-label required maxlength="40" value="' + esc(label) + '"' + (fixed ? ' readonly' : '') + '></label>' +
-        (formula ? '<label class="field">' + (fixed ? '固定公式' : '公式') + '<input data-expr required placeholder="指标名称 + 指标名称" value="' +
+        (Array.isArray(expression) ? '<label class="field">固定公式<textarea data-expr readonly rows="3">' +
+          esc(expression.join('\n')) + '</textarea></label>' :
+          formula ? '<label class="field">' + (fixed ? '固定公式' : '公式') + '<input data-expr required placeholder="指标名称 + 指标名称" value="' +
           esc(expression) + '"' + (fixed ? ' readonly' : '') + '></label>' : '') +
         (key.startsWith('custom_') ? '<button type="button" class="button small" data-remove>移除</button>' : '') + '</div>';
     }
     const formulaRows = Object.entries(formulas).map(([key, rule]) => {
+      if (rule.basis === 'committee_plans') {
+        return row(key, rule.label, planComparisons.map(([,label]) => '本次' + labels.sop_plan + ' − ' + label + '结论计划量'), true);
+      }
       const fixed = rule.basis === 'pre_month_weekly';
       const expression = rule.terms.map((term, i) => (i === 0 && term[0] === '+' ? '' : term[0] + ' ') +
         (fixed && i === 0 ? '月前周报的' : '') + labels[term.slice(1)]).join(' ');
@@ -548,7 +612,7 @@ export function createReconcilePage({
       }
       for (const item of form.querySelectorAll('#rec-formulas [data-rule]')) {
         const key = item.dataset.rule;
-        if (formulas[key]?.basis === 'pre_month_weekly') {
+        if (['pre_month_weekly','committee_plans'].includes(formulas[key]?.basis)) {
           nextFormulas[key] = formulas[key];
           continue;
         }
@@ -593,6 +657,7 @@ export function createReconcilePage({
       ' · ' + targetLevels[target.level] : '')]);
     const sourceName = baseline ? 'SOP 基准' : detail.sources.find(source => source.id === record.source_id)?.name;
     const original = '<div class="rec-full"><strong>来源</strong><div>' + esc(sourceName || '—') + ' · ' + esc(record.source_ref) + '</div>' +
+      (record.as_of ? '<small>资料日期 ' + esc(record.as_of) + '</small>' : '') +
       '<pre class="rec-evidence">' + esc(record.original_text || '—') + '</pre></div>';
     const warnings = (record.warnings || []).length ? '<div class="rec-full rec-warnings">' +
       record.warnings.map(warning => '<div>' + esc(warning) + '</div>').join('') + '</div>' : '';
@@ -716,7 +781,7 @@ export function createReconcilePage({
     const report = selectedReport, previous = detail;
     const fromHistory = report !== 'workspace';
     const [{openImportDialog}, current] = await Promise.all([
-      import('./reconcile_ingest/dialog.mjs?v=results-1'), fromHistory ? api(path('workspace')) : detail,
+      import('./reconcile_ingest/dialog.mjs?v=versions-1'), fromHistory ? api(path('workspace')) : detail,
     ]);
     if (!isActive() || previous !== detail || report !== selectedReport || !serviceWritable()) return;
     await openImportDialog({
@@ -764,12 +829,72 @@ export function createReconcilePage({
     await load();
   }
 
+  function observationList(items, group, metric) {
+    if (!items.length) return '<small>暂无快照观测</small>';
+    const basisLabels = {snapshot:'快照观测日', system:'正式计划变更日', source:'锁单来源截止日'};
+    const byDay = new Map();
+    for (const item of items) {
+      const day = item.as_of || '';
+      if (!byDay.has(day)) byDay.set(day, {quantities:new Map(), conflict:false});
+      const entry = byDay.get(day);
+      entry.conflict ||= !!item.conflict;
+      if (!entry.quantities.has(item.quantity)) entry.quantities.set(item.quantity, new Set());
+      const basis = basisLabels[item.date_basis] || '取数日期';
+      const observedOn = item.observed_at?.slice(0, 10);
+      const origin = [basis + ' ' + (day || '未注明'), item.report_name || item.report_id, item.source_ref,
+        observedOn && (item.date_basis !== 'snapshot' || observedOn !== day) ? '快照观测日 ' + observedOn : '',
+        item.partial ? '部分覆盖' : ''].filter(Boolean);
+      entry.quantities.get(item.quantity).add(origin.join(' · '));
+    }
+    const slices = group.time_slices?.[metric]?.slices || [];
+    const rows = [];
+    for (const [day, entry] of byDay) {
+      const values = new Set([...entry.quantities.keys()].filter(value => value != null));
+      const current = slices.find(slice => slice.as_of === day);
+      if (current?.quantity != null) values.add(current.quantity);
+      const conflict = day && (entry.conflict || values.size > 1);
+      for (const [quantity, origins] of entry.quantities) {
+        rows.push('<li>' + esc(fmt(quantity)) + (conflict ? ' <span class="badge warn">同日数值不同，待核对</span>' : '') +
+          [...origins].map(origin => '<small>' + esc(origin) + '</small>').join('') + '</li>');
+      }
+    }
+    return '<strong>快照观测</strong><ul>' + rows.join('') + '</ul>';
+  }
+
+  async function loadObservations(box) {
+    if (!box?.open || !isActive() || selectedReport !== 'workspace' || ['ready','loading'].includes(box.dataset.observationState)) return;
+    const current = detail, ticket = request, metric = box.dataset.observeMetric;
+    const group = current?.result.groups.find(item => item.key === box.dataset.observeGroup);
+    if (!group || !observedMetrics.includes(metric)) return;
+    const panel = box.querySelector('[data-observations]');
+    const query = new URLSearchParams({target:group.target_id,period:group.period,metric,location:group.location || ''});
+    const stillCurrent = () => box.isConnected && isActive() && selectedReport === 'workspace' && detail === current && request === ticket;
+    box.dataset.observationState = 'loading';
+    panel.textContent = '正在读取快照观测…';
+    try {
+      const response = await api(path('workspace') + '/observations?' + query);
+      if (!stillCurrent()) return;
+      panel.innerHTML = observationList(response.observations, group, metric);
+      box.dataset.observationState = 'ready';
+    } catch (error) {
+      if (!stillCurrent()) return;
+      panel.innerHTML = '<small>' + esc(error.message) + '</small>' + action('retry-observations', '重新读取');
+      box.dataset.observationState = 'error';
+    }
+  }
+
+  host.addEventListener('toggle', event => {
+    const box = event.target;
+    if (box.dataset?.observeMetric) return loadObservations(box);
+  }, true);
+
   host.addEventListener('click', async event => {
     const button = event.target.closest('button[data-rec]');
     if (!button || !isActive()) return;
     const {rec, id} = button.dataset;
     try {
       if (rec === 'retry') await load();
+      else if (rec === 'retry-observations') await loadObservations(button.closest('[data-observe-metric]'));
       else if (rec === 'save-batch') saveBatch();
       else if (rec === 'supplement' && isMonthly() && detail.status === 'pending' && serviceWritable()) await selectReport('workspace', 'sources');
       else if (rec === 'finalize') finalizeMonth();

@@ -41,10 +41,13 @@ def frozen_forecasts(db, months, current_month):
                 continue
             for metric in ("demand_plan", "rep_forecast"):
                 value = group["values"].get(metric)
-                ids = group["record_ids"].get(metric, [])
+                version = group.get("time_slices", {}).get(metric)
+                ids = version["record_ids"] if version is not None else group["record_ids"].get(metric, [])
                 if value is None or not ids or any(id_ not in records for id_ in ids):
                     continue
-                amount, scope = _metric_value([records[id_] for id_ in ids], metric, lambda *_: None)
+                evidence = [records[id_] for id_ in ids]
+                amount, scope = _metric_value(evidence, metric, lambda *_: None,
+                    corroborate=version is not None and any(r.get("as_of") for r in evidence))
                 if scope is not None and amount == value:
                     result[month]["inputs"][group["target_id"], group["location"], metric] = (amount, scope)
     return result

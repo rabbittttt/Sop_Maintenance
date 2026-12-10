@@ -15,6 +15,7 @@ import openpyxl
 
 from server import make_handler
 from sop.gateway import GatewayConfig
+from sop.reconcile_engine import FORMULAS
 from sop.store import SOPStore, TZ
 from tests.test_portal_gateway import KEY, ORIGIN, PRINCIPAL, request
 
@@ -107,6 +108,34 @@ class ReconcileHTTPTest(unittest.TestCase):
             self.api(http, path + "/records", {"revision": detail["revision"],
                 "changes": [{"id": record["id"], "status": "confirmed"}]}, expected=400)
 
+    def test_workspace_resolves_imported_versions_by_business_date(self):
+        from sop.reconcile import Reconciliation
+        with self.running() as (http, store):
+            path = "/workspace"
+            detail = self.api(http, path)
+            for day, quantity in [("2026-11-07",100), ("2026-11-05",81), ("2026-11-11",105)]:
+                source = {"name":"供应消息","type":"text","raw_text":str(quantity),"as_of":day}
+                detail = self.api(http, path + "/import", {"revision":detail["revision"], "source":source,
+                                                           "records":[self.record("supply_plan",quantity)]})
+            changes = [{"id":r["id"], "status":"confirmed"} for r in detail["records"]]
+            detail = self.api(http, path + "/records", {"revision":detail["revision"], "changes":changes})
+            def supply(view):
+                return next(g for g in view["result"]["groups"] if g["record_ids"]["supply_plan"])
+            self.assertEqual(supply(detail)["values"]["supply_plan"],100)
+            self.assertEqual(len(supply(detail)["time_slices"]["supply_plan"]["slices"]),3)
+            service = Reconciliation(store, self.root)
+            with patch.object(store, "clock", return_value=datetime(2026,11,6,9,tzinfo=TZ)):
+                previous = service.detail("workspace")
+            self.assertEqual(supply(previous)["values"]["supply_plan"],81)
+            source = {"name":"无日期供应","type":"text","raw_text":"70"}
+            detail = self.api(http, path + "/import", {"revision":detail["revision"], "source":source,
+                                                       "records":[self.record("supply_plan",70)]})
+            new = detail["records"][-1]
+            self.assertFalse(new.get("as_of"))
+            detail = self.api(http, path + "/records", {"revision":detail["revision"],
+                              "changes":[{"id":new["id"], "status":"confirmed"}]})
+            self.assertIsNone(supply(detail)["values"]["supply_plan"])
+
     def test_historical_receipt_correction_is_frozen_in_baseline(self):
         with self.running() as (http, store):
             view = store.generation_view()
@@ -155,6 +184,9 @@ class ReconcileHTTPTest(unittest.TestCase):
                 changed = {**original, key: {**original[key], **change}}
                 self.api(http, "/workspace/metrics", {**body, "formulas": changed}, expected=400)
             editable = {**original, "rep_sop_gap": {**original["rep_sop_gap"], "terms": ["+rep_forecast"]}}
+            for change in [{"basis": None}, {"terms": ["+demand_plan"]}]:
+                altered = {**original, "plan_change": {**original["plan_change"], **change}}
+                self.api(http, "/workspace/metrics", {**body, "formulas": altered}, expected=400)
             changed = self.api(http, "/workspace/metrics", {**body, "formulas": editable})
             self.assertEqual(changed["formulas"]["rep_sop_gap"], editable["rep_sop_gap"])
 
@@ -189,7 +221,7 @@ class ReconcileHTTPTest(unittest.TestCase):
             body = {k:upgraded[k] for k in ("revision", "metrics", "formulas")}
             saved = self.api(http, "/workspace/metrics", body)
             self.assertEqual(saved["formulas"], upgraded["formulas"])
-            self.assertEqual(len(saved["formulas"]), 35)
+            self.assertEqual(len(saved["formulas"]), len(FORMULAS) + 31)
             self.api(http, "/workspace/metrics", {**body, "revision":saved["revision"],
                      "formulas":{**saved["formulas"], "custom_extra":{"label":"超额公式", "terms":["+sop_plan"]}}},
                      expected=400)
@@ -239,6 +271,32 @@ class ReconcileHTTPTest(unittest.TestCase):
             for directory in (self.orders, self.docs):
                 (directory / "小订及首销数据整理.XLSX").unlink()
             self.assertEqual(choices(), expected)
+
+    def test_system_versions_match_in_workspace_and_excel(self):
+        with self.running() as (http, store):
+            def save(value, revision):
+                store.save_plans({"owner":"维护人", "changes":[{"product_id":"max", "month":"2026-11",
+                    "sop":value, "forecast":None, "revision":revision}]})
+
+            save(120, 0)
+            self.api(http, "/manual", {"request_id":str(uuid4()), "name":"第一版"})
+            save(150, 1)
+            self.api(http, "/manual", {"request_id":str(uuid4()), "name":"第二版"})
+            route = "/workspace/observations?target=max&period=2026-11&metric="
+            history = self.api(http, route + "sop_plan")["observations"]
+            self.assertEqual({(v["as_of"], v["quantity"], v["conflict"]) for v in history},
+                             {("2026-11-10", 120, True), ("2026-11-10", 150, True)})
+            self.api(http, route + "inbound_actual", expected=400)
+            status, _, blob = request(http, "/sop/api/reconcile/workspace/export")
+            self.assertEqual(status, 200)
+            book = openpyxl.load_workbook(BytesIO(blob), read_only=True)
+            try:
+                header, *rows = book["取数版本"].values
+                values = [dict(zip(header, row)) for row in rows]
+                self.assertTrue(any(r["该版数量"] == 120 and "第一版" in r["来源"]
+                                    and r["取数日期"] == "2026-11-10" for r in values))
+            finally:
+                book.close()
 
     def test_workspace_accepts_multiple_months_and_freezes_once_per_week(self):
         from sop.reconcile import Reconciliation

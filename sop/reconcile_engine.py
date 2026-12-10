@@ -26,6 +26,7 @@ FORMULAS = {
                                "basis": "pre_month_weekly"},
     "rep_forecast_bias": {"label": "代表销量预测偏差", "terms": ["+rep_forecast", "-locked_orders"],
                           "basis": "pre_month_weekly"},
+    "plan_change": {"label": "计划量改动", "terms": ["+sop_plan"], "basis": "committee_plans"},
 }
 LEGACY_INVENTORY = {"transit": "在途车辆", "inbound_forecast": "预计入库", "opening_stock": "期初库存",
                     "closing_stock": "期末库存", "adjustments": "库存调整"}
@@ -97,10 +98,32 @@ def validate_record(record, labels=METRICS):
     return errors
 
 
-def _metric_value(rows, label, add_issue):
+def _observation_scope(row):
+    return ("total",) if row["scope"] == "total" else ("detail", _text(row.get("batch")) or row["id"])
+
+
+def _metric_value(rows, label, add_issue, *, corroborate=False):
     """Return a comparable value and its coverage, or flag ambiguity."""
     if not rows:
         return None, None
+    if corroborate and len(rows) > 1:
+        # A total, or a named detail batch, can be attested by multiple
+        # documents. An anonymous detail cannot be identified across sources.
+        by_scope = defaultdict(list)
+        for row in rows:
+            by_scope[_observation_scope(row)].append(row)
+        verified = []
+        for same_scope in by_scope.values():
+            if len({r["quantity"] for r in same_scope}) > 1:
+                add_issue("source_conflict", f"{label}同范围数值冲突", "请核对对应资料的统计口径。", same_scope)
+                return None, None
+            # Equal partial evidence does not turn a partial observation into a total.
+            complete = [r for r in same_scope if not r.get("partial")]
+            verified.append(complete or same_scope)
+        common = set.intersection(*[{r["source_id"] for r in group} for group in verified])
+        source = min(common) if common else None
+        comparable = [next((r for r in group if r["source_id"] == source), group[0]) for group in verified]
+        return _metric_value(comparable, label, add_issue)
     scopes = {row["scope"] for row in rows}
     batches = {_text(row.get("batch")) for row in rows}
     sources = {row["source_id"] for row in rows}
@@ -138,6 +161,33 @@ def _metric_value(rows, label, add_issue):
     else:
         add_issue("ambiguous_overlap", f"{label}记录范围不明确", "请核对总量、批次或来源后排除重叠记录。", rows)
     return None, None
+
+
+def _metric_versions(rows, label, cutoff):
+    """Keep the latest dated evidence per comparable scope, plus undated evidence."""
+    by_date = defaultdict(list)
+    for row in rows:
+        by_date[row.get("as_of") or None].append(row)
+    slices, latest, selected = [], {}, []
+    for day in sorted(by_date, key=lambda value: value or "", reverse=True):
+        evidence = by_date[day]
+        issues = []
+        quantity, _ = _metric_value(evidence, label, lambda kind, *_: issues.append(kind), corroborate=bool(day))
+        slice_ = {"as_of": day, "quantity": quantity, "record_ids": [r["id"] for r in evidence]}
+        if issues:
+            slice_["conflict"] = True
+            slice_["observations"] = [{"record_id": r["id"], "source_id": r["source_id"],
+                                      "source_ref": r["source_ref"], "quantity": r["quantity"]} for r in evidence]
+        slices.append(slice_)
+        if day and cutoff and day > cutoff:
+            continue
+        for row in evidence:
+            scope = _observation_scope(row)
+            if day is None or latest.setdefault(scope, day) == day:
+                selected.append(row)
+    selected_dates = {r.get("as_of") or None for r in selected}
+    return selected, {"as_of": next(iter(selected_dates)) if len(selected_dates) == 1 else None,
+                      "record_ids": [r["id"] for r in selected], "slices": slices}
 
 
 def _same_coverage(coverage, metrics):
@@ -205,7 +255,7 @@ def _historical_balance(formula, expected, values, coverage, metrics, issue):
             "missing": [key for key in keys if values[key] is None]}
 
 
-def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=None):
+def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=None, as_of=None, time_slices=True):
     """Calculate evidence groups and retain links to every supporting record."""
     issues = []
 
@@ -254,15 +304,28 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
         metrics = {metric: [] for metric in labels}
         for row in rows:
             metrics[row["metric"]].append(row)
-        baseline = [row for row in rows if row.get("baseline") is True]
         values = {}
         coverage = {}
+        versions = {}
+        all_ids = {metric: [r["id"] for r in evidence] for metric, evidence in metrics.items()}
         for metric, evidence in metrics.items():
-            values[metric], coverage[metric] = _metric_value(evidence, labels[metric], group_issue)
+            dated = False
+            if time_slices and evidence and metric in METRICS and metric != "inbound_actual":
+                evidence, versions[metric] = _metric_versions(evidence, labels[metric], as_of)
+                metrics[metric] = evidence
+                dated = any(row.get("as_of") for row in evidence)
+            values[metric], coverage[metric] = _metric_value(evidence, labels[metric], group_issue,
+                corroborate=dated or (time_slices and metric == "inbound_actual"))
+        baseline = [r for evidence in metrics.values() for r in evidence if r.get("baseline") is True]
 
         calculated = {}
         forecast_basis = {}
         for key, rule in formulas.items():
+            if rule.get("basis") == "committee_plans":
+                # Each committee supplies a separate comparison. The reporting
+                # service attaches those three deltas to the completed group.
+                calculated[key] = None
+                continue
             if rule.get("basis") != "pre_month_weekly":
                 calculated[key] = _formula_value(rule, values, coverage, metrics, group_issue)
                 continue
@@ -290,10 +353,12 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
             "period": period, "granularity": grain, "values": values, "supply_gap": gap,
             "baseline_values": {row["metric"]: row["quantity"] for row in baseline},
             "partial_baseline_metrics": [row["metric"] for row in baseline if row.get("partial") is True],
-            "record_ids": {metric: [row["id"] for row in evidence] for metric, evidence in metrics.items()},
+            "record_ids": all_ids,
             "conflicts": [metric for metric, evidence in metrics.items() if evidence and values[metric] is None],
             "calculated": calculated,
         }
+        if versions:
+            group["time_slices"] = versions
         if forecast_basis:
             group["forecast_basis"] = forecast_basis
         if "expected_closing" in formulas and "closing_stock" in labels:

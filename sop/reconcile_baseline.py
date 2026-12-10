@@ -38,7 +38,7 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
             sales = store.read_sales()
         receipts_by_model = actuals(store, sales)
         plans = store.view_plans(sales) + sales.get("generation_members", {}).get("plans", [])
-        demand_rows = store.db.execute("SELECT brand,model,month,quantity FROM demand_plans WHERE month BETWEEN ? AND ?", (start, end))
+        demand_rows = store.db.execute("SELECT brand,model,month,quantity,updated_at FROM demand_plans WHERE month BETWEEN ? AND ?", (start, end))
         captured = stamp(store.clock())
         last_event = None
     else:
@@ -55,11 +55,36 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
         last_event = frozen.get("meta", {}).get("history_event_id") or 0
 
     _restore_legacy_receipts(store, plans, start, end, captured, last_event)
-    demand = {(r["brand"], r["model"], r["month"]): r["quantity"] for r in demand_rows}
+    demand = {(r["brand"], r["model"], r["month"]): dict(r) for r in demand_rows}
     members = sales.get("generation_members", {})
     products = [p for p in [*sales["products"], *members.get("products", [])] if not p.get("read_only")]
     by_id = {p["id"]: p for p in products}
     plan_index = {(row["product_id"], row["month"]): row for row in plans}
+    # SOP and forecast share a maintenance row but can be revised on different dates.
+    changes = store.db.execute("""SELECT product_id,month,
+        MAX(CASE WHEN json_extract(before_json,'$.sop') IS NOT json_extract(after_json,'$.sop') THEN recorded_at END),
+        MAX(CASE WHEN json_extract(before_json,'$.forecast') IS NOT json_extract(after_json,'$.forecast') THEN recorded_at END)
+        FROM business_events WHERE entity='plan' AND month BETWEEN ? AND ? AND recorded_at <= ?
+        AND (? IS NULL OR id <= ?) GROUP BY product_id,month""", (start, end, captured, last_event, last_event))
+    dates = {(pid, month): {"sop": sop, "forecast": forecast} for pid, month, sop, forecast in changes}
+
+    def plan_dates(products, month, field):
+        stamps = []
+        for p in products:
+            key = (p["id"], month)
+            row = plan_index.get(key, {})
+            if field == "sop" and row.get("sop") is None and row.get("auto_sop") is not None:
+                children = [by_id[pid] for pid in p.get("summary_member_product_ids", []) if pid in by_id and pid != p["id"]]
+                chosen = effective_products(children, month, plan_index)
+                stamp_ = plan_dates(chosen, month, field)
+            elif row.get(field) is not None:
+                stamp_ = dates.get(key, {}).get(field) or row.get("updated_at")
+            else:
+                continue
+            if not stamp_:
+                return None
+            stamps.append(stamp_[:10])
+        return max(stamps, default=None)
     version_locks, model_locks = defaultdict(list), defaultdict(list)
     for row in [*sales.get("sales", []), *members.get("sales", [])]:
         if row.get("metric") == "locked_orders":
@@ -71,14 +96,15 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                     for source in sales.get("sources", []) if isinstance(source, dict)}
     targets, records = [], []
 
-    def add(target, month, metric, value, reference, partial=False):
+    def add(target, month, metric, value, reference, partial=False, as_of=None):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 10**12 or value != int(value):
             return
         records.append({"id": f"baseline:{target['id']}:{month}:{metric}", "source_id": "baseline",
                         "source_ref": reference, "original_text": "", "target_id": target["id"],
                         "model": target["label"], "period": month, "granularity": "month", "metric": metric,
                         "quantity": int(value), "location": "", "batch": "", "scope": "total", "status": "confirmed",
-                        "baseline": True, "partial": partial})
+                        "baseline": True, "partial": partial,
+                        **({"as_of": as_of[:10]} if as_of else {})})
 
     def add_lock(target, month, rows, evidence=None):
         rows = [row for row in rows if row.get("value") is not None]
@@ -92,7 +118,10 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
         reference = "；".join(" ".join(filter(None, (source_names.get(row.get("source_id")), row.get("source_cell"))))
                              for row in (evidence or rows) if row.get("value") is not None).strip("；")
         partial = any(row.get("known_generations", 0) < row.get("total_generations", 0) for row in rows)
-        add(target, month, "locked_orders", sum(row["value"] for row in rows), reference or "SOP 锁单来源", partial)
+        dates = {row.get("as_of") for row in rows}
+        cutoff = dates.pop() if len(dates) == 1 else None
+        add(target, month, "locked_orders", sum(row["value"] for row in rows), reference or "SOP 锁单来源",
+            partial, cutoff)
 
     groups, _ = generation_model_groups(products)
     for (brand, model, parent), group in groups:
@@ -102,7 +131,8 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
         label = f"{brand} {model}".strip()
         base_label = label + (" · 汇总" if summary else "")
         model_target = {"id": target_id, "label": base_label, "level": "summary" if summary else "model",
-                        "brand": brand, "aliases": [label, model]}
+                        "brand": brand, "aliases": [label, model], "committee_model_key": _model_key(group[0]),
+                        "product_ids": [p["id"] for p in group]}
         targets.append(model_target)
         linked = [by_id[pid] for pid in (summary or {}).get("summary_member_product_ids", []) if pid in by_id]
         generation = normalize_generation(summary["summary_generation"] if summary else label)
@@ -110,25 +140,33 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                               for g in (p.get("source_generations") or [p.get("generation")]) if g}
         if not summary and len(source_generations) == 1:
             generation = next(iter(source_generations))
+        version_plan_months = defaultdict(list)
         for month in months:
-            quantity = demand.get((brand, model, month))
+            official = demand.get((brand, model, month))
+            quantity = official["quantity"] if official else None
+            official_date = official.get("updated_at") if official else None
             partial_demand = False
             if quantity is None and linked:
                 children = {(p["brand"], p["model"]) for p in linked}
                 amounts = [demand[key + (month,)] for key in sorted(children) if key + (month,) in demand]
-                quantity = sum(amounts) if amounts else None
+                quantity = sum(r["quantity"] for r in amounts) if amounts else None
+                official_date = max((r["updated_at"] for r in amounts), default=None) if all(r.get("updated_at") for r in amounts) else None
                 partial_demand = len(amounts) < len(children) or bool(summary.get("missing_member_generations"))
-            add(model_target, month, "demand_plan", quantity, f"要货计划 / {base_label} / {month}", partial_demand)
+            add(model_target, month, "demand_plan", quantity, f"要货计划 / {base_label} / {month}", partial_demand, official_date)
             contributing = group + linked
             chosen = effective_products(contributing, month, plan_index)
             chosen = [p for p in chosen if (not p.get("start_month") or p["start_month"] <= month)
                       and (not p.get("end_month") or month <= p["end_month"])
                       or plan_value(plan_index.get((p["id"], month), {})) is not None]
             known = [p for p in chosen if plan_value(plan_index.get((p["id"], month), {})) is not None]
+            for p in known:
+                if not is_model_plan(p):
+                    version_plan_months[p["id"]].append(month)
             parent_row = plan_index.get((target_id, month), {})
             partial = bool(parent_row.get("partial") or (parent_row.get("sop") is None and parent_row.get("auto_partial")))
             value = sum(plan_value(plan_index[p["id"], month]) for p in known) if known else None
-            add(model_target, month, "sop_plan", value, f"SOP计划 / {base_label} / {month}", partial or len(known) < len(chosen))
+            add(model_target, month, "sop_plan", value, f"SOP计划 / {base_label} / {month}",
+                partial or len(known) < len(chosen), plan_dates(known, month, "sop"))
             forecast_products = effective_products(contributing, month, plan_index, "forecast")
             forecasts = [plan_index.get((p["id"], month), {}).get("forecast") for p in forecast_products
                          if (not p.get("start_month") or p["start_month"] <= month)
@@ -137,7 +175,8 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
             forecast_values = [n for n in forecasts if n is not None]
             if forecast_values:
                 add(model_target, month, "rep_forecast", sum(forecast_values), f"计划代表预测销量 / {base_label} / {month}",
-                    len(forecast_values) < len(forecasts) or bool((summary or {}).get("missing_member_generations")))
+                    len(forecast_values) < len(forecasts) or bool((summary or {}).get("missing_member_generations")),
+                    plan_dates(forecast_products, month, "forecast"))
             receipt_rows = effective_products(contributing, month, plan_index, "actual_receipt")
             expected = [p for p in receipt_rows if (not p.get("start_month") or p["start_month"] <= month)
                         and (not p.get("end_month") or month <= p["end_month"])
@@ -163,12 +202,15 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                 continue
             version = product.get("version", "")
             target = {"id": product["id"], "label": f"{label} · {version}", "level": "version", "brand": brand,
+                      "committee_plan_months": version_plan_months[product["id"]],
                       "aliases": [f"{label} {version}", f"{model} {version}", product.get("name", "")]}
             targets.append(target)
             for month in months:
                 row = plan_index.get((product["id"], month), {})
-                add(target, month, "sop_plan", plan_value(row), f"SOP计划 / {target['label']} / {month}")
-                add(target, month, "rep_forecast", row.get("forecast"), f"计划代表预测销量 / {target['label']} / {month}")
+                add(target, month, "sop_plan", plan_value(row), f"SOP计划 / {target['label']} / {month}",
+                    as_of=plan_dates([product], month, "sop"))
+                add(target, month, "rep_forecast", row.get("forecast"), f"计划代表预测销量 / {target['label']} / {month}",
+                    as_of=plan_dates([product], month, "forecast"))
                 add(target, month, "inbound_actual", row.get("actual_receipt"), f"已确认实际入库量 / {target['label']} / {month}")
                 add_lock(target, month, version_locks[product["id"], month])
     targets.sort(key=lambda t: (brand_order_key(t["brand"]), t["level"] == "version", t["label"], t["id"]))

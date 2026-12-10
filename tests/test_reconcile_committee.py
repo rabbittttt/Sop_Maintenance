@@ -1,0 +1,212 @@
+import json
+from io import BytesIO
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+from openpyxl import load_workbook
+
+from sop.committee import _model_key
+from sop.reconcile import Reconciliation
+from sop.reconcile_committee import _frozen_values
+from sop.reconcile_export import workbook_bytes
+from sop.store import SOPStore, TZ
+
+
+class CommitteeReconciliationTest(unittest.TestCase):
+    period = "2027-01"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        rule = self.root / "rules.py"
+        rule.write_text("MERGE_GROUPS = {}", encoding="utf-8")
+        env = patch.dict("os.environ", {"SOP_SHARED_CONFIG":str(rule)})
+        env.start()
+        self.addCleanup(env.stop)
+        source = self.root / "sales.json"
+        source.write_text(json.dumps({"products":[{"id":pid, "model":model, "brand":"A", "version":pid,
+                                                  "generation":"A " + model + " 2026款"}
+                                                 for pid, model in (("a","M"), ("b","M"), ("c","N"))],
+                                      "sales":[]}), encoding="utf-8")
+        self.now = datetime(2026, 10, 10, 12, tzinfo=TZ)
+        self.store = SOPStore(self.root / "test.db", source, lambda: self.now)
+        self.addCleanup(self.store.close)
+        self.service = Reconciliation(self.store, self.root)
+
+    def edit(self, **values):
+        changes = []
+        for pid, value in values.items():
+            saved = self.store.db.execute("SELECT revision FROM plans WHERE product_id=? AND month=?", (pid, self.period)).fetchone()
+            changes.append({"product_id":pid,"revision":saved[0] if saved else 0,"month":self.period,"sop":value,"forecast":None})
+        self.store.save_plans({"owner":"维护人", "changes":changes})
+
+    def decide(self, day, level, *, pid=None, label=None, target=None):
+        state = self.store.state()
+        view = self.store.generation_view()
+        decision = {"level":level, "period":label or state["current_month"], "meeting_date":day,
+                    "scope":"all", "start_month":target or self.period, "end_month":target or self.period,
+                    "base_revision":state["committee"]["base_revision"]}
+        if pid:
+            product = next(p for p in self.store.read_sales()["products"] if p["id"] == pid)
+            decision.update(scope="models", model_keys=[_model_key(product)])
+        result = self.store.save_grid_batch({"owner":"计委记录", "request_id":str(uuid4()), "generation_mode":view["mode"],
+                                          "generation_rule_signature":view["rule_signature"], "changes":[],
+                                          "committee":decision})
+        return result["committee"]["id"]
+
+    def groups(self):
+        return self.service.detail("workspace")["result"]["groups"]
+
+    def test_each_model_uses_its_latest_in_scope_decision_for_each_window(self):
+        self.edit(a=30, b=10, c=20)
+        oct_id = self.decide("2026-10-10", 1)
+        self.now = datetime(2026, 11, 29, 9, tzinfo=TZ)
+        self.edit(a=33, c=0)
+        nov_id = self.decide("2026-11-23", 1, label="2026-10")
+        self.edit(a=34)
+        self.decide("2026-11-29", 2)
+        self.now = datetime(2026, 12, 10, 12, tzinfo=TZ)
+        first_dec = self.decide("2026-12-08", 2)
+        self.edit(a=40)
+        last_dec = self.decide("2026-12-10", 3, pid="a")
+        self.decide("2026-12-10", 2, target="2027-02")
+        self.edit(a=42, c=7)
+        groups = {g["target_id"]:g for g in self.groups() if g["period"] == self.period}
+        compare = groups["a"]["plan_change"]
+        self.assertEqual(groups["a"]["current_sop_plan"], 42)
+        self.assertEqual([(v["decision_id"], v["level"], v["plan"], v["delta"]) for v in compare.values()],
+                         [(oct_id,1,30,12), (nov_id,1,33,9), (last_dec,3,40,2)])
+        other = groups["c"]["plan_change"]
+        self.assertEqual((other["current_month_latest"]["decision_id"], other["current_month_latest"]["delta"]), (first_dec,7))
+        self.assertEqual(other["previous_month_l1"]["plan"], 0)
+        model = next(g for g in groups.values() if g["target_id"].startswith("model:") and g["current_sop_plan"] == 52)
+        self.assertEqual(model["plan_change"]["previous_month_l1"]["plan"], 43)
+        self.service.ensure_weekly()
+        frozen = self.service.weekly("latest")
+        self.edit(a=63)
+        self.assertEqual(self.service.weekly("latest"), frozen)
+        self.assertNotEqual(self.groups(), frozen["result"]["groups"])
+
+    def test_latest_blank_partial_and_absent_meetings_do_not_fall_back(self):
+        self.now = datetime(2026, 12, 9, 9, tzinfo=TZ)
+        self.edit(a=9, b=7, c=3)
+        self.decide("2026-12-02", 1)
+        self.edit(b=None)
+        latest = self.decide("2026-12-08", 2)
+        self.edit(a=12, b=10)
+        groups = {g["target_id"]:g for g in self.groups() if g["period"] == self.period}
+        model = next(g for g in groups.values() if g["target_id"].startswith("model:") and g["current_sop_plan"] == 22)
+        for group in (model, groups["b"]):
+            last = group["plan_change"]["current_month_latest"]
+            self.assertEqual((last["decision_id"],last["plan"],last["delta"]), (latest,None,None))
+            previous = group["plan_change"]["previous_month_l1"]
+            self.assertEqual((previous["month"],previous["decision_id"],previous["delta"]), ("2026-11",None,None))
+        self.assertEqual(groups["a"]["plan_change"]["current_month_latest"]["delta"], 3)
+
+    def test_catalog_rename_retains_scope_and_a_conflicting_import_blocks_delta(self):
+        self.now = datetime(2026, 12, 9, 9, tzinfo=TZ)
+        self.edit(a=30, b=20, c=7)
+        self.decide("2026-12-08", 1)
+        products = self.store.list_products()["items"]
+        self.store.save_products({"owner":"目录", "changes":[{"id":p["id"], "revision":p["revision"], "model":"重命名"}
+                                  for p in products if p["id"] in ("a", "b")]})
+        report = self.service.detail("workspace")
+        model = next(g for g in report["result"]["groups"] if g["target_id"].startswith("model:") and g["current_sop_plan"] == 50)
+        self.assertEqual(model["plan_change"]["current_month_latest"]["plan"], 50)
+        report = self.service.import_sources("workspace", {"owner":"资料", "revision":report["revision"],
+            "source":{"name":"消息", "type":"text", "raw_text":"SOP 77辆"},
+            "records":[{"target_id":"a","model":"重命名","source_ref":"原文","metric":"sop_plan","quantity":77,
+                        "period":self.period,"granularity":"month","scope":"total"}]})
+        report = self.service.update_records("workspace", {"owner":"资料","revision":report["revision"],
+            "changes":[{"id":report["records"][0]["id"],"status":"confirmed"}]})
+        version = next(g for g in report["result"]["groups"] if g["target_id"] == "a")
+        self.assertIsNone(version["current_sop_plan"])
+        self.assertEqual(version["plan_change"]["current_month_latest"]["plan"], 30)
+        self.assertIsNone(version["plan_change"]["current_month_latest"]["delta"])
+
+    def test_summary_uses_frozen_members_or_explicit_override_once(self):
+        members = [{"id":key,"brand":"A","model":key,"version":"V","parent_generation":"G"} for key in ("a","b")]
+        summary = {"id":"g","brand":"A","model":"G","plan_level":"model","summary_generation":"G",
+                   "summary_member_product_ids":["a","b"]}
+        products = {p["id"]:p for p in [summary,*members]}
+        plans = {("a",self.period):{"sop":10}, ("b",self.period):{"sop":4}}
+        self.assertEqual(_frozen_values([summary],products,plans,self.period,14), (14,{}))
+        plans["g",self.period] = {"sop":20}
+        self.assertEqual(_frozen_values([summary],products,plans,self.period,20), (20,{}))
+        del plans["g",self.period], plans["b",self.period]
+        self.assertEqual(_frozen_values([summary],products,plans,self.period,10), (None,{}))
+
+    def test_export_distinguishes_negative_zero_and_missing_committee_comparisons(self):
+        self.now = datetime(2026, 12, 9, 9, tzinfo=TZ)
+        self.edit(a=8, b=5)
+        last = self.decide("2026-12-04", 2)
+        self.edit(b=1, c=0)
+        detail = self.service.detail("workspace", include_baseline=True)
+        labels = {t["id"]:t["label"] for t in detail["targets"]}
+        book = load_workbook(BytesIO(workbook_bytes(detail)), read_only=True)
+        self.addCleanup(book.close)
+        headers, *rows = list(book["对账结果"].values)
+        version = next(r for r in rows if r[0] == labels["b"])
+        self.assertEqual([version[headers.index("计划量改动（" + name + "）")] for name in
+                          ("两个月前一级计委","上月一级计委","本月最近一次计委")], [None,None,-4])
+        matrix = {row[0]:row for row in rows}
+        self.assertEqual(matrix[labels["a"]][headers.index("计划量改动（本月最近一次计委）")], 0)
+        self.assertIsNone(matrix[labels["c"]][headers.index("计划量改动（本月最近一次计委）")])
+        header, *rows = list(book["计委对照"].values)
+        row = next(dict(zip(header,r)) for r in rows if r[0] == labels["b"] and r[3] == "本月最近一次计委")
+        self.assertEqual([row[k] for k in ("计划所属月","基准月份","计委日期","计委级别","当前SOP计划量",
+                                         "计委计划量","计划量改动","结论编号")],
+                         [self.period, "2026-12", "2026-12-04", 2, 1, 5, -4, last])
+
+    def test_model_total_override_blocks_superseded_version_plans(self):
+        self.now = datetime(2026, 12, 9, 9, tzinfo=TZ)
+        self.edit(a=30, b=20)
+        self.decide("2026-12-01", 1)
+        view = self.store.generation_view()
+        self.store.save_grid_batch({"owner":"车型维护", "request_id":str(uuid4()), "generation_mode":view["mode"],
+                                    "generation_rule_signature":view["rule_signature"], "changes":[], "entries":[{
+            "client_id":"total", "brand":"A", "model":"M 2026款", "plan_level":"model",
+            "plans":[{"month":self.period,"sop":80}]}]})
+        groups = self.groups()
+        total = next(g for g in groups if g["target_id"].startswith("model:") and g["current_sop_plan"] == 80)
+        self.assertEqual(total["plan_change"]["current_month_latest"]["delta"], 30)
+        version = next(g for g in groups if g["target_id"] == "a")
+        self.assertIsNone(version["current_sop_plan"])
+        self.assertIsNone(version["plan_change"]["current_month_latest"]["delta"])
+
+    def test_newer_import_changes_display_slice_and_preserves_formal_sop_for_comparison(self):
+        self.now = datetime(2026, 12, 2, 9, tzinfo=TZ)
+        self.edit(a=90)
+        self.decide("2026-12-02", 1)
+        self.now = datetime(2026, 12, 6, 9, tzinfo=TZ)
+        self.edit(a=100)
+        self.now = datetime(2026, 12, 9, 9, tzinfo=TZ)
+        def import_sop(day, quantity):
+            detail = self.service.detail("workspace")
+            detail = self.service.import_sources("workspace", {"owner":"资料", "revision":detail["revision"],
+                "source":{"name":"SOP消息", "type":"text", "raw_text":str(quantity), "as_of":day},
+                "records":[{"target_id":"a","model":"M","source_ref":"消息","metric":"sop_plan","quantity":quantity,
+                            "period":self.period,"granularity":"month","scope":"total"}]})
+            self.service.update_records("workspace", {"owner":"资料","revision":detail["revision"], "changes":[
+                {"id":detail["records"][-1]["id"],"status":"confirmed"}]})
+            return self.service.detail("workspace", include_baseline=True)
+        report = import_sop("2026-12-08", 110)
+        group = next(g for g in report["result"]["groups"] if g["target_id"] == "a")
+        self.assertEqual((group["values"]["sop_plan"],group["baseline_values"]["sop_plan"],group["current_sop_plan"],
+                          group["plan_change"]["current_month_latest"]["delta"]), (110,100,100,10))
+        book = load_workbook(BytesIO(workbook_bytes(report)), read_only=True)
+        self.addCleanup(book.close)
+        headers, *rows = list(book["对账结果"].values)
+        row = next(r for r in rows if r[0] == group["model"])
+        self.assertEqual([row[headers.index(k)] for k in ("SOP计划量","SOP基准量","计划量改动（本月最近一次计委）")], [110,100,10])
+        header, *rows = list(book["计委对照"].values)
+        row = next(r for r in rows if r[0] == group["model"] and r[3] == "本月最近一次计委")
+        self.assertEqual([row[header.index(k)] for k in ("当前SOP计划量","计委计划量","计划量改动")], [100,90,10])
+        report = import_sop("2026-12-06", 105)
+        group = next(g for g in report["result"]["groups"] if g["target_id"] == "a")
+        self.assertIsNone(group["current_sop_plan"])
+        self.assertIsNone(group["plan_change"]["current_month_latest"]["delta"])

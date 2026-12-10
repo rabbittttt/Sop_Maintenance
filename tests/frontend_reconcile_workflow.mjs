@@ -31,6 +31,7 @@ const detail = {id:'workspace', name:'当前资料', months:['2026-11','2027-01'
   targets:[{id:'model', label:'智界 R7 2027款'},{id:'other', label:'另一车型'},{id:'orphan-model',label:'待核车型'}],
   metrics:{sop_plan:'SOP计划量', monthly_stock:'月末库存', demand_plan:'要货计划', rep_forecast:'计划代表预测销量', locked_orders:'交车锁单量', supply_plan:'供应计划'},
   formulas:{
+    plan_change:{label:'计划量改动',terms:['+sop_plan'],basis:'committee_plans'},
     supply_gap:{label:'供应缺口',terms:['+sop_plan','-supply_plan']},
     official_forecast_bias:{label:'官方销量预测偏差',terms:['+demand_plan','-locked_orders'],basis:'pre_month_weekly'},
     rep_forecast_bias:{label:'代表销量预测偏差',terms:['+rep_forecast','-locked_orders'],basis:'pre_month_weekly'},
@@ -45,6 +46,16 @@ const detail = {id:'workspace', name:'当前资料', months:['2026-11','2027-01'
   ],
   result:{groups:[
     {key:'model-nov', target_id:'model', period:'2026-11', values:{sop_plan:912, monthly_stock:328},
+     current_sop_plan:912,
+     plan_change:{
+       two_months_prior_l1:{month:'2026-09',level:1,meeting_date:'2026-09-18',plan:900,delta:12},
+       previous_month_l1:{month:'2026-10',level:1,meeting_date:'2026-10-23',plan:912,delta:0},
+       current_month_latest:{month:'2026-11',level:3,meeting_date:'2026-11-13',plan:null,delta:null},
+     },
+     time_slices:{sop_plan:{as_of:'2026-11-16',slices:[{as_of:'2026-11-16',quantity:912}]},
+       monthly_stock:{as_of:'2026-11-16',slices:[{as_of:'2026-11-16',quantity:328},
+       {as_of:'2026-11-08',quantity:0},{as_of:null,quantity:null,conflict:true,
+         observations:[{source_id:'source',source_ref:'库存A2',quantity:53},{source_id:'baseline',source_ref:'原基准',quantity:54}]}]}},
      calculated:{official_forecast_bias:0, rep_forecast_bias:-12, rep_sop_gap:57},
      forecast_basis:{rep_forecast_bias:{week_of:'2026-10-26',forecast:300}}},
     {target_id:'model', period:'2027-01', values:{sop_plan:413, monthly_stock:415}},
@@ -60,7 +71,13 @@ const monthlyUrl = '/api/reconcile/monthly/2026-11';
 let month = {...detail,id:'2026-11',month_of:'2026-11',status:'pending',revision:5,review_token:'draft-A',created_at:'2026-12-01'};
 let writes = true, dialog = '', savedRules, finalizeRequests = [], notices = [], submits = {};
 let emptyWorkspace = true, manualSnapshot, storedName, saveRequests = [], earlierSaves = [];
+let observationRequest, observationCalls = 0;
 const page = createReconcilePage({host, api:async (url, body) => {
+  if (url.startsWith('/api/reconcile/workspace/observations?')) {
+    assert.equal(url, '/api/reconcile/workspace/observations?target=model&period=2026-11&metric=sop_plan&location=');
+    observationCalls++;
+    return observationRequest();
+  }
   if (url.endsWith('/workspace')) return emptyWorkspace ? {...detail,sources:[],records:[],result:{groups:[],issues:[]}} : detail;
   if (url.endsWith('/workspace/metrics')) { savedRules = body; return detail; }
   if (url === '/api/reconcile/manual') {
@@ -162,6 +179,46 @@ assert.match(markup, /代表要货与SOP差额/);
 assert.match(markup, /-12<small>预测基准 2026-10-26 周报/);
 assert.match(markup, /class="rec-number">0<\/td>/);
 assert.match(markup, /<option value="" selected>全部月份<\/option>/);
+assert.match(markup, /scope="colgroup" colspan="3">计划量改动/);
+assert.match(markup, /两个月前一级计委/);
+assert.match(markup, /上月一级计委/);
+assert.match(markup, /本月最近一次计委/);
+assert.match(markup, />\+12<small>会议日 2026-09-18 · 一级计委<\/small><small>本次 912 − 结论 900/);
+assert.match(markup, />0<small>会议日 2026-10-23/);
+assert.match(markup, />—<small>会议日 2026-11-13 · 三级计委/);
+assert.match(markup, /<summary>取数日期 2026-11-16<\/summary>/);
+assert.match(markup, /2026-11-08 · 0/);
+assert.match(markup, /日期未注明 · —/);
+assert.match(markup, /资料.xlsx · 库存A2 · 53/);
+assert.match(markup, /SOP 基准 · 原基准 · 54/);
+assert.match(markup, /data-observe-metric="locked_orders"/, 'A system metric can show history even without a current date.');
+const observationPanel = {};
+const detailBox = {open:true,isConnected:true,dataset:{observeMetric:'sop_plan',observeGroup:'model-nov'},
+  querySelector:()=>observationPanel};
+assert.equal(observationCalls,0);
+observationRequest = async () => {throw new Error('暂时无法读取观测');};
+await listeners.toggle({target:detailBox});
+assert.match(observationPanel.innerHTML,/暂时无法读取观测.*重新读取/);
+observationRequest = async () => ({observations:[
+  {as_of:'2026-11-16',quantity:915,report_name:'周一快照',date_basis:'system',observed_at:'2026-11-18T08:00:00'},
+  {as_of:'2026-11-16',quantity:915,report_name:'月中快照',date_basis:'system',observed_at:'2026-11-18T09:00:00'},
+]});
+await listeners.click({target:{closest:()=>({dataset:{rec:'retry-observations'},closest:()=>detailBox})}});
+assert.equal(observationPanel.innerHTML.match(/<li>915/g).length,1);
+assert.match(observationPanel.innerHTML,/同日数值不同，待核对/);
+assert.match(observationPanel.innerHTML,/正式计划变更日 2026-11-16 · 周一快照 · 快照观测日 2026-11-18/);
+await listeners.toggle({target:detailBox});
+assert.equal(observationCalls,2, 'A loaded disclosure is cached until the view changes.');
+const waiting = Promise.withResolvers();
+observationRequest = () => waiting.promise;
+delete detailBox.dataset.observationState;
+const stale = listeners.toggle({target:detailBox});
+await page.load();
+waiting.resolve({observations:[{as_of:'2026-11-15',quantity:95,report_name:'过期请求',date_basis:'snapshot'}]});
+await stale;
+assert.doesNotMatch(observationPanel.innerHTML,/过期请求/);
+await click('result-filter','locks');
+assert.match(markup, />计划量改动<\/th>/);
 await change('result-month','2027-01');
 assert.match(markup, /2027-01-31 24:00/);
 assert.doesNotMatch(markup, /2026-11-30 24:00|>912</);
@@ -174,6 +231,7 @@ await change('result-target','');
 assert.match(markup, /月末库存/);
 assert.match(markup, />415</);
 assert.doesNotMatch(markup, /计算期末库存|库存差额|>328</);
+assert.doesNotMatch(markup, />计划量改动<\/th>/);
 await change('result-month','');
 assert.match(markup, />328</);
 await change('result-month','2027-01');
@@ -182,7 +240,7 @@ assert.match(markup, /<option value="" selected>全部月份<\/option>/);
 assert.match(markup, /计算期末库存/);
 assert.match(markup, />80</);
 assert.doesNotMatch(markup, /统计截止/);
-assert.doesNotMatch(markup, /官方销量预测偏差|代表要货与SOP差额/);
+assert.doesNotMatch(markup, /官方销量预测偏差|代表要货与SOP差额|计划量改动|取数日期|data-observe-metric/);
 await change('report','monthly/2026-11');
 assert.match(markup, /<optgroup label="月末对账">/);
 assert.equal(controls.get('metrics').disabled, true);
@@ -220,9 +278,11 @@ openEvidence[1]();
 assert.match(dialog, /name="period"[^>]*value="2027-02"[^>]*disabled/);
 await click('metrics');
 assert.ok(dialog.indexOf('id="rec-formulas"') < dialog.indexOf('id="rec-base"'));
-assert.match(dialog, /<legend>计算指标[^<]*(?:<[^>]+>)*4/);
+assert.match(dialog, /<legend>计算指标[^<]*(?:<[^>]+>)*5/);
 for (const rule of Object.values(detail.formulas)) assert.ok(dialog.includes('value="' + rule.label + '"'));
 assert.match(dialog, /月前周报的要货计划 - 交车锁单量" readonly/);
+assert.match(dialog, /<textarea data-expr readonly[^>]*>本次SOP计划量 − 两个月前一级计委结论计划量/);
+assert.match(dialog, /本次SOP计划量 − 本月最近一次计委结论计划量<\/textarea>/);
 await submit();
 assert.deepEqual(savedRules.formulas, detail.formulas);
 await change('report','monthly/2026-11');

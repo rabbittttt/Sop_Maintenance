@@ -76,7 +76,7 @@ export function openImportDialog({ openDialog, closeDialog, api, metrics, getRou
   onImported, esc, toast, fromHistory = false }) {
   const draft = {
     kind: 'excel',
-    owner: owner || '', context: { ...contextDefaults, metrics, currentMonth }, text: '',
+    owner: owner || '', asOf: currentDate || '', context: { ...contextDefaults, metrics, currentMonth }, text: '',
     file: null, sheets: [], sheetIndex: 0, mapping: null, mappingOpen: false,
     imports: null, prepared:null, busy: false, saving: false, error: '', progress: '', controller: null,
   };
@@ -154,6 +154,7 @@ export function openImportDialog({ openDialog, closeDialog, api, metrics, getRou
       <hr class="divider"><form novalidate>
       <div class="form-grid"><fieldset class="form-grid full" ${draft.busy ? 'disabled' : ''} style="border:0;padding:0;margin:0;min-width:0">
       <legend class="visually-hidden">资料内容</legend>${sourceFields()}
+      ${draft.kind === 'backup' ? '' : input('as-of', '资料日期', draft.asOf, 'date')}
       ${ownerReadOnly ? '' : input('reconcile-import-owner', '操作人', draft.owner, 'text', 'id="reconcile-import-owner" maxlength="100" required')}
       </fieldset></div>
       ${draft.error ? `<p class="field-error" role="alert">${esc(draft.error)}</p>` : ''}
@@ -173,6 +174,7 @@ export function openImportDialog({ openDialog, closeDialog, api, metrics, getRou
       draft.context[field] = value.trim();
     });
     draft.owner = readValue('reconcile-import-owner')?.trim() ?? draft.owner;
+    draft.asOf = readValue('as-of') ?? draft.asOf;
     draft.text = readValue('raw-text') ?? draft.text;
     if (!draft.mapping) return;
     draft.mappingOpen = query('[data-import-mapping]')?.open ?? draft.mappingOpen;
@@ -287,6 +289,7 @@ export function openImportDialog({ openDialog, closeDialog, api, metrics, getRou
       body.source = {
         name: draft.kind === 'text' ? '消息原文' : draft.file.name,
         type: draft.kind,
+        as_of: draft.asOf,
       };
       if (!isWorkbook()) body.source.raw_text = draft.text.trim();
       if (draft.file) body.source.content_base64 = await fileBase64(draft.file);

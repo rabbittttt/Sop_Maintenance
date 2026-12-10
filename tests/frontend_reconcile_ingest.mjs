@@ -109,17 +109,35 @@ const turnoverProfile = {...oldProfile,metric:'monthly_stock'};
 assert.equal(applyProfile({rows:turnover},suggestMapping(turnover),labels,turnoverProfile).columns.quantity,3);
 
 const handlers = {};
-const host = {isConnected:true, querySelector:()=>null, addEventListener(event, fn){handlers[event] = fn;}};
+const fields = new Map();
+const host = {isConnected:true, querySelector:selector=>fields.get(selector) || null, addEventListener(event, fn){handlers[event] = fn;}};
 const dialog = {open:true, querySelector:selector=>selector === '[data-reconcile-import]' ? host : null,
   addEventListener(){}};
 globalThis.document = {querySelector:()=>dialog};
-openImportDialog({openDialog(){}, esc:String, metrics:{}, ownerReadOnly:true});
+const dialogOptions = {openDialog(){}, closeDialog(){}, esc:String, metrics:labels, ownerReadOnly:true, owner:'测试',
+  currentMonth:'2026-12',currentDate:'2026-12-10', getRound:async()=>({id:'workspace',revision:1}), toast(){}};
+openImportDialog(dialogOptions);
 const importKinds = [...host.innerHTML.matchAll(/data-import-kind="([^"]+)"/g)].map(match=>match[1]);
 assert.deepEqual(importKinds,['excel','text','image','backup']);
 assert.match(host.innerHTML,/data-import-kind="excel" aria-pressed="true"/);
+assert.match(host.innerHTML,/name="as-of" type="date" value="2026-12-10"/);
 for (const [kind, expected] of [['text','消息原文'],['image','截图文件'],['backup','旧版 JSON 备份'],['excel','本地 Excel / CSV']]) {
   handlers.click({target:{closest:()=>({dataset:{importKind:kind}})}});
   assert.ok(host.innerHTML.includes(expected));
+  assert.equal(host.innerHTML.includes('name="as-of"'),kind !== 'backup');
+}
+for (const asOf of [undefined, '2026-12-02', '']) {
+  fields.clear();
+  const submitted = Promise.withResolvers();
+  openImportDialog({...dialogOptions, async api(url,body){
+    assert.equal(url,'/api/reconcile/workspace/import');
+    return {asOf:body.source.as_of, added_sources:1, added_records:0};
+  }, onImported(result){submitted.resolve(result.asOf);}});
+  handlers.click({target:{closest:()=>({dataset:{importKind:'text'}})}});
+  fields.set('[name="raw-text"]',{value:'车型：智界 R7，2027年1月供应计划50辆'});
+  if (asOf !== undefined) fields.set('[name="as-of"]',{value:asOf});
+  handlers.submit({preventDefault(){}});
+  assert.equal(await submitted.promise, asOf ?? '2026-12-10');
 }
 delete globalThis.document;
 console.log('PASS: reconciliation text quantities and model-total Excel rows.');

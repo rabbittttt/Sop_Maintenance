@@ -23,7 +23,8 @@ class FrozenForecastTests(unittest.TestCase):
         forecast = record("official", "demand_plan", 0)
         rep = record("rep", "rep_forecast", 125, scope="detail", batch="B", location="南库")
         publish("2026-10-12", "2026-10-14T13:00:00+08:00", [{**forecast, "quantity": 1000}])
-        publish("2026-10-19", "2026-10-31T15:59:59.999999+00:00", [forecast, rep])
+        old_rep = {**rep, "id":"older-rep", "as_of":"2026-10-01", "quantity":250}
+        publish("2026-10-19", "2026-10-31T15:59:59.999999+00:00", [forecast, old_rep, {**rep, "as_of":"2026-10-10"}])
         # October's late weekly report was actually generated at November 1 midnight.
         publish("2026-10-26", "2026-10-31T16:00:00+00:00", [{**forecast, "quantity": 2000}])
         actual = record("lock", "locked_orders", 90)

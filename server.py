@@ -163,11 +163,14 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             if self.command != "HEAD":
                 self.wfile.write(content)
 
-        def _reconcile_get(self, path):
+        def _reconcile_get(self, path, query):
             service = reconcile_service()
             parts = path.removeprefix("/api/reconcile").strip("/").split("/") if path != "/api/reconcile" else []
             if not parts:
                 self._json(service.index())
+            elif parts == ["workspace", "observations"]:
+                self._json(service.observation_history(query.get("target", ""), query.get("location", ""),
+                                                       query.get("period", ""), query.get("metric", "")))
             elif len(parts) >= 2 and parts[0] in {"weekly", "monthly", "manual"}:
                 read_report = {"weekly": service.weekly, "monthly": service.monthly, "manual": service.manual}
                 report = read_report[parts[0]](parts[1])
@@ -191,6 +194,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 self._json(service.detail(parts[0]))
             elif len(parts) == 2 and parts[1] in {"export", "summary"}:
                 detail = service.detail(parts[0], include_baseline=True)
+                if parts == ["workspace", "export"]:
+                    service.attach_history(detail["result"])
                 self._reconcile_result_download(detail, parts[1])
             elif len(parts) in (3, 4) and parts[1] == "sources":
                 if len(parts) == 3:
@@ -389,7 +394,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                         return
                     self._json(read_option_mix(published_sheets=published_sheets, basis=query.get("basis", "near28")))
                 elif path == "/api/reconcile" or path.startswith("/api/reconcile/"):
-                    self._reconcile_get(path)
+                    self._reconcile_get(path, query)
                 elif path == "/api/products":
                     self._json(store.list_products())
                 elif path == "/api/status":

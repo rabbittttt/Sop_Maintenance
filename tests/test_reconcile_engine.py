@@ -15,6 +15,50 @@ def record(id_, metric, quantity, **changes):
 
 
 class ReconcileEngineTests(unittest.TestCase):
+    def test_confirmed_observation_versions_and_same_day_conflicts(self):
+        from sop.reconcile_engine import METRICS
+        for key in METRICS.keys() - {"inbound_actual"}:
+            with self.subTest(metric=key):
+                older = record("old", key, 140, as_of="2026-10-20")
+                latest = record("latest", key, 100, as_of="2026-11-07", source_id="source-b")
+                changed = {**latest, "id":"changed", "source_id":"source-c", "quantity":80}
+                rows = [latest, older]
+                group, = reconcile(rows)["groups"]
+                self.assertEqual(group["values"][key], 100)
+                self.assertEqual(group["time_slices"][key], {
+                    "as_of":"2026-11-07", "record_ids":["latest"], "slices":[
+                        {"as_of":"2026-11-07","quantity":100,"record_ids":["latest"]},
+                        {"as_of":"2026-10-20","quantity":140,"record_ids":["old"]}]})
+                before, = reconcile(rows, as_of="2026-11-01")["groups"]
+                self.assertEqual(before["values"][key], 140)
+                conflict = reconcile([*rows, changed])
+                self.assertIsNone(conflict["groups"][0]["values"][key])
+                self.assertEqual(conflict["issues"][0]["record_ids"], ["latest", "changed"])
+                unknown = {**changed, "as_of":None}
+                unresolved, = reconcile([*rows, unknown])["groups"]
+                self.assertIsNone(unresolved["values"][key])
+                self.assertIn("changed", unresolved["time_slices"][key]["record_ids"])
+
+    def test_receipt_evidence_is_invariant_across_document_dates(self):
+        before = record("receipt-a", "inbound_actual", 80, location="东库", as_of="2026-11-01")
+        after = {**before, "id":"receipt-b", "source_id":"source-b", "as_of":"2026-12-02"}
+        matched = reconcile([before, after])
+        self.assertEqual(matched["groups"][0]["values"]["inbound_actual"], 80)
+        self.assertEqual(matched["groups"][0]["record_ids"]["inbound_actual"], ["receipt-a","receipt-b"])
+        self.assertEqual(matched["issues"], [])
+        disagreement = reconcile([before, {**after,"quantity":81}])
+        self.assertIsNone(disagreement["groups"][0]["values"]["inbound_actual"])
+        self.assertEqual(disagreement["issues"][0]["type"], "source_conflict")
+
+    def test_only_matching_coverage_is_superseded(self):
+        before = record("A1","supply_plan",27,scope="detail",batch="东",as_of="2026-10-01")
+        newer = {**before, "id":"A2", "quantity":35, "as_of":"2026-11-10"}
+        other = {**before, "id":"B1", "quantity":65, "batch":"西", "source_ref":"B1"}
+        group, = reconcile([before, other, newer])["groups"]
+        self.assertEqual(group["values"]["supply_plan"],100)
+        self.assertEqual(group["time_slices"]["supply_plan"]["record_ids"], ["A2","B1"])
+        self.assertIsNone(group["time_slices"]["supply_plan"]["as_of"])
+
     def test_supply_gap_requires_confirmed_comparable_inputs(self):
         baseline = record("plan", "sop_plan", 3000, source_id="baseline", baseline=True)
         supply = record("supply", "supply_plan", 2600)

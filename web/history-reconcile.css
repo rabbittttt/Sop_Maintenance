@@ -72,6 +72,16 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 .rec-steps .rec-step:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .rec-issue-filter { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; cursor: pointer; }
 .rec-result-issues .button { display: block; margin-block: 3px; color: var(--amber); white-space: normal; text-align: left; }
+.rec-table thead:has([scope="colgroup"]) { position: sticky; top: 0; z-index: 1; }
+.rec-table thead:has([scope="colgroup"]) th { position: static; }
+.rec-table th[scope="colgroup"] { text-align: center; }
+.rec-slices { color: var(--muted); font-size: var(--type-note); font-weight: 400; }
+.rec-slices summary { cursor: pointer; }
+.rec-slices ul { padding: 0; margin: 3px 0; list-style: none; }
+.rec-slices li { margin-block: 4px; }
+.rec-slices small { max-width: 30ch; white-space: normal; overflow-wrap: anywhere; }
+.rec-slices [data-observations]:not(:empty) { margin-top: 5px; border-top: 1px solid var(--border); padding-top: 4px; }
+.rec-rule-row textarea[data-expr] { width: 100%; min-width: 0; resize: vertical; }
 @media (max-width: 760px) {
   .history-archive-body { grid-template-columns: minmax(0, 1fr); }
   .history-archive .snapshot-list { max-height: 175px; }

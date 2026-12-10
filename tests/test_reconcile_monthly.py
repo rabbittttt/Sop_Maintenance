@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
+from uuid import uuid4
 
 from sop.reconcile import Reconciliation
 from sop.store import ConflictError, SOPStore, TZ, ValidationError
@@ -30,6 +31,61 @@ class MonthEndTest(unittest.TestCase):
         self.store = SOPStore(self.root / "sop.sqlite3", self.path, lambda: self.now)
         self.addCleanup(self.store.close)
         self.service = Reconciliation(self.store, self.root)
+
+    def test_frozen_baseline_versions_enrich_history_without_affecting_current_or_freezes(self):
+        period = "2026-12"
+        self.service.ensure_weekly()
+
+        def freeze(name):
+            return self.service.create_manual({"name":name, "owner":"计划员", "request_id":str(uuid4())})["id"]
+        first = freeze("相同锁单")
+        self.sales["sales"][1]["value"] = 75
+        self.path.write_text(json.dumps(self.sales), encoding="utf-8")
+        freeze("同日修订")
+        history = self.service.observation_history("a", "", period, "locked_orders")["observations"]
+        self.assertEqual([(r["as_of"],r["quantity"],r["date_basis"],r["conflict"]) for r in history], [
+            ("2026-12-01",75,"snapshot",True), ("2026-12-01",50,"snapshot",True)])
+        self.assertTrue(all(r["report_id"] and r["source_ref"] for r in history))
+        current = self.service.detail("workspace")
+        group = next(g for g in current["result"]["groups"] if g["target_id"] == "a" and g["period"] == period)
+        self.assertEqual(group["values"]["locked_orders"],75)
+        self.assertFalse(group["conflicts"])
+        self.service.attach_history(current["result"])
+        self.assertEqual(group["time_slices"]["locked_orders"]["observations"],history)
+        for report_id in [first,freeze("查询后保存")]:
+            result = self.service.manual(report_id)["result"]
+            self.assertFalse(any("observations" in series for g in result["groups"]
+                                 for series in g.get("time_slices", {}).values()))
+        self.now = datetime(2026,12,2,9,tzinfo=TZ)
+        today_report = freeze("次日观察")
+        statements = []
+        self.store.db.set_trace_callback(statements.append)
+        try:
+            revised = self.service.observation_history("a","",period,"locked_orders")["observations"]
+            self.assertEqual(revised[0]["report_id"],"manual/" + today_report)
+            self.assertEqual((revised[0]["as_of"],revised[0]["quantity"],revised[0]["conflict"]),
+                             ("2026-12-02",75,False))
+            self.assertEqual(revised[1:],history)
+            statements.clear()
+            self.service.observation_history("a","",period,"locked_orders")
+            self.assertFalse(any("'$.records'" in sql for sql in statements))
+        finally:
+            self.store.db.set_trace_callback(None)
+
+    def test_system_plan_dates_change_only_with_corresponding_value(self):
+        period = "2026-12"
+        def save(sop, forecast, revision):
+            self.store.save_plans({"owner":"计划员", "changes":[{"product_id":"a","month":period,"sop":sop,
+                                                               "forecast":forecast,"revision":revision}]})
+        save(150,120,0)
+        self.now = datetime(2026,12,5,9,tzinfo=TZ)
+        save(151,120,1)
+        self.now = datetime(2026,12,7,9,tzinfo=TZ)
+        view = self.service.detail("workspace", include_baseline=True)
+        stamps = {r["metric"]:r.get("as_of") for r in view["records"] if r["target_id"] == "a" and r["period"] == period}
+        self.assertEqual(stamps["sop_plan"],"2026-12-05")
+        self.assertEqual(stamps["rep_forecast"],"2026-12-01")
+        self.assertIsNone(stamps["locked_orders"])
 
     def test_local_cutoff_and_catchup_after_restart(self):
         self.now = datetime(2026, 11, 30, 15, 59, 59, tzinfo=timezone.utc)

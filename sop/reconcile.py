@@ -16,8 +16,10 @@ from uuid import UUID, uuid4
 
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
 from .reconcile_baseline import capture_baseline
+from .reconcile_committee import add_plan_changes
 from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, METRICS, reconcile, validate_record
 from .reconcile_forecast import frozen_forecasts
+from .reconcile_observations import ObservationHistory, VERSIONED_METRICS
 from .reconcile_weekly import live_baseline, record_months, seed_workspace
 from .source_rules import normalize_generation
 from .store import ConflictError, ValidationError, month_add, month_range, stamp, text_field as store_text_field, validate_month
@@ -44,7 +46,7 @@ def _active_rules(saved, *, manual=False):
     for key, rule in saved["formulas"].items():
         if key == "expected_closing":
             continue
-        if FORMULAS.get(key, {}).get("basis") == "pre_month_weekly":
+        if FORMULAS.get(key, {}).get("basis"):
             formulas[key]["label"] = rule["label"]
             continue
         keys = [term[1:] for term in rule["terms"]]
@@ -105,6 +107,7 @@ class Reconciliation:
     def __init__(self, store, root):
         self.store, self.root = store, Path(root)
         self.db = store.db
+        self.observations = ObservationHistory()
         with self.store.lock:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS reconcile_rounds (
@@ -372,10 +375,8 @@ class Reconciliation:
         for key, formula in formulas.items():
             terms = formula.get("terms")
             standard = FORMULAS.get(key, {})
-            if formula.get("basis") != standard.get("basis") or (
-                standard.get("basis") == "pre_month_weekly" and terms != standard["terms"]
-            ):
-                raise ValidationError("销量预测偏差须按月初前最后一份周对账的预测与该月实际交车锁单量计算。")
+            if formula.get("basis") != standard.get("basis") or (standard.get("basis") and terms != standard["terms"]):
+                raise ValidationError(f"{formula['label']}的计算基准不可更改。")
             if not isinstance(terms, list) or not 1 <= len(terms) <= 32 or not all(
                 isinstance(t, str) and t[:1] in {"+", "-"} and t[1:] in labels for t in terms
             ):
@@ -423,8 +424,33 @@ class Reconciliation:
         return record
 
     def _records(self, round_id, *, historical=False):
-        return [self._canonical_record(json.loads(row[0]), historical=historical) for row in self.db.execute(
-            "SELECT payload FROM reconcile_records WHERE round_id=? ORDER BY rowid", (round_id,))]
+        result = []
+        for payload, as_of in self.db.execute("""SELECT r.payload,s.as_of FROM reconcile_records r
+            JOIN reconcile_sources s ON s.id=r.source_id WHERE r.round_id=? ORDER BY r.rowid""", (round_id,)):
+            record = self._canonical_record(json.loads(payload), historical=historical)
+            if as_of:
+                record = {**record, "as_of": as_of}
+            result.append(record)
+        return result
+
+    def observation_history(self, target_id, location, period, metric):
+        validate_month(period)
+        if metric not in VERSIONED_METRICS or not target_id:
+            raise ValidationError("请指定可查看历史取数的车型和指标。")
+        with self.store.lock:
+            self.observations.load(self.db, {period})
+            values = self.observations.for_cell(target_id, "" if location == "全部仓库" else location, period, metric)
+            return {"observations": values}
+
+    def attach_history(self, result):
+        groups = result["groups"]
+        with self.store.lock:
+            self.observations.load(self.db, {g["period"] for g in groups if g.get("time_slices")})
+            for group in groups:
+                for metric, series in group.get("time_slices", {}).items():
+                    values = self.observations.for_cell(group["target_id"], group["location"], group["period"], metric)
+                    if values:
+                        series["observations"] = values
 
     def detail(self, round_id, *, include_baseline=False, first_month=None, reporting_month=None):
         with self.store.lock:
@@ -438,7 +464,8 @@ class Reconciliation:
                 records = [r for r in records if r["granularity"] == "month" and r["period"] == reporting_month]
             elif first_month:
                 records = [r for r in records if r["granularity"] == "month" and r["period"] >= first_month]
-            current = stamp(self.store.clock())[:7]
+            today = stamp(self.store.clock())[:10]
+            current = today[:7]
             baseline = (live_baseline(self, records, current, reporting_month=reporting_month,
                                       forecast_history=not first_month and not reporting_month)
                         if round_id == "workspace" else self._baseline(row))
@@ -447,6 +474,7 @@ class Reconciliation:
                 SELECT id,name,type,created_at,as_of,owner,previous_id,content IS NOT NULL AS has_file
                 FROM reconcile_sources WHERE round_id=? ORDER BY rowid DESC
             """, (round_id,))]
+            committee_targets = baseline["targets"]
             if reporting_month:
                 source_ids = {r["source_id"] for r in records}
                 sources = [s for s in sources if s["id"] in source_ids]
@@ -459,7 +487,12 @@ class Reconciliation:
         if any(rule.get("basis") == "pre_month_weekly" for rule in rules["formulas"].values()):
             with self.store.lock:
                 forecasts = frozen_forecasts(self.db, record_months(evidence), current)
-        result = reconcile(evidence, rules["metrics"], rules["formulas"], frozen_forecasts=forecasts)
+        result = reconcile(evidence, rules["metrics"], rules["formulas"], frozen_forecasts=forecasts,
+                           as_of=today, time_slices=round_id == "workspace")
+        if round_id == "workspace" and "plan_change" in rules["formulas"]:
+            with self.store.lock:
+                add_plan_changes(self.db, result["groups"], committee_targets, baseline["records"],
+                                 baseline["captured_at"], today)
         months = [reporting_month] if reporting_month else sorted({g["period"] for g in result["groups"]} | record_months(records))
         cutoffs = {month: f"{month}-{monthrange(int(month[:4]), int(month[5:]))[1]} 24:00"
                    for month in months if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month)}

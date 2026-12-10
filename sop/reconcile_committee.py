@@ -1,0 +1,117 @@
+"""Compare current SOP with scoped, immutable committee plans."""
+from collections import defaultdict
+import json
+
+from .committee import _model_groups
+from .plan_scope import effective_products, is_model_plan, plan_value
+from .reconcile_engine import MAX_SAFE_INTEGER
+from .store import month_add
+
+
+def _frozen_values(products, all_products, plans, month, published):
+    """Check that a published total actually covered all applicable inputs."""
+    members = {pid for p in products for pid in p.get("summary_member_product_ids", [])}
+    ids = {p["id"] for p in products}
+    contributors = [*products, *(all_products[pid] for pid in sorted(members - ids) if pid in all_products)]
+    effective = effective_products(contributors, month, plans)
+    values = {}
+    for p in effective:
+        value = plan_value(plans.get((p["id"], month), {}))
+        if value is not None or (p.get("start_month") or "") <= month <= (p.get("end_month") or "9999-12"):
+            values[p["id"]] = value
+    complete = (type(published) is int and 0 <= published <= MAX_SAFE_INTEGER and values
+                and all(type(v) is int and 0 <= v <= MAX_SAFE_INTEGER for v in values.values())
+                and sum(values.values()) == published and members <= all_products.keys())
+    if any(p.get("missing_member_generations") and plan_value(plans.get((p["id"], month), {})) is None
+           for p in products if p.get("summary_generation")):
+        complete = False
+    version_ids = {p["id"] for p in products if not is_model_plan(p)}
+    versions = {pid: v for pid, v in values.items() if pid in version_ids and type(v) is int and 0 <= v <= MAX_SAFE_INTEGER}
+    return published if complete else None, versions
+
+
+def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
+    day = captured_at[:10]
+    month = day[:7]
+    slots = {"two_months_prior_l1": month_add(month, -2), "previous_month_l1": month_add(month, -1),
+             "current_month_latest": month}
+    slot_by_month = {m: slot for slot, m in slots.items()}
+    by_key = {t["committee_model_key"]: t["id"] for t in targets if "committee_model_key" in t}
+    product_models = {pid: t["id"] for t in targets for pid in t.get("product_ids", [])}
+    version_months = {t["id"]: set(t["committee_plan_months"]) for t in targets if "committee_plan_months" in t}
+    model_ids = set(by_key.values())
+    formal_plans = {(r["target_id"], r["period"]): r for r in records if r["metric"] == "sop_plan"
+                    and (r.get("as_of") or "") <= cutoff}
+    waiting = defaultdict(list)
+    for g in groups:
+        comparable = g["granularity"] == "month" and not g["location"]
+        formal = formal_plans.get((g["target_id"], g["period"])) if comparable else None
+        current = None
+        if formal:
+            g["baseline_values"]["sop_plan"] = formal["quantity"]
+            if formal["partial"] and "sop_plan" not in g["partial_baseline_metrics"]:
+                g["partial_baseline_metrics"].append("sop_plan")
+            slices = g.get("time_slices", {}).get("sop_plan", {}).get("slices", [])
+            formal_conflict = any(formal["id"] in s["record_ids"] and s["quantity"] is None for s in slices)
+            applicable = g["target_id"] not in version_months or g["period"] in version_months[g["target_id"]]
+            if applicable and not formal["partial"] and not formal_conflict and "sop_plan" not in g["conflicts"]:
+                current = formal["quantity"]
+        g["current_sop_plan"] = current
+        g["plan_change"] = {slot: {"month": m, "decision_id": None, "meeting_date": None,
+                                   "level": None, "plan": None, "delta": None} for slot, m in slots.items()}
+        model = g["target_id"] if g["target_id"] in model_ids else product_models.get(g["target_id"])
+        if comparable and model:
+            waiting[model, g["period"]].append(g)
+    if not waiting:
+        return
+    months = {period for _, period in waiting}
+    # Use only meeting-date revisions actually available at capture. Effective
+    # meeting date is independent of the editable label for the committee period.
+    decisions = db.execute("""
+        WITH dated AS (
+            SELECT d.id,d.level,d.recorded_at,COALESCE(h.meeting_date,substr(d.recorded_at,1,10)) AS day
+            FROM committee_decisions d LEFT JOIN committee_meeting_dates h ON h.id=(
+                SELECT MAX(id) FROM committee_meeting_dates WHERE decision_id=d.id AND recorded_at<=?)
+            WHERE d.recorded_at<=?
+        ) SELECT id,level,day FROM dated WHERE day BETWEEN ? AND ? AND (level=1 OR day>=?)
+          ORDER BY day DESC, recorded_at DESC, id DESC
+        """, (captured_at, captured_at, slots["two_months_prior_l1"] + "-01", day, month + "-01"))
+    selected = set()
+    first, last = min(months), max(months)
+    for decision in decisions:
+        slot = slot_by_month[decision["day"][:7]]
+        amounts = list(db.execute("""SELECT model_key,month,sop FROM committee_amounts
+            WHERE decision_id=? AND month BETWEEN ? AND ?""", (decision["id"], first, last)))
+        if not any(a["month"] in months for a in amounts):
+            continue
+        raw = db.execute("SELECT payload FROM committee_decisions WHERE id=?", (decision["id"],)).fetchone()
+        frozen = json.loads(raw[0])
+        models = _model_groups(frozen)
+        all_products = {p["id"]: p for p in frozen["products"]}
+        plans = {(p["product_id"], p["month"]): p for p in frozen["plans"] if p["month"] in months}
+        scoped = defaultdict(list)
+        for a in amounts:
+            old_key, period = a["model_key"], a["month"]
+            old_products = models.get(old_key, [])
+            # Stable product IDs support renamed models while keeping split or
+            # merged model scopes from producing a partial comparison.
+            mapped = {product_models[p["id"]] for p in old_products if p["id"] in product_models}
+            exact = by_key.get(old_key)
+            if exact:
+                mapped.add(exact)
+            if len(mapped) == 1:
+                target = next(iter(mapped))
+                if (target, period) in waiting and (slot, target, period) not in selected:
+                    scoped[target, period].append((a["sop"], old_products))
+        for (target, period), entries in scoped.items():
+            selected.add((slot, target, period))
+            plan, versions = None, {}
+            if len(entries) == 1:
+                published, products = entries[0]
+                plan, versions = _frozen_values(products, all_products, plans, period, published)
+            for g in waiting[target, period]:
+                quantity = plan if g["target_id"] == target else versions.get(g["target_id"])
+                current = g["current_sop_plan"]
+                g["plan_change"][slot].update(decision_id=decision["id"], meeting_date=decision["day"],
+                                              level=decision["level"], plan=quantity,
+                                              delta=current - quantity if current is not None and quantity is not None else None)
