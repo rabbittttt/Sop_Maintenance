@@ -221,8 +221,41 @@ class ModelExportRoundtripTest(unittest.TestCase):
         self.assertFalse(next(p for p in self.store.list_products()["items"] if p["id"] == pid)["source_backed"])
         self.assertEqual((self.value("a"), self.value("b"), self.value("c"), self.value("d")), (10, 20, 5, 40))
 
-    def test_locked_reference_headers_metadata_names_formulas_and_deletions_are_rejected(self):
-        for kind in ("lock", "header", "metadata", "name", "formula", "delete"):
+    def test_delete_model_row_retires_exported_model_and_versions_and_keeps_history(self):
+        total = self.create_model()
+        self.export(locks=True, selected=[total, "c"])
+        row = int(self.address("C 2026款")[1:])
+        change_rows(self.path, row, delete=True)
+        self.save("c", 73)
+        preview = self.import_file()
+        self.assertEqual(preview["status"], "conflict")
+        self.assertEqual(preview["conflicts"][0]["reason"], "plans_changed")
+        result = self.import_file("workbook")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["deactivated"], 2)
+        active = {p["id"]: p["active"] for p in self.store.list_products()["items"]}
+        self.assertFalse(active[total])
+        self.assertFalse(active["c"])
+        self.assertTrue(active["d"])
+        self.assertEqual((self.value(total), self.value("c")), (80, 73))
+        self.assertEqual(self.import_file()["deactivated"], 0)
+
+    def test_model_can_be_removed_with_its_lock_row(self):
+        self.export(locks=True)
+        row = int(self.address("C 2026款")[1:])
+        change_rows(self.path, row, delete=True)
+        change_rows(self.path, row - 1, delete=True)
+        self.assertEqual(self.import_file()["deactivated"], 1)
+        self.assertEqual(self.value("c"), 5)
+
+    def test_delete_rule_managed_summary_is_rejected(self):
+        self.export()
+        change_rows(self.path, int(self.address("Together 2026款")[1:]), delete=True)
+        with self.assertRaisesRegex(ValidationError, "代际规则"):
+            self.import_file()
+
+    def test_locked_reference_headers_metadata_names_and_formulas_are_rejected(self):
+        for kind in ("lock", "header", "metadata", "name", "formula"):
             with self.subTest(kind=kind):
                 self.export(locks=True)
                 address = self.address("C 2026款")
@@ -234,7 +267,6 @@ class ModelExportRoundtripTest(unittest.TestCase):
                 elif kind == "metadata": edit_cell(self.path, "B2", "changed", sheet=2)
                 elif kind == "name": edit_cell(self.path, f"B{row}", "改车型 2027款")
                 elif kind == "formula": edit_cell(self.path, address, "1+1", formula=True)
-                else: change_rows(self.path, row, delete=True)
                 with self.assertRaises(ValidationError): self.import_file()
                 self.assertIsNone(self.model_id("C 2026款"))
                 self.assertEqual(self.value("c"), 5)

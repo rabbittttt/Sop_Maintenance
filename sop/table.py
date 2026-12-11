@@ -410,7 +410,24 @@ def parse_model_input_sheet(sheet, manifest, *, receipt_cutoff=""):
             else:
                 plans.append({"month": month, "sop": amount, "baseline_sop": None})
         entries.append({**labels, "plans": plans})
-    if set(originals) - seen:
-        raise ValidationError("车型汇总表暂不支持删除已有行；可清空计划量，或在网页维护中停用车型后重新导出。")
+    missing = originals.keys() - seen
+    products = {product["id"]: product for product in manifest["products"]}
+    catalog_changes = []
+    removed_model_rows = {originals[key]["row"] for key in missing if key in inputs}
+    for key in sorted(missing):
+        if key not in inputs:
+            reference = originals[key]
+            # A model lock row immediately precedes its plan row in the export.
+            if (reference["kind"] == "model_total" and reference.get("metric") == "锁单数"
+                    and reference["row"] + 1 in removed_model_rows):
+                continue
+            raise ValidationError("请保留品牌合计、总计和其他汇总行；停用车型请删除车型计划行。")
+        for pid in inputs[key]["member_product_ids"]:
+            product = products[pid]
+            if product.get("identity_read_only") or product.get("read_only") or product.get("summary_generation"):
+                raise ValidationError("汇总父车型由车型配置的代际规则管理。停用单代际请删除对应的单代际计划行。")
+            if product.get("active", True):
+                catalog_changes.append({"id": pid, "baseline": {"active": True}, "active": False,
+                                        "baseline_plan_revisions": manifest["plan_revisions_by_product"].get(pid, {})})
     return {"values": values, "entries": entries, "model_entries": model_entries,
-            "catalog_changes": [], "catalog_values": {}, "removed_ids": []}
+            "catalog_changes": catalog_changes, "catalog_values": {}, "removed_ids": []}
