@@ -88,6 +88,35 @@ class CommitteeDecisionsTest(unittest.TestCase):
         return {(row["level"], row["model_key"], row["month"]): row["sop"]
                 for row in self.store.state()["committee"]["amounts"]}
 
+    def test_meeting_batches_keep_separate_rounds_and_legacy_rows(self):
+        from sop.committee import create_schema
+
+        def record(meeting_no=None, **options):
+            request = self.confirm(**options)
+            if meeting_no is not None:
+                request["committee"]["meeting_no"] = meeting_no
+            return self.store.save_grid_batch(request)["committee"]
+
+        first = record(level=3)
+        # Simulate an existing database before meeting numbers were introduced.
+        self.store.db.execute("DROP INDEX committee_batch")
+        self.store.db.execute("ALTER TABLE committee_decisions DROP COLUMN meeting_no")
+        create_schema(self.store.db)
+        another = record(1, level=3, scope="models", models=[self.older_r7],
+                         changes=[self.edit("r7-pro", 95)])
+        second = record(2, level=3)
+        record(1, level=2)
+        record(1, level=3, period=self.current)
+        batch = self.store.get_committee_decision(first["id"])
+        self.assertEqual(batch["decision"]["meeting_no"], 1)
+        self.assertEqual({r["decision_id"] for r in batch["batch_amounts"]}, {first["id"], another["id"]})
+        self.assertEqual([r["sop"] for r in batch["batch_amounts"]
+                          if r["model_key"] == self.older_r7 and r["month"] == self.target], [100, 115])
+        self.assertEqual(self.store.get_committee_decision(second["id"])["decision"]["meeting_no"], 2)
+        for invalid in (0, -1, 1.5, True, "2"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                record(invalid)
+
     def history(self):
         return self.store.committee_decisions()["items"]
 

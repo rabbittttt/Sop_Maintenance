@@ -47,6 +47,9 @@ def create_schema(db):
         CREATE TRIGGER IF NOT EXISTS committee_amounts_no_delete BEFORE DELETE ON committee_amounts
           BEGIN SELECT RAISE(ABORT, 'Committee quantities are immutable'); END;
     """)
+    if "meeting_no" not in {row[1] for row in db.execute("PRAGMA table_info(committee_decisions)")}:
+        db.execute("ALTER TABLE committee_decisions ADD COLUMN meeting_no INTEGER NOT NULL DEFAULT 1 CHECK(meeting_no >= 1)")
+    db.execute("CREATE INDEX IF NOT EXISTS committee_batch ON committee_decisions(period, level, meeting_no)")
 
 
 def revision(store):
@@ -78,13 +81,16 @@ def validate_meeting_date(value, latest_day):
 
 
 def validate_request(value, store, sales, current_month, plan_end):
-    fields = {"level", "period", "meeting_date", "scope", "brands", "model_keys", "base_revision", "start_month", "end_month"}
+    fields = {"level", "period", "meeting_no", "meeting_date", "scope", "brands", "model_keys", "base_revision", "start_month", "end_month"}
     if not isinstance(value, dict) or set(value) - fields:
         raise ValidationError("计委决策格式无效。")
     level = value.get("level")
     if type(level) is not int or level not in (1, 2, 3):
         raise ValidationError("请选择一级、二级或三级计委。")
     period = validate_month(value.get("period"))
+    meeting_no = value.get("meeting_no", 1)
+    if type(meeting_no) is not int or not 1 <= meeting_no <= 2**53 - 1:
+        raise ValidationError("会议次数须为正整数。")
     if period > current_month:
         raise ValidationError("计委决策期次不能晚于当前期次。")
     if not value.get("start_month") or not value.get("end_month"):
@@ -119,7 +125,7 @@ def validate_request(value, store, sales, current_month, plan_end):
     if start_month not in months or end_month not in months:
         raise ValidationError(f"计委决策月份须在开放计划范围 {months[0]} 至 {months[-1]} 内。")
     meeting_date = validate_meeting_date(value["meeting_date"], store.clock().astimezone(TZ).date().isoformat()) if "meeting_date" in value else None
-    return {"level": level, "period": period, "meeting_date": meeting_date, "scope": scope, "brands": brands, "model_keys": model_keys,
+    return {"level": level, "period": period, "meeting_no": meeting_no, "meeting_date": meeting_date, "scope": scope, "brands": brands, "model_keys": model_keys,
             "start_month": start_month, "end_month": end_month}
 
 
@@ -188,9 +194,9 @@ def capture(store, request, before, sales, owner, recorded_at, *, operation_id):
                 "owner": owner, "recorded_at": recorded_at}
     payload = {"products": list(frozen_products.values()), "plans": plans}
     cursor = store.db.execute("""INSERT INTO committee_decisions
-        (period, level, scope, brands, model_keys, model_count, owner, recorded_at, payload, operation_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
-        request["period"], request["level"], request["scope"],
+        (period, level, meeting_no, scope, brands, model_keys, model_count, owner, recorded_at, payload, operation_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
+        request["period"], request["level"], request["meeting_no"], request["scope"],
         json.dumps(request["brands"], ensure_ascii=False), json.dumps(model_keys, ensure_ascii=False),
         len(model_keys), owner, recorded_at, json.dumps(payload, ensure_ascii=False), operation_id))
     decision_id = cursor.lastrowid
@@ -270,7 +276,7 @@ def _metadata(row):
 
 def list_decisions(store):
     # Stored amount rows describe the exact coverage of old and new decisions.
-    rows = store.db.execute("""SELECT d.id, d.period, d.level, d.scope, d.brands, d.model_keys, d.model_count,
+    rows = store.db.execute("""SELECT d.id, d.period, d.level, d.meeting_no, d.scope, d.brands, d.model_keys, d.model_count,
         d.owner, d.recorded_at, t.meeting_date, t.date_revision, MIN(a.month) AS start_month, MAX(a.month) AS end_month
         FROM committee_decisions AS d LEFT JOIN committee_amounts AS a ON a.decision_id=d.id
         JOIN committee_dates AS t ON t.id=d.id
@@ -285,7 +291,7 @@ def get_decision(store, decision_id):
         raise ValidationError("计委决策编号无效。") from None
     if not 0 < decision_id <= 2**63 - 1:
         raise ValidationError("计委决策编号无效。")
-    row = store.db.execute("""SELECT d.id, period, level, scope, brands, model_keys, model_count, owner, recorded_at, payload,
+    row = store.db.execute("""SELECT d.id, period, level, meeting_no, scope, brands, model_keys, model_count, owner, recorded_at, payload,
                               t.meeting_date, t.date_revision FROM committee_decisions d
                               JOIN committee_dates t ON t.id=d.id WHERE d.id=?""", (decision_id,)).fetchone()
     if not row:
@@ -296,7 +302,12 @@ def get_decision(store, decision_id):
         WHERE decision_id=? ORDER BY model_key, month""", (decision_id,))]
     months = {item["month"] for item in amounts}
     metadata.update(start_month=min(months, default=None), end_month=max(months, default=None))
-    return {"decision": metadata, "amounts": amounts, **payload}
+    batch_amounts = [dict(item) for item in store.db.execute("""
+        SELECT a.model_key, a.month, a.sop, a.decision_id
+        FROM committee_decisions d JOIN committee_amounts a ON a.decision_id=d.id
+        WHERE d.period=? AND d.level=? AND d.meeting_no=?
+        ORDER BY a.model_key, a.month, d.id""", (metadata["period"], metadata["level"], metadata["meeting_no"]))]
+    return {"decision": metadata, "amounts": amounts, "batch_amounts": batch_amounts, **payload}
 
 
 def save_meeting_date(store, body):

@@ -496,7 +496,7 @@ function committeeFields(){
   const availableMonths=state.committee.plan_months;
   const startOptions=availableMonths.map(month=>opt(month,shortMonth(month),draft.start_month)).join('');
   const endOptions=availableMonths.filter(month=>month>=draft.start_month).map(month=>opt(month,shortMonth(month),draft.end_month)).join('');
-  return `${levelField}<label class="field inline-field">决策期次<input type="month" id="grid-committee-period" value="${esc(draft.period)}" max="${esc(state.committee.current_period)}"${disabled}></label><label class="field inline-field">实际决议日期<input type="date" id="grid-meeting-date" value="${esc(draft.meeting_date)}" max="${esc(state.now?.slice(0,10)||'')}" required${disabled}></label><label class="field inline-field">决策范围<select id="grid-committee-scope"${disabled}>${[['','选择范围'],['all','全部'],['brands','按品牌'],['models','按车型']].map(([value,label])=>opt(value,label,draft.scope)).join('')}</select></label>
+  return `${levelField}<label class="field inline-field">决策期次<input type="month" id="grid-committee-period" value="${esc(draft.period)}" max="${esc(state.committee.current_period)}"${disabled}></label><label class="field inline-field">会议次数<input type="number" id="grid-meeting-no" min="1" step="1" required value="${esc(draft.meeting_no)}"${disabled}></label><label class="field inline-field">实际决议日期<input type="date" id="grid-meeting-date" value="${esc(draft.meeting_date)}" max="${esc(state.now?.slice(0,10)||'')}" required${disabled}></label><label class="field inline-field">决策范围<select id="grid-committee-scope"${disabled}>${[['','选择范围'],['all','全部'],['brands','按品牌'],['models','按车型']].map(([value,label])=>opt(value,label,draft.scope)).join('')}</select></label>
     <div class="toolbar" role="group" aria-label="计划月份范围"><label class="field inline-field">计划起月<select id="grid-committee-start" required${disabled}><option value="">选择月份</option>${startOptions}</select></label>
     <label class="field inline-field">计划止月<select id="grid-committee-end" required${gridLocked()||!draft.start_month?' disabled':''}><option value="">选择月份</option>${endOptions}</select></label></div>`;
 }
@@ -525,7 +525,11 @@ function committeePayload(){
     $('#grid-meeting-date')?.focus();
     throw new Error('请填写有效的实际决议日期');
   }
-  const request={level,period,scope,start_month,end_month,base_revision,meeting_date:draft.meeting_date};
+  if(!Number.isSafeInteger(draft.meeting_no)||draft.meeting_no<1){
+    $('#grid-meeting-no')?.focus();
+    throw new Error('会议次数须为正整数');
+  }
+  const request={level,period,meeting_no:draft.meeting_no,scope,start_month,end_month,base_revision,meeting_date:draft.meeting_date};
   if(scope==='all')return request;
   const field=scope==='brands'?'brands':'model_keys';
   const choices=new Map(scope==='brands'
@@ -1299,7 +1303,7 @@ function bulkPlan() {
   for(const p of ps){const group=modelGroupKey(p),baselines=Object.fromEntries(allPlans().filter(r=>r.product_id===p.id).map(r=>[r.month,{...r}]));rows.set(p.id,{id:p.id,group,original:{...p},isModel:isModelPlan(p),brand:p.brand,model:catalogModel(p),version:p.version,parent_generation:p.parent_generation,baselines,values:{},isNew:false});if(isModelPlan(p))modelRows.set(group,p.id);}
   for(const p of ps){const group=modelGroupKey(p);if(modelRows.has(group))continue;const id='model_'+gridUUID();modelRows.set(group,id);rows.set(id,{id,group,isNew:true,isModel:true,virtual:true,brand:p.brand,model:p.model,parent_generation:p.parent_generation,version:modelPlanLabel,baselines:{},values:{}});}
   const committee=Array.isArray(state.committee?.plan_months)?{
-    level:0,period:state.committee.current_period,meeting_date:state.now?.slice(0,10)||'',scope:'',start_month:'',end_month:'',
+    level:0,meeting_no:1,period:state.committee.current_period,meeting_date:state.now?.slice(0,10)||'',scope:'',start_month:'',end_month:'',
     brands:[],model_keys:[],base_revision:state.committee.base_revision,
   }:null;
   gridDraft={rows,modelRows,groups,owner,reason:'网页维护',mode:generationMode(),signature:state.generation_view?.rule_signature||'',saving:false,uncertain:false,request:null,error:'',historicalReceiptCorrection:false,committee};
@@ -1601,13 +1605,15 @@ document.addEventListener('change',async e=>{
       $('#grid-historical-receipt-correction')?.focus({preventScroll:true});
       return;
     }
-    if(decision&&!gridLocked()&&['grid-committee-level','grid-committee-period','grid-meeting-date','grid-committee-scope','grid-committee-start','grid-committee-end'].includes(control.id)){
+    if(decision&&!gridLocked()&&['grid-committee-level','grid-committee-period','grid-meeting-no','grid-meeting-date','grid-committee-scope','grid-committee-start','grid-committee-end'].includes(control.id)){
       if(control.id==='grid-committee-level'){
         decision.level=Number(control.value);
+        decision.meeting_no=1;
         decision.start_month='';
         decision.end_month='';
       }
       if(control.id==='grid-committee-period')decision.period=control.value;
+      if(control.id==='grid-meeting-no')decision.meeting_no=control.value===''?'':Number(control.value);
       if(control.id==='grid-meeting-date')decision.meeting_date=control.value;
       if(control.id==='grid-committee-scope')decision.scope=control.value;
       if(control.id==='grid-committee-start'){
@@ -1616,7 +1622,7 @@ document.addEventListener('change',async e=>{
       }
       if(control.id==='grid-committee-end')decision.end_month=control.value;
       gridDraft.request=null;
-      if(!['grid-committee-period','grid-meeting-date','grid-committee-end'].includes(control.id)){
+      if(!['grid-committee-period','grid-meeting-no','grid-meeting-date','grid-committee-end'].includes(control.id)){
         gridRender();
         $(`#${control.id}`)?.focus({preventScroll:true});
       }

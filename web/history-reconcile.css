@@ -36,6 +36,8 @@
 .history-archive .snapshot-item + .snapshot-item { margin-top: 2px; }
 .history-archive .snapshot-item small { display: block; margin-top: 3px; }
 .history-archive-nav .page-section { margin: 10px 0 0; }
+.committee-batch h3 { margin: 0; padding: 8px 10px; font-size: var(--type-note); }
+.committee-batch + .committee-batch { border-top: 1px solid var(--border); }
 .history-archive .panel-head { padding: 10px 14px; gap: 6px 12px; flex-wrap: wrap; }
 #snapshot-detail > .card { margin: 0; }
 #snapshot-detail .table-scroll { max-height: min(65vh, 760px); }

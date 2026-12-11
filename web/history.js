@@ -56,10 +56,38 @@ function committeeHistoryMonths({start_month,end_month}){
   if(!start_month||!end_month)return '';
   return ` · 计划月份 ${start_month===end_month?start_month:`${start_month}—${end_month}`}`;
 }
+function committeeBatchTitle(item){
+  return `${item.period} · ${committeeLevels[item.level]} · 第 ${item.meeting_no??1} 次`;
+}
 function committeeHistory(items,selectedId){
   if(!state.committee)return '';
-  const records=items.map(item=>`<button class="snapshot-item${item.id===selectedId?' active':''}" type="button" data-committee-decision="${esc(item.id)}"><div><strong>${esc(item.period)} · ${committeeLevels[item.level]}</strong><span class="badge neutral">${item.model_count} 个车型</span></div><p>${esc(committeeScopeName(item)+committeeHistoryMonths(item))}</p><small>${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`).join('');
+  const batches=new Map();
+  for(const item of items){
+    const title=committeeBatchTitle(item);
+    if(!batches.has(title))batches.set(title,[]);
+    batches.get(title).push(item);
+  }
+  const records=[...batches].map(([title,batch])=>`<section class="committee-batch"><h3>${esc(title)}</h3>${batch.map(item=>`<button class="snapshot-item${item.id===selectedId?' active':''}" type="button" data-committee-decision="${esc(item.id)}">
+    <div><strong>记录 #${esc(item.id)}</strong><span class="badge neutral">${item.model_count} 个车型</span></div>
+    <p>${esc(committeeScopeName(item)+committeeHistoryMonths(item))}</p><small>${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`).join('')}</section>`).join('');
   return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2></div>${records?`<div class="snapshot-list">${records}</div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
+}
+function committeeBatchTable(rows){
+  if(new Set(rows.map(row=>row.decision_id)).size<2)return '';
+  const groups=new Map();
+  for(const row of rows){
+    const key=JSON.stringify([row.model_key,row.month]);
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(row);
+  }
+  const body=[...groups.values()].map(entries=>{
+    const first=entries[0], conflict=new Set(entries.map(row=>row.sop)).size>1;
+    const values=entries.map(row=>`#${esc(row.decision_id)} · ${row.sop==null?'未填写':fmt(row.sop)}`).join('　');
+    return `<tr><td>${esc(committeeModelName(first.model_key))}</td><td>${esc(first.month)}</td>
+      <td>${values}</td><td>${conflict?'<span class="badge warn">数量冲突</span>':'—'}</td></tr>`;
+  }).join('');
+  return `<section><div class="panel-head"><h3>同批记录对照</h3></div><div class="table-scroll" tabindex="0" aria-label="同批记录对照"><table class="detail-table">
+    <thead><tr><th>品牌 / 车型</th><th>目标月</th><th>记录编号 · 计委量</th><th>核对结果</th></tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
 function renderCommitteeDecision(detail){
   const {decision,amounts,products=[],plans=[]}=detail;
@@ -72,7 +100,8 @@ function renderCommitteeDecision(detail){
     const product=byId.get(row.product_id);
     return `<tr><td>${esc(committeeModelName(modelGroupKey(product)))}</td><td>${esc(product.version)}</td><td>${esc(row.month)}</td><td class="number">${quantity(row.sop)}</td></tr>`;
   }).join('')}</tbody></table></div></details>`:'';
-  $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail"><div class="panel-head"><div><h2>${esc(decision.period)} · ${committeeLevels[decision.level]}</h2><p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>${button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small')}</div>${table}${details}</section>`;
+  const batch=committeeBatchTable(detail.batch_amounts||[]);
+  $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail"><div class="panel-head"><div><h2>${esc(committeeBatchTitle(decision))} · 记录 #${esc(decision.id)}</h2><p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>${button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small')}</div>${batch}${batch?`<div class="panel-head"><h3>记录 #${esc(decision.id)} 明细</h3></div>`:''}${table}${details}</section>`;
 }
 function editMeetingDate(){
   const decision=currentCommitteeDecision.decision;
@@ -142,14 +171,10 @@ async function historyPage(saved=null) {
   if(filterInput){
     filterInput.oninput=()=>{
       const term=filterInput.value.trim().toLowerCase();
-      $$('.history-archive-nav .snapshot-item').forEach(item=>{
+      $$('[data-snapshot]').forEach(item=>{
         item.hidden=!!term&&!item.textContent.toLowerCase().includes(term);
       });
     };
-  }
-  if(selectedDecision){
-    currentCommitteeDecision.decision=selectedDecision;
-    renderCommitteeDecision(currentCommitteeDecision);return;
   }
   currentCommitteeDecision=null;
   if(snapshotId!=null&&snapshotId===currentSnapshot?.snapshot.id){renderSnapshot(currentSnapshot);return;}

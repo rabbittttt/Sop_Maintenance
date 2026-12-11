@@ -113,7 +113,7 @@ def _catalog(db, entry, snapshot):
 
 
 def _committee(db, entry):
-    row = db.execute("SELECT period, level, owner, model_count, scope, brands FROM committee_decisions WHERE id=?",
+    row = db.execute("SELECT period, level, meeting_no, owner, model_count, scope, brands FROM committee_decisions WHERE id=?",
                      (entry,)).fetchone()
     start, end = db.execute("SELECT MIN(month), MAX(month) FROM committee_amounts WHERE decision_id=?", (entry,)).fetchone()
     level = ("一级", "二级", "三级")[row["level"] - 1]
@@ -125,7 +125,7 @@ def _committee(db, entry):
                             WHERE decision_id=? ORDER BY brand, model LIMIT 3""", (entry,))
         labels = "、".join(f"{brand} {model}" for brand, model in models)
         scope = labels + ("等" if row["model_count"] > 3 else "") + " · " + scope
-    return row["owner"], "保存计委决策", level + "计委", row["period"], scope, ""
+    return row["owner"], "保存计委决策", level + "计委", row["period"], f"第 {row['meeting_no']} 次 · {scope}", ""
 
 
 def _reconcile(db, batch, revision):
