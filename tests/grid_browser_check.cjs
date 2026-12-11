@@ -17,7 +17,7 @@ function fixture(mode='detail') {
   const members=[product('a','享界','S9 2026款','Max'),product('b','享界','S9 2026款','Ultra')];
   const summaryGeneration='享界 X4 2026款汇总';
   const r7Source={id:'src_r7',file:'测试锁单月报.xlsx',sheet:'智界 R7 2026款by月',metric:'locked_orders'};
-  const data={current_month:'2026-10',plan_end:'2027-12',now:'2026-10-29T12:00:00+08:00',
+  const data={data_revision:'fixture-1',current_month:'2026-10',plan_end:'2027-12',now:'2026-10-29T12:00:00+08:00',
     settings:{generation_mode:mode},generation_view:{mode,rule_signature:'fixture-rules',warnings:[]},
     meta:{quality:[],metrics:[]},workbook_sync:{status:'absent',message:'未建立维护表'},
     products:[{...product('x','智界','R7 2026款','Pro'),source_backed:true,source_present:true,
@@ -253,6 +253,11 @@ async function main() {
           row.sop=change.sop;row.revision++;
         }
         for(const change of request.catalog_changes||[])Object.assign(state.products.find(p=>p.id===change.id),change);
+        if(request.model_deletions){
+          const ids=new Set(request.model_deletions.flat().map(p=>p.id));
+          state.products=state.products.filter(p=>!ids.has(p.id));
+          state.plans=state.plans.filter(p=>!ids.has(p.product_id));
+        }
         const entry_ids={};
         for(const entry of request.entries||[]) {
           const id='created-'+entry.client_id;entry_ids[entry.client_id]=id;
@@ -363,7 +368,23 @@ async function main() {
           assert.equal(await page.locator('#refresh-btn').isVisible(),false);
           await page.locator('#refresh-btn').evaluate(button=>button.click());
           assert.equal(apiPaths.filter(path=>path==='/api/session').length,sessionsWhileEditing);
-          assert.equal(await page.locator('[data-grid-remove-model],[data-grid-remove]').count(),0);
+          const remove=page.locator(`[data-grid-remove-model="${key}"]`);
+          assert.equal(await remove.count(),admin?1:0);
+          assert.equal(await page.locator('[data-grid-remove]').count(),0);
+          if(admin){
+            await remove.click();
+            const form=page.locator('#delete-grid-model');
+            assert.match(await form.innerText(),/享界 S9 2026款/);
+            await form.getByRole('button',{name:'取消'}).click();
+            assert.equal(await remove.innerText(),'删除车型');
+            await remove.click();
+            await form.getByRole('button',{name:'确认删除'}).click();
+            assert.equal(await remove.innerText(),'撤销删除');
+            assert.equal(await rename.isDisabled(),true);
+            assert.match(await page.locator('#grid-draft-summary').innerText(),/1 个车型待删除/);
+            await remove.click();
+            assert.equal(await rename.isEnabled(),true);
+          }
           assert.equal(await rename.count(),admin?1:0);
           assert.equal(await page.locator(`[data-grid-anchor="${key}"]`).isEnabled(),true);
           await page.locator('[data-action="grid-cancel"]').click();
@@ -405,6 +426,18 @@ async function main() {
           }
           assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
           await catalog.getByRole('button',{name:'关闭',exact:true}).click();
+          if(admin){
+            await page.locator('[data-action="bulk-plan"]').click();
+            await remove.click();
+            await page.locator('#delete-grid-model').getByRole('button',{name:'确认删除'}).click();
+            await page.locator('[data-action="grid-save"]').click();
+            await page.locator('#grid-owner').waitFor({state:'detached'});
+            assert.equal(savedRequests.at(-1).data_revision,'fixture-1');
+            assert.deepEqual(savedRequests.at(-1).model_deletions[0].map(p=>p.id).sort(),['a','b','inactive']);
+            assert.ok(savedRequests.at(-1).model_deletions[0].every(p=>p.revision===2));
+            assert.equal(state.products.some(p=>p.id==='old'),true);
+            assert.equal(state.products.some(p=>p.id==='a'),false);
+          }
         }
       }
       assert.deepEqual(errors,[]);
@@ -769,7 +802,7 @@ async function main() {
     const inlineId=await page.locator('[data-new-row]').last().getAttribute('data-new-row');
     await page.locator(`[data-grid-id="${inlineId}"][data-grid-field="version"]`).fill('新增Plus');
     await cell(inlineId,'2026-10').fill('25');
-    assert.equal(await page.getByRole('button',{name:'删除车型',exact:true}).count(),0);
+    assert.equal(await page.locator(`[data-grid-remove-model="${groupId}"]`).isEnabled(),true);
     assert.equal(await cell('a','2026-10').isEnabled(),true);
     await page.locator(`[data-expand="${groupId}"]`).click();
     assert.equal(await page.locator('[data-version="a"]').count(),0);

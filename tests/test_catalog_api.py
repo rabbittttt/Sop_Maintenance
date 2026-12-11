@@ -5,6 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
+import uuid
 from unittest.mock import patch
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -123,6 +124,100 @@ class CatalogAPITest(unittest.TestCase):
                 self.assertEqual(status, 200, result)
                 saved = next(p for p in self.store.list_products()["items"] if p["id"] == pid)
                 self.assertFalse(saved["active"])
+
+    def model_delete_payload(self, product_ids):
+        catalog = {row["id"]: row for row in self.store.list_products()["items"]}
+        group = [{"id": pid, "revision": catalog[pid]["revision"]} for pid in product_ids]
+        view = self.store.generation_view()
+        return {"request_id": str(uuid.uuid4()), "owner": "test", "generation_mode": view["mode"],
+                "generation_rule_signature": view["rule_signature"], "data_revision": self.store.data_revision(),
+                "model_deletions": [group]}
+
+    def test_save_model_deletion_uses_existing_management_permission(self):
+        (self.root / "model_admins.json").write_text('["developer"]', encoding="utf-8")
+        for mode in ("console", "source-portal", "release-portal"):
+            with self.subTest(mode=mode):
+                base, headers = self.set_launch_mode(portal=mode != "console",
+                    secret_env="SOP_PROXY_SECRET" if mode == "release-portal" else "SOP_DEV_PROXY_SECRET")
+                new_model = {"changes": [{"brand": "A", "model": mode + " 2027款", "version": "Max"}]}
+                status, result = self.request("POST", new_model, base + "/products", headers)
+                self.assertEqual(status, 200, result)
+                pid = result["items"][0]["id"]
+                save_path = base + "/plans/batch-edit"
+                body = self.model_delete_payload([pid])
+                if mode == "release-portal":
+                    member = {**headers, **frame_headers("member"), "X-SOP-User": "member"}
+                    self.assertEqual(self.request("POST", body, save_path, member)[0], 403)
+                    self.assertEqual([p["id"] for p in self.store.list_products()["items"]], [pid])
+                    headers["X-SOP-User"] = "developer"
+                status, result = self.request("POST", body, save_path, headers)
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["deleted_model_count"], 1)
+                self.assertEqual(self.store.list_products()["items"], [])
+
+    def test_permanent_delete_rejects_stale_or_partial_group_atomically(self):
+        base, headers = self.set_launch_mode()
+        changes = [{"brand": "A", "model": "Future 2027款", "version": version} for version in ("Max", "Ultra")]
+        rows = self.store.save_products({"changes": changes})["items"]
+        ids = [product["id"] for product in rows]
+        path = base + "/plans/batch-edit"
+        stale = self.model_delete_payload(ids)
+        self.store.save_plans({"owner": "other", "changes": [{"product_id": ids[0], "month": "2027-01",
+                                                              "forecast": None, "sop": 29, "revision": 0}]})
+        status, result = self.request("POST", stale, path, headers)
+        self.assertEqual(status, 409, result)
+        partial = self.model_delete_payload(ids[:1])
+        status, result = self.request("POST", partial, path, headers)
+        self.assertIn(status, (400, 409), result)
+        self.assertEqual({p["id"] for p in self.store.list_products()["items"]}, set(ids))
+        self.assertEqual(self.store.state()["plans"][0]["sop"], 29)
+
+    def test_model_deletion_survives_source_refresh_and_restart_and_preserves_snapshot(self):
+        base, headers = self.set_launch_mode()
+        source = {"meta": {}, "products": [], "sales": [], "model_sales": []}
+        ids = ("max26", "ultra26", "max27")
+        for pid, year, version in zip(ids, (2026, 2026, 2027), ("Max", "Ultra", "Max")):
+            generation = f"智界 R7 {year}款"
+            source["products"].append({"id": pid, "brand": "智界", "model": "R7",
+                                       "generation": generation, "version": version})
+            source["sales"].append({"product_id": pid, "month": "2026-10", "metric": "locked_orders", "value": 3})
+        for year in (2026, 2027):
+            source["model_sales"].append({"brand": "智界", "model": "R7", "generation": f"智界 R7 {year}款",
+                                          "month": "2026-10", "metric": "locked_orders", "value": 7})
+        self.store.sales_path.write_text(json.dumps(source), encoding="utf-8")
+        self.store.record_sales()
+        self.store.save_plans({"owner": "test", "changes": [
+            {"product_id": pid, "month": "2027-01", "sop": 10, "forecast": 11, "revision": 0} for pid in ids]})
+        self.store.save_receipts({"owner": "test", "changes": [
+            {"product_id": pid, "month": "2026-09", "quantity": 4, "revision": 0} for pid in ids]})
+        before = self.store.manual_snapshot()
+        previous_snapshot = self.store.get_snapshot(before["snapshot"]["id"])
+        history = self.store.history("max26")["items"]
+        self.assertTrue(history)
+        save = self.model_delete_payload(ids[:2])
+        status, result = self.request("POST", save, base + "/plans/batch-edit", headers)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["deleted_model_count"], 1)
+        new_version = {**source["products"][0], "id": "pro26", "version": "Pro"}
+        source["products"].append(new_version)
+        self.store.sales_path.write_text(json.dumps(source), encoding="utf-8")
+        self.store.record_sales()
+        db, sales, clock = self.store.db_path, self.store.sales_path, self.store.clock
+        self.store.close()
+        self.store = SOPStore(db, sales, clock)
+        self.assertEqual({row["id"] for row in self.store.list_products()["items"]}, {"max27"})
+        for table, column in (("product_catalog", "id"), ("plans", "product_id"), ("shipments", "product_id")):
+            records = self.store.db.execute(f"SELECT DISTINCT {column} FROM {table}")
+            self.assertEqual({row[0] for row in records}, {"max27"}, table)
+        state = self.store.state()
+        for field in ("plans", "receipts", "sales"):
+            self.assertEqual({row["product_id"] for row in state[field]}, {"max27"}, field)
+        self.assertEqual({row["generation"] for row in state["model_sales"]}, {"智界 R7 2027款"})
+        self.assertEqual(self.store.get_snapshot(before["snapshot"]["id"]), previous_snapshot)
+        self.assertTrue(all(event in self.store.history("max26")["items"] for event in history))
+        after = self.store.manual_snapshot()
+        for field in ("plans", "receipts", "sales"):
+            self.assertEqual({row["product_id"] for row in after[field]}, {"max27"}, field)
 
     def test_debug_grant_requires_local_source_launcher_writable_gateway_and_local_listener(self):
         for settings in ({"secret_env": "SOP_PROXY_SECRET"}, {"hostname": "portal.example.test"}, {"writes": False}):

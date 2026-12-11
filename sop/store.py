@@ -173,6 +173,8 @@ class SOPStore:
             active INTEGER NOT NULL, source_present INTEGER NOT NULL,
             revision INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
             start_month TEXT, end_month TEXT, source_generations_json TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE IF NOT EXISTS deleted_model_sources (
+            kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,value));
         CREATE TABLE IF NOT EXISTS source_aliases (
             source_id TEXT PRIMARY KEY, target_id TEXT NOT NULL, bound_at TEXT NOT NULL, owner TEXT NOT NULL);
         CREATE TRIGGER IF NOT EXISTS aliases_no_update BEFORE UPDATE ON source_aliases
@@ -319,7 +321,8 @@ class SOPStore:
             data = json.load(stream)
         if not isinstance(data, dict) or not isinstance(data.get("products"), list) or not isinstance(data.get("sales"), list):
             raise ValidationError("销量数据结构无效。")
-        return data
+        from .model_delete import filter_deleted_sources
+        return filter_deleted_sources(self.db, data)
 
     @staticmethod
     def _catalog_product(row):
@@ -363,7 +366,8 @@ class SOPStore:
 
     def source_aliases(self):
         with self.lock:
-            return {row["source_id"]: row["target_id"] for row in self.db.execute("SELECT * FROM source_aliases ORDER BY bound_at,source_id")}
+            return {row["source_id"]: row["target_id"] for row in self.db.execute(
+                "SELECT a.* FROM source_aliases a JOIN product_catalog p ON p.id=a.target_id ORDER BY a.bound_at,a.source_id")}
 
     def _known_summary_names(self, rules=None):
         rules = rules or self._generation_rules()
@@ -573,6 +577,8 @@ class SOPStore:
                 if not isinstance(product, dict) or not isinstance(product.get("id"), str) or not product["id"] or product["id"] in seen:
                     raise ValidationError("销量产品编号无效或重复。")
                 seen.add(product["id"])
+            from .model_delete import filter_deleted_sources
+            data = filter_deleted_sources(self.db, data)
             aliases = self.source_aliases()
             existing = {row["id"]: dict(row) for row in self.db.execute("SELECT * FROM product_catalog")}
             aliases = {**aliases, **self._auto_source_bindings(data, existing, aliases)}
@@ -918,15 +924,22 @@ class SOPStore:
                 raise
             return {"ok": True, "items": saved, "saved_count": len(saved)}
 
+    def _delete_model(self, group, owner, *, operation_id):
+        from .model_delete import delete_model
+        return delete_model(self, group, owner, operation_id=operation_id)
+
+    def _record_sales_version(self, data):
+        encoded = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        previous = self.db.execute("SELECT digest FROM sales_versions ORDER BY id DESC LIMIT 1").fetchone()
+        if not previous or previous["digest"] != digest:
+            self.db.execute("INSERT INTO sales_versions(digest,recorded_at,payload) VALUES (?,?,?)", (digest, stamp(self.clock()), encoded))
+
     def record_sales(self):
         with self.lock:
             data = self._read_source_sales()
             self._sync_catalog(data)
-            encoded = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-            previous = self.db.execute("SELECT digest FROM sales_versions ORDER BY id DESC LIMIT 1").fetchone()
-            if not previous or previous["digest"] != digest:
-                self.db.execute("INSERT INTO sales_versions(digest,recorded_at,payload) VALUES (?,?,?)", (digest, stamp(self.clock()), encoded))
+            self._record_sales_version(data)
             return self._catalog_sales(data)
 
     def state(self):
@@ -1219,13 +1232,14 @@ class SOPStore:
         rows = self.db.execute(f"""WITH latest AS (
             SELECT MAX(id) AS last_id, MIN(id) AS first_id FROM business_events
             WHERE recorded_at {operator} ? GROUP BY entity, entity_key)
-            SELECT e.id,e.entity,e.entity_key,e.after_json FROM latest
+            SELECT e.id,e.entity,e.entity_key,e.action,e.after_json FROM latest
             JOIN business_events e ON e.id=latest.last_id ORDER BY latest.first_id""", (cutoff_text,))
         last_event_id = None
         state = {"plan": {}, "receipt": {}, "demand": {}}
         for row in rows:
             last_event_id = max(last_event_id or 0, row["id"])
-            state[row["entity"]][row["entity_key"]] = json.loads(row["after_json"])
+            if row["action"] != "delete":
+                state[row["entity"]][row["entity_key"]] = json.loads(row["after_json"])
         sales = self.db.execute(f"SELECT * FROM sales_versions WHERE recorded_at {operator} ? ORDER BY recorded_at DESC,id DESC LIMIT 1", (cutoff_text,)).fetchone()
         payload = json.loads(sales["payload"]) if sales else {"products": [], "sales": [], "meta": {}, "sources": []}
         payload.pop("option_mix_sheets", None)

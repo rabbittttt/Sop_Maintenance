@@ -168,7 +168,7 @@ assert.deepEqual(payload.model_groups.map(group=>group.sort()),[['a','hidden']])
 assert.ok(payload.catalog_changes.every(c=>c.model==='S9 改名 2025款'));
 assert.equal(payload.entries[0].plans[0].sop,60);
 run("gridAddRow('享界','S9 2025款','享界|S9 2025款');const extra=[...gridDraft.rows.values()].find(r=>r.isNew&&!r.virtual);extra.version='新增';extra.values['2026-10']='8'");
-assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-remove-model/);
+assert.match(nodes.get('#app').innerHTML,/data-grid-remove-model/);
 run("gridRemoveRow(gridDraft.modelRows.get('享界|S9 2025款'))");
 payload=plain(run('gridPayload()'));
 assert.ok(payload.catalog_changes.every(c=>c.active!==false),'The model row cannot deactivate the model or any of its versions');

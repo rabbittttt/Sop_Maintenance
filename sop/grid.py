@@ -9,7 +9,7 @@ from .plan_scope import MODEL_PLAN_LABEL, is_model_plan
 from .receipt_actuals import confirmed_quantity, receipt_indexes
 
 from .source_rules import generation_display_model, normalize_generation, project_generation_sources, generation_parent
-from .store import (ConflictError, TZ, ValidationError, catalog_name_key, display_version,
+from .store import (ConflictError, ModelAdminRequired, TZ, ValidationError, catalog_name_key, display_version,
                        horizon, product_display_model, quantity, stamp, text_field, validate_month)
 
 
@@ -21,9 +21,17 @@ def _revision(value):
 
 def save_grid_batch(store, body, *, can_manage_models=True):
     allowed = {"request_id", "owner", "reason", "notes", "generation_mode", "generation_rule_signature",
-               "changes", "catalog_changes", "entries", "committee", "historical_receipt_correction", "model_groups"}
+               "changes", "catalog_changes", "entries", "committee", "historical_receipt_correction", "model_groups",
+               "model_deletions", "data_revision"}
     if not isinstance(body, dict) or set(body) - allowed:
         raise ValidationError("表格批量维护请求格式无效。")
+    deletions = body.get("model_deletions", [])
+    if not isinstance(deletions, list) or len(deletions) > 2000:
+        raise ValidationError("请核对要删除的车型。")
+    if deletions and not can_manage_models:
+        raise ModelAdminRequired("删除车型需要车型管理员权限。")
+    if deletions and not isinstance(body.get("data_revision"), str):
+        raise ValidationError("缺少删除前的数据版本，请刷新表格后重试。")
     try:
         if not isinstance(body.get("request_id"), str):
             raise ValueError()
@@ -88,9 +96,17 @@ def save_grid_batch(store, body, *, can_manage_models=True):
             plan_end = horizon(current_month, store.settings()["bridge_m6"])
             decision = (committee.validate_request(body["committee"], store, sales, current_month, plan_end)
                         if "committee" in body else None)
-            # Recheck catalog revisions under the database write lock too.
-            raw = {p["id"]: p for p in store._catalog_items()}
+            operation_id = uuid.uuid4().hex
             store._check_model_groups(body, can_manage_models)
+            if deletions:
+                if body["data_revision"] != store.data_revision():
+                    raise ConflictError([{"kind": "catalog", "field": "model",
+                                          "message": "数据已更新，请刷新后重新确认要删除的车型。"}])
+                for group in deletions:
+                    store._delete_model(group, owner, operation_id=operation_id)
+                store._record_sales_version(store._read_source_sales())
+            # A removed member cannot also be renamed or updated by this request.
+            raw = {p["id"]: p for p in store._catalog_items()}
             model_baseline = store._model_catalog_baseline(can_manage_models, edits)
             conflicts, trusted_edits, touched = [], [], set()
             for change in edits:
@@ -241,14 +257,16 @@ def save_grid_batch(store, body, *, can_manage_models=True):
             store._check_model_catalog(model_baseline)
             prepared, _, _, _ = store._changes({"changes": ordinary, "owner": owner, "reason": reason, "notes": notes},
                                                "plan", products=catalog, allow_empty=True, correcting_receipts=bool(receipt_month))
-            operation_id = uuid.uuid4().hex
             saved = store._apply_changes(prepared, "plan", owner, reason, notes, operation_id=operation_id,
                                          historical_receipt_correction=receipt_month)
-            if created or updated:
-                store._record_catalog(owner, "网页批量维护车型与版本", operation_id=operation_id)
+            if created or updated or deletions:
+                catalog_reason = f"网页维护，删除 {len(deletions)} 个车型年款" if deletions else "网页批量维护车型与版本"
+                store._record_catalog(owner, catalog_reason, operation_id=operation_id)
             result = {"ok": True, "items": saved, "entry_ids": entry_ids, "products": created,
                       "saved_count": len(saved), "created_count": len(created),
                       "catalog_updated_count": len(updated), "deactivated_count": 0}
+            if deletions:
+                result["deleted_model_count"] = len(deletions)
             if decision:
                 # Reproject newly saved catalog rows without starting a nested catalog transaction.
                 frozen_sales = store._catalog_sales(store._read_source_sales())
