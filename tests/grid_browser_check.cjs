@@ -144,7 +144,7 @@ async function main() {
   await fs.mkdir(out,{recursive:true});
   let state=fixture(),failure='',savedRequests=[],exportRequest=null,stateRequests=0,loseResponse=false;
   const mainAccount='CORP\\BrowserTest', otherAccount='CORP\\OtherTester';
-  let sessionAccount=mainAccount, viewSequence=0;
+  let sessionAccount=mainAccount, viewSequence=0, modelAdminEnabled=true;
   const viewsByAccount=new Map(), viewRequests=[];
   const personalViews=()=>{
     if(!viewsByAccount.has(sessionAccount))viewsByAccount.set(sessionAccount,{views:[],active:''});
@@ -161,7 +161,7 @@ async function main() {
     const routeApp=async route=>{
       const url=new URL(route.request().url());
       if(url.pathname.startsWith('/api/'))apiPaths.push(url.pathname);
-      if(url.pathname==='/api/session')return route.fulfill({json:{mode:'console',user:sessionAccount,canWrite:true,canManageModels:sessionAccount===mainAccount}});
+      if(url.pathname==='/api/session')return route.fulfill({json:{mode:'console',user:sessionAccount,canWrite:true,canManageModels:modelAdminEnabled&&sessionAccount===mainAccount}});
       if(url.pathname==='/api/option-mix')return route.fulfill({json:{
         source_file:'fixture',latest_date:'2026-10-28',covered_days:28,rows:[{
           generation:'智界 R7 2026款',dimension:'外观',option:'蓝',share:1,share_display:'100%',
@@ -303,13 +303,20 @@ async function main() {
       const key='享界|S9 2026款';
       for(const width of [1440,390]){
         await page.setViewportSize({width,height:900});
-        for(const account of [otherAccount,mainAccount]){
-          sessionAccount=account;
-          await page.reload();
+        await page.locator('[data-action="bulk-plan"]').waitFor();
+        for(const admin of [false,true]){
+          modelAdminEnabled=admin;
+          const previousSessionCount=apiPaths.filter(path=>path==='/api/session').length;
+          await page.locator('#refresh-btn').click();
+          await page.waitForFunction(expected=>!startupRequest && access.canManageModels===expected,admin,{timeout:5000});
+          assert.equal(apiPaths.filter(path=>path==='/api/session').length,previousSessionCount+1);
           await page.locator('[data-action="bulk-plan"]').click();
           const remove=page.locator(`[data-grid-remove-model="${key}"]`);
           const rename=page.locator(`[data-grid-group="${key}"][data-grid-group-field="model"]`);
-          const admin=account===mainAccount;
+          const sessionsWhileEditing=apiPaths.filter(path=>path==='/api/session').length;
+          assert.equal(await page.locator('#refresh-btn').isVisible(),false);
+          await page.locator('#refresh-btn').evaluate(button=>button.click());
+          assert.equal(apiPaths.filter(path=>path==='/api/session').length,sessionsWhileEditing);
           assert.equal(await remove.count(),admin?1:0);
           assert.equal(await rename.count(),admin?1:0);
           assert.equal(await page.locator(`[data-grid-anchor="${key}"]`).isEnabled(),true);

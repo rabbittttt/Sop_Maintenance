@@ -1,9 +1,11 @@
 import base64
 from email.message import Message
 import json
+from hashlib import sha256
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from sop.model_admin import ADMIN_FILE, can_manage_models
 
@@ -51,7 +53,21 @@ class ModelAdminIdentityTests(unittest.TestCase):
         self.headers["X-SOP-User"] = "b64:%"
         self.assertFalse(self.allowed())
 
-    def test_missing_or_invalid_private_file_grants_no_privileges(self):
+    def test_default_applies_only_to_verified_account_without_local_override(self):
+        self.allowlist.unlink()
+        self.set_principal(r"COMPANY\staff001")
+        with patch("sop.model_admin._DEFAULT_MODEL_ADMIN_DIGEST", sha256(b"staff001").hexdigest()):
+            self.assertTrue(self.allowed())
+            self.assertFalse(self.allowed("other"))
+            self.set_principal("other")
+            self.assertFalse(self.allowed())
+            self.assertFalse(self.allowed("other"))
+            self.set_principal("staff001@example.test")
+            for contents in ("[]", '["other"]', "invalid"):
+                self.allowlist.write_text(contents, encoding="utf-8")
+                self.assertFalse(self.allowed())
+
+    def test_unlisted_account_without_private_file_and_invalid_private_file(self):
         self.set_principal("staff001")
         self.allowlist.unlink()
         self.assertFalse(self.allowed())

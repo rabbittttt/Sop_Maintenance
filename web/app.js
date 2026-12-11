@@ -1613,7 +1613,11 @@ function startDashboard() {
   startupRequest ??= initializeAccess().then(() => load()).finally(() => { startupRequest = null; });
   return startupRequest;
 }
-$('#refresh-btn')?.addEventListener('click',async()=>{try{await (state ? load() : startDashboard());toast('已载入最新计划');}catch(err){toast(err.message,true);}});
+$('#refresh-btn')?.addEventListener('click',async()=>{
+  if(gridDraft)return toast('请先保存或取消表内修改，再刷新数据',true);
+  try {await startDashboard();toast('已载入最新计划');}
+  catch(err){toast(err.message,true);}
+});
 window.addEventListener('beforeunload',e=>{if(gridDraft && (!frameAccount || frameAccount.current)){e.preventDefault();e.returnValue='';}});
 window.addEventListener('unhandledrejection',e=>toast(e.reason?.message||'加载失败，请重试',true));
 startDashboard().catch(err=>{$('#app').innerHTML=`<div class="empty-state"><h1>暂时无法连接数据服务</h1><p>${esc(err.message)}</p><p>${access.gateway?'请联系应用负责人检查内网业务服务，稍后刷新重试。':'请使用项目中的启动脚本打开看板。'}</p></div>`;});
