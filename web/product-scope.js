@@ -63,6 +63,10 @@ function mountProductScope(host) {
   const input = host.querySelector('#scope-model-search'), list = host.querySelector('#scope-model-list');
   const brandSelect = host.querySelector('#brand-filter'), clear = host.querySelector('.scope-clear'), open = host.querySelector('.scope-open');
   let choices = [], index = -1, catalog = [], editing = false, brandMarkup = '', suggestionKey = '';
+  const syncActiveState = () => {
+    brandSelect.classList.toggle('is-active', Boolean(brandSelect.value));
+    input.closest('.scope-model-input')?.classList.toggle('is-active', Boolean(input.value));
+  };
   const close = () => {
     editing = false;
     suggestionKey = '';
@@ -71,6 +75,7 @@ function mountProductScope(host) {
     input.removeAttribute('aria-activedescendant');
     input.value = scopeValue();
     clear.hidden = !input.value;
+    syncActiveState();
   };
   const suggest = term => {
     const next = scopeChoices(catalog,term);
@@ -106,6 +111,7 @@ function mountProductScope(host) {
     const value = input.value;
     suggest(value);
     clear.hidden = !value;
+    syncActiveState();
     if (page === 'matching') return;
     model = ''; selected = null;
     if (page === 'option-split') { optionSearch = value; query = ''; }
@@ -154,6 +160,7 @@ function mountProductScope(host) {
     if (disabled) close();
     if (!editing) input.value = scopeValue();
     clear.hidden = !input.value;
+    syncActiveState();
     if (!list.hidden) suggest(editing ? input.value : '');
   }};
 }

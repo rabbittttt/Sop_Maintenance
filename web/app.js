@@ -212,11 +212,11 @@ function persistHiddenRows(){
   const value=access.user?{base:hiddenRowsBase(),hidden:hiddenRows}:hiddenRows;
   return writeBrowserPreference(currentHiddenKey,JSON.stringify(value));
 }
-function refreshHiddenRows(){const saved=persistHiddenRows();planning();if(!saved)toast('当前行显示已更新，但浏览器未能记住此设置',true);}
+function refreshHiddenRows(hiddenLabel=''){const saved=persistHiddenRows();planning();if(!saved)toast('当前行显示已更新，但浏览器未能记住此设置',true);else if(hiddenLabel)toast(`已隐藏「${hiddenLabel}」（不改变合计）`);}
 function rowViewKey(level,id){return JSON.stringify([hierarchicalPlanning()?'summary':generationMode(),level,id]);}
 function rowHidden(level,id){return Object.hasOwn(hiddenRows,rowViewKey(level,id))||(hierarchicalPlanning()&&['detail','summary'].some(mode=>Object.hasOwn(hiddenRows,JSON.stringify([mode,level,id]))));}
 function productHidden(p){return rowHidden('brand',p.brand)||rowHidden('model',modelGroupKey(p))||rowHidden('version',p.id);}
-function hideRow(level,id,label){hiddenRows[rowViewKey(level,id)]=label;refreshHiddenRows();}
+function hideRow(level,id,label){hiddenRows[rowViewKey(level,id)]=label;refreshHiddenRows(label);}
 function hiddenControl(level,id,label){return `<button class="row-visibility" type="button" data-hide-level="${level}" data-hide-id="${esc(id)}" data-hide-label="${esc(label)}" aria-label="隐藏${esc(label)}" title="隐藏此组行，不改变合计">${planToolIcon('hide')}</button>`;}
 function viewConfig(){return {generation_mode:generationMode(),hidden:{...hiddenRows},range,planYear,brand,model,query,showLocks,showDemand,showWenjie,showShangjie,bulkExpansion:{...bulkExpansion},rowExpansion:[...rowExpansion],showCommitteeLevels:[...showCommitteeLevels]};}
 function viewExpansionConfig(config){
@@ -312,7 +312,7 @@ function viewControls(){
   return `<div class="saved-view-strip" role="group" aria-label="保存视图与恢复隐藏行" aria-busy="${viewRequestPending}">
     <div class="field inline-field view-field"><label for="table-view-name">视图</label><div class="view-combobox">
       <input id="table-view-name" aria-label="视图名称" maxlength="60" value="${esc(viewNameDraft??active?.name??'')}" placeholder="视图名称"${disabled}>
-      <select id="saved-table-view" aria-label="选择已存视图"${disabled}><option value="">当前视图</option>${options}</select>
+      <select id="saved-table-view" aria-label="选择已存视图" title="切换已存视图"${disabled}><option value="">当前视图</option>${options}</select>
     </div></div>
     ${button('保存视图','view-save','small text-action',disabled)}
     ${button('删除视图','view-delete','small text-action muted-action',disabled||(!selectedView?'disabled':''))}
@@ -397,13 +397,13 @@ function gridLabel(row){
   const allowRemoval=canRemoveVersion(row);
   const locked=gridLocked()||row.deleted,fields=row.isModel?['brand','model']:(row.original||row.anchor)?['version']:['brand','model','version'];
   const labels={brand:'品牌',model:'车型＋年款',version:'版本'};
-  return `<div class="grid-row-labels${row.isModel?' model-labels':fields.length===1?' version-labels':''}">${fields.map(field=>`<label><span class="${fields.length===1?'visually-hidden':''}">${labels[field]}</span><input data-grid-id="${esc(row.id)}" data-grid-field="${field}" value="${esc(row[field])}"${row.isNew&&row.isModel?` placeholder="${field==='brand'?'填写品牌':'填写车型及年款，如 新车型 2027款'}"`:''} maxlength="200" aria-label="${labels[field]} ${esc(row.original?.version||'新增行')}" ${locked?'disabled':''}></label>`).join('')}<button type="button" class="button small grid-remove" data-grid-remove="${esc(row.id)}" title="${allowRemoval?'删除按停用处理，保留历史':'停用整个车型需要车型管理员权限'}" ${gridLocked()||gridDraft.groups.get(row.group)?.deleted||!allowRemoval?'disabled':''}>${row.deleted?'撤销删除':row.isNew?'移除':'删除行'}</button></div>`;
+  return `<div class="grid-row-labels${row.isModel?' model-labels':fields.length===1?' version-labels':''}">${fields.map(field=>{const orig=row.original?(field==='model'?catalogModel(row.original):row.original[field]):'';const changed=!row.isNew&&row[field]!==orig;return `<label><span class="${fields.length===1?'visually-hidden':''}">${labels[field]}</span><input${changed?' class="changed"':''} data-grid-id="${esc(row.id)}" data-grid-field="${field}" value="${esc(row[field])}"${row.isNew&&row.isModel?` placeholder="${field==='brand'?'填写品牌':'填写车型及年款，如 新车型 2027款'}"`:''} maxlength="200" aria-label="${labels[field]} ${esc(row.original?.version||'新增行')}" ${locked?'disabled':''}></label>`;}).join('')}<button type="button" class="button small grid-remove" data-grid-remove="${esc(row.id)}" title="${allowRemoval?'删除按停用处理，保留历史':'停用整个车型需要车型管理员权限'}" ${gridLocked()||gridDraft.groups.get(row.group)?.deleted||!allowRemoval?'disabled':''}>${row.deleted?'撤销删除':row.isNew?'移除':'删除行'}</button></div>`;
 }
 function gridModelLabel(id,isOpen,detailKind){
   const group=gridDraft.groups.get(id),disabled=gridLocked()||group.deleted;
   const toggle=detailKind?`<button type="button" class="button small" data-expand="${esc(id)}" aria-expanded="${isOpen}" ${gridLocked()?'disabled':''}>${isOpen?'收起':'展开'}${detailKind==='generations'?'单代际':'版本'}</button>`:'';
   if(group.summary_generation)return `<strong>${esc(group.model)}</strong>${toggle?`<div class="grid-row-actions">${toggle}</div>`:''}`;
-  const label=access.canManageModels?`<div class="grid-row-labels model-labels">${['brand','model'].map(field=>`<label><span>${field==='brand'?'品牌':'车型＋年款'}</span><input data-grid-group="${esc(id)}" data-grid-group-field="${field}" value="${esc(group[field])}" maxlength="200" aria-label="${field==='brand'?'品牌':'车型＋年款'} ${esc(id)}" ${disabled?'disabled':''}></label>`).join('')}</div>`:`<strong>${esc(group.model)}</strong>`;
+  const label=access.canManageModels?`<div class="grid-row-labels model-labels">${['brand','model'].map(field=>{const orig=field==='brand'?group.originalBrand:group.originalModel;const changed=group[field]!==orig;return `<label><span>${field==='brand'?'品牌':'车型＋年款'}</span><input${changed?' class="changed"':''} data-grid-group="${esc(id)}" data-grid-group-field="${field}" value="${esc(group[field])}" maxlength="200" aria-label="${field==='brand'?'品牌':'车型＋年款'} ${esc(id)}" ${disabled?'disabled':''}></label>`;}).join('')}</div>`:`<strong>${esc(group.model)}</strong>`;
   const remove=access.canManageModels?`<button type="button" class="button small" data-grid-remove-model="${esc(id)}" ${gridLocked()?'disabled':''}>${group.deleted?'撤销删除':'删除车型'}</button>`:'';
   return `${label}<div class="grid-row-actions">${toggle}<button type="button" class="button small" data-grid-add-brand="${esc(group.brand)}" data-grid-add-model="${esc(group.model)}" data-grid-anchor="${esc(id)}" ${disabled?'disabled':''}>新增版本</button>${remove}</div>`;
 }
@@ -547,10 +547,50 @@ function committeePayload(){
   }
   return {...request,[field]:[...new Set(draft[field].map(value=>choices.get(value)))]};
 }
+function gridDraftStats(){
+  if(!gridDraft)return {editedCells:0,editedLabels:0,newRows:0,deletedRows:0,total:0};
+  let editedCells=0,editedLabels=0,newRows=0,deletedRows=0;
+  for(const group of gridDraft.groups.values()){
+    if(group.deleted)continue;
+    if(group.brand.trim()!==group.originalBrand||group.model.trim()!==group.originalModel)editedLabels++;
+  }
+  for(const row of gridDraft.rows.values()){
+    if(row.deleted){if(!row.isNew)deletedRows++;continue;}
+    if(row.isNew&&!row.virtual){
+      newRows++;
+      for(const v of Object.values(row.values))if(v!==''&&v!=null)editedCells++;
+      continue;
+    }
+    if(!row.virtual&&row.original){
+      for(const field of ['brand','model','version']){
+        const orig=field==='model'?catalogModel(row.original):row.original[field];
+        if(row[field].trim()!==orig){editedLabels++;break;}
+      }
+    }
+    for(const [m,v] of Object.entries(row.values)){
+      if(String(v)!==String(row.baselines[m]?.sop??''))editedCells++;
+    }
+  }
+  return {editedCells,editedLabels,newRows,deletedRows,total:editedCells+editedLabels+newRows+deletedRows};
+}
+function gridDraftSummaryText(){
+  const s=gridDraftStats();
+  if(!s.total)return '尚未修改';
+  return [s.editedCells&&`${s.editedCells} 项数值修改`,s.editedLabels&&`${s.editedLabels} 项名称修改`,s.newRows&&`${s.newRows} 行新增`,s.deletedRows&&`${s.deletedRows} 行待停用`].filter(Boolean).join(' · ');
+}
+function updateGridDraftSummary(){
+  const el=typeof document!=='undefined'?$('#grid-draft-summary'):null;
+  if(!el||!gridDraft)return;
+  const s=gridDraftStats();
+  el.textContent=gridDraftSummaryText();
+  el.className=`badge ${s.total?'blue':'neutral'} grid-draft-summary`;
+}
 function gridToolbar(){
   if(!gridDraft)return '';
   const correction=`<label class="checkbox-label"><input type="checkbox" id="grid-historical-receipt-correction"${gridDraft.historicalReceiptCorrection?' checked':''}${gridLocked()?' disabled':''}>按实际入库量修正</label>`;
-  return `<section class="grid-toolbar" aria-label="维护"><div class="toolbar"><label class="field inline-field">维护人<input id="grid-owner" maxlength="100" value="${esc(gridDraft.owner)}" ${gridLocked()?'disabled':''} ${access.gateway?'readonly aria-readonly="true"':''}></label><label class="field inline-field">调整原因<input id="grid-reason" maxlength="200" value="${esc(gridDraft.reason)}" ${gridLocked()?'disabled':''}></label>${correction}${committeeFields()}</div><div id="grid-committee-options">${committeeSelectionControls()}</div><div id="grid-error" class="inline-error" role="alert">${esc(gridDraft.error||'')}</div></section>`;
+  const stats=gridDraftStats();
+  const summary=`<span id="grid-draft-summary" class="badge ${stats.total?'blue':'neutral'} grid-draft-summary" aria-live="polite">${esc(gridDraftSummaryText())}</span>`;
+  return `<section class="grid-toolbar" aria-label="维护"><div class="toolbar"><label class="field inline-field">维护人<input id="grid-owner" maxlength="100" value="${esc(gridDraft.owner)}" ${gridLocked()?'disabled':''} ${access.gateway?'readonly aria-readonly="true"':''}></label><label class="field inline-field">调整原因<input id="grid-reason" maxlength="200" value="${esc(gridDraft.reason)}" ${gridLocked()?'disabled':''}></label>${correction}${committeeFields()}${summary}</div><div id="grid-committee-options">${committeeSelectionControls()}</div><div id="grid-error" class="inline-error" role="alert">${esc(gridDraft.error||'')}</div></section>`;
 }
 function gridNewRows(anchor,visible){
   if(!gridDraft)return '';
@@ -929,7 +969,8 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
     }
     return cell+(range==='rolling'&&m.endsWith('-12')?calendarPlanCell(ps,m.slice(0,4),field,!one):'');
   }).join('');
-  return `<tr class="${cls} ${isLock?'metric-lock-row':'metric-plan-row'}${!one&&showName?' summary-start':''}${blockStart?' metric-block-start':''}" data-plan-metric="${field}"${one?` data-version="${esc(p.id)}"`:''}>${nameCell}<td class="sticky-metric"><span class="metric-label ${isLock?'lock-label':'plan-label'}">${isLock?'锁单数':'SOP计划量'}</span></td>${cells}${range==='rolling'?'':annualCell(ps,visibleMonths,field,'',!one)}</tr>`;
+  const rowDeleted=!isLock&&((one&&draftRow?.deleted)||(level==='model'&&gridDraft?.groups.get(id)?.deleted));
+  return `<tr class="${cls} ${isLock?'metric-lock-row':'metric-plan-row'}${!one&&showName?' summary-start':''}${blockStart?' metric-block-start':''}${rowDeleted?' grid-row-deleted':''}" data-plan-metric="${field}"${one?` data-version="${esc(p.id)}"`:''}>${nameCell}<td class="sticky-metric"><span class="metric-label ${isLock?'lock-label':'plan-label'}">${isLock?'锁单数':'SOP计划量'}</span></td>${cells}${range==='rolling'?'':annualCell(ps,visibleMonths,field,'',!one)}</tr>`;
 }
 function committeeRows(modelKey,visibleMonths,levels=visibleCommitteeLevels()) {
   return levels.map(level=>{
@@ -1268,7 +1309,7 @@ async function matchingPage() {
   syncProductScope();
   const request=++activeRequest;
   const params=new URLSearchParams({month:matchMonth,brand,model});
-  $('#app').innerHTML='<div class="loading-state" role="status">正在读取匹配率…</div>';
+  $('#app').innerHTML='<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><strong>正在读取匹配率</strong></div>';
   let d;
   try{d=await api('/api/matching?'+params);}catch(error){
     if(request!==activeRequest||page!=='matching')return;
@@ -1276,6 +1317,7 @@ async function matchingPage() {
     $('[data-action="retry-matching"]').onclick=()=>matchingPage();return;
   }
   if(request!==activeRequest||page!=='matching')return;
+  const completeWeeks=d.complete_weeks??0;
   $('#app').innerHTML=pageHeading('matching')+
     `<div class="plan-controls matching-controls"><div class="annual-toolbar">
       <div class="annual-filters">
@@ -1283,17 +1325,21 @@ async function matchingPage() {
       </div>
       <div class="toolbar plan-actions">${button('维护入库实绩','edit-receipts','primary')}</div>
     </div></div>`+
-    `<div class="stats matching-summary"><div class="stat-card"><div class="stat-label">综合匹配率 P${planToolIcon('target')}</div><div class="stat-number">${pct(d.score)}</div><div class="stat-foot">${esc(statusText(d.status)||'待数据齐全')}</div></div><div class="stat-card"><div class="stat-label">考核月实际入库量 Y${planToolIcon('receipt')}</div><div class="stat-number">${fmt(d.actual)}<span class="unit">辆</span></div><div class="stat-foot">${esc(statusText(d.actual_status)||'待维护')}${d.actual_source?' · '+esc(d.actual_source):''}</div></div><div class="stat-card"><div class="stat-label">计划周次完整度${planToolIcon('weeks')}</div><div class="stat-number">${d.complete_weeks??0}<span class="unit">/ 14</span></div></div><div class="stat-card"><div class="stat-label">提前0周 · 业务日期${planToolIcon('calendar')}</div><div class="stat-number date-number">${esc(d.zero_week||'—')}</div><div class="stat-foot">周日24:00 · 北京时间</div></div></div>`+
+    `<div class="stats matching-summary"><div class="stat-card"><div class="stat-label">综合匹配率 P${planToolIcon('target')}</div><div class="stat-number">${pct(d.score)}</div><div class="stat-foot">${esc(statusText(d.status)||'待数据齐全')}</div></div><div class="stat-card"><div class="stat-label">考核月实际入库量 Y${planToolIcon('receipt')}</div><div class="stat-number">${fmt(d.actual)}<span class="unit">辆</span></div><div class="stat-foot">${esc(statusText(d.actual_status)||'待维护')}${d.actual_source?' · '+esc(d.actual_source):''}</div></div><div class="stat-card"><div class="stat-label">计划周次完整度${planToolIcon('weeks')}</div><div class="stat-number">${completeWeeks}<span class="unit">/ 14</span></div><div class="stat-foot">${completeWeeks===14?'全部周次齐备':`尚缺 ${Math.max(0,14-completeWeeks)} 周`}</div></div><div class="stat-card"><div class="stat-label">提前0周 · 业务日期${planToolIcon('calendar')}</div><div class="stat-number date-number">${esc(d.zero_week||'—')}</div><div class="stat-foot">周日24:00 · 北京时间</div></div></div>`+
     `<section class="card"><div class="panel-head"><div><h2>14周计划与入库对照</h2><p>${shortMonth(matchMonth)} · 全月计划</p></div><div class="legend"><span><i class="legend-square sop"></i>计委确认量</span><span><i class="legend-line"></i>实际入库量</span></div></div><div class="match-chart" tabindex="0" role="region" aria-label="14周计划与入库对照，可横向滚动">${matchingChart(d)}</div></section>`+
-    `<section class="card page-section"><div class="panel-head"><div><h2>匹配率计算明细</h2><p>Pi = min(Y, Mi) ÷ max(Y, Mi) × 100%</p></div>${button('导出考核明细','export-match')}</div><div class="table-scroll"><table class="detail-table"><thead><tr><th>提前周次</th><th>规定取数日（24点）</th><th>采用的计委结论</th><th>计委确认量 Mi</th><th>实际入库量 Y</th><th>单周匹配率</th><th>权重</th><th>加权贡献</th><th>状态</th></tr></thead><tbody>${d.rows.map(r=>`<tr><td><span class="week-label">W${r.week}</span></td><td>${r.business_date}</td><td>${r.decision_ids.map(id=>`<button class="text-button" data-match-decision="${esc(id)}">结论 #${esc(id)}</button>`).join(" ")||"—"}</td><td>${fmt(r.plan)}</td><td>${fmt(r.actual)}</td><td>${pct(r.match)}</td><td>${fmt(r.weight*100)}%</td><td>${r.contribution==null?'—':Number(r.contribution).toFixed(2)+' pp'}</td><td><span class="badge ${r.match!=null?'good':'warn'}">${esc(statusText(r.status))}</span></td></tr>`).join('')}</tbody></table></div><div class="table-footer">W13–W9：每周2%　·　W8–W5：每周7.5%　·　W4–W1：每周10%　·　W0：20%</div></section>`;
+    `<section class="card page-section"><div class="panel-head"><div><h2>匹配率计算明细</h2><p>Pi = min(Y, Mi) ÷ max(Y, Mi) × 100%</p></div>${button('导出考核明细','export-match')}</div><div class="table-scroll"><table class="detail-table"><thead><tr><th>提前周次</th><th>规定取数日（24点）</th><th>采用的计委结论</th><th class="number">计委确认量 Mi</th><th class="number">实际入库量 Y</th><th class="number">单周匹配率</th><th class="number">权重</th><th class="number">加权贡献</th><th>状态</th></tr></thead><tbody>${d.rows.map(r=>`<tr><td><span class="week-label">W${r.week}</span></td><td>${r.business_date}</td><td>${r.decision_ids.map(id=>`<button class="text-button" data-match-decision="${esc(id)}">结论 #${esc(id)}</button>`).join(" ")||"—"}</td><td class="number">${fmt(r.plan)}</td><td class="number">${fmt(r.actual)}</td><td class="number">${pct(r.match)}</td><td class="number">${fmt(r.weight*100)}%</td><td class="number">${r.contribution==null?'—':Number(r.contribution).toFixed(2)+' pp'}</td><td><span class="badge ${r.match!=null?'good':'warn'}">${esc(statusText(r.status))}</span></td></tr>`).join('')}</tbody></table></div><div class="table-footer">W13–W9：每周2%　·　W8–W5：每周7.5%　·　W4–W1：每周10%　·　W0：20%</div></section>`;
   window.currentMatching=d;
 }
 function matchingChart(d) {
   const known=d.rows.filter(r=>r.plan!=null);
   if(!known.length&&d.actual==null)return '<div class="empty-state compact"><h3>等待计委结论与入库实绩</h3><div class="week-track">'+d.rows.map(r=>`<span>W${r.week}</span>`).join('')+'</div></div>';
-  const width=1000,height=180,max=Math.max(1,d.actual||0,...known.map(r=>r.plan));
-  const x=i=>45+i*70,y=v=>height-30-v/max*(height-55);
-  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="14周计委确认量与实际入库对照"><line x1="30" x2="980" y1="150" y2="150" class="chart-baseline"/>${d.actual!=null?`<line x1="30" x2="980" y1="${y(d.actual)}" y2="${y(d.actual)}" class="chart-actual" stroke-width="2" stroke-dasharray="6 5"/><text x="970" y="${Math.max(12,y(d.actual)-8)}" text-anchor="end" class="chart-actual-label" font-size="12">入库 ${fmt(d.actual)}</text>`:''}${d.rows.map((r,i)=>`${r.plan!=null?`<rect x="${x(i)}" y="${y(r.plan)}" width="30" height="${150-y(r.plan)}" class="chart-plan" rx="5"><title>W${r.week}：${r.plan}辆</title></rect>`:''}<text x="${x(i)+15}" y="173" text-anchor="middle" class="chart-week" font-size="12">W${r.week}</text>`).join('')}</svg>`;
+  const width=1000,height=196,top=24,bottom=162,max=Math.max(1,d.actual||0,...known.map(r=>r.plan));
+  const x=i=>58+i*66,y=v=>bottom-v/max*(bottom-top);
+  const gridTicks=[0.25,0.5,0.75,1].map(ratio=>{
+    const val=Math.round(max*ratio),yy=y(val);
+    return `<line x1="44" x2="980" y1="${yy}" y2="${yy}" class="chart-grid"/><text x="40" y="${yy+4}" text-anchor="end" class="chart-axis-label">${fmt(val)}</text>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="14周计委确认量与实际入库对照">${gridTicks}<line x1="44" x2="980" y1="${bottom}" y2="${bottom}" class="chart-baseline"/>${d.rows.map((r,i)=>`${r.plan!=null?`<rect x="${x(i)}" y="${y(r.plan)}" width="28" height="${bottom-y(r.plan)}" class="chart-plan" rx="4"><title>W${r.week}：${r.plan}辆</title></rect><text x="${x(i)+14}" y="${Math.max(12,y(r.plan)-5)}" text-anchor="middle" class="chart-bar-label">${fmt(r.plan)}</text>`:''}<text x="${x(i)+14}" y="184" text-anchor="middle" class="chart-week" font-size="12">W${r.week}</text>`).join('')}${d.actual!=null?`<line x1="44" x2="980" y1="${y(d.actual)}" y2="${y(d.actual)}" class="chart-actual" stroke-width="2" stroke-dasharray="6 5"/><text x="974" y="${Math.max(14,y(d.actual)-7)}" text-anchor="end" class="chart-actual-label" font-size="12">入库 ${fmt(d.actual)}</text>`:''}</svg>`;
 }
 async function editReceipts() {
   const catalog=new Map();
@@ -1315,7 +1361,7 @@ async function editReceipts() {
 let reconcilePage;
 async function renderReconcilePage(showResults) {
   if (!reconcilePage) {
-    const {createReconcilePage} = await import('./reconcile.mjs?v=alerts-1');
+    const {createReconcilePage} = await import('./reconcile.mjs?v=ui-polish-1');
     reconcilePage ||= createReconcilePage({
       host: $('#app'), api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
       isActive: () => page === 'reconcile', getOwner: () => access.user || owner, canWrite: () => access.canWrite,
@@ -1440,6 +1486,7 @@ document.addEventListener('click',async e=>{
     if(el.dataset.gridRemoveModel){gridRemoveModel(el.dataset.gridRemoveModel);return;}
     if(el.dataset.gridRemove){gridRemoveRow(el.dataset.gridRemove);return;}
     if('gridAddBrand' in el.dataset){gridAddRow(el.dataset.gridAddBrand,el.dataset.gridAddModel,el.dataset.gridAnchor);return;}
+    if(el.dataset.optionFold){const scroll=$('.option-sheet .table-scroll'),left=scroll?.scrollLeft||0,top=scroll?.scrollTop||0,id=el.dataset.optionFold;if(optionCollapsed.has(id))optionCollapsed.delete(id);else optionCollapsed.add(id);optionPageRender();const next=$('.option-sheet .table-scroll');if(next){next.scrollLeft=left;next.scrollTop=top;}$(`[data-option-fold="${CSS.escape(id)}"]`)?.focus({preventScroll:true});return;}
     if(el.dataset.optionExpand){const scroll=$('.option-sheet .table-scroll'),left=scroll?.scrollLeft||0,top=scroll?.scrollTop||0,id=el.dataset.optionExpand;if(optionExpanded.has(id))optionExpanded.delete(id);else optionExpanded.add(id);optionPageRender();const next=$('.option-sheet .table-scroll');if(next){next.scrollLeft=left;next.scrollTop=top;}$(`[data-option-expand="${CSS.escape(id)}"]`)?.focus({preventScroll:true});return;}
     if(el.dataset.expand){if(!gridLocked())toggleModel(el.dataset.expand);return;}
     const canChangeDisplay=Object.hasOwn(expansionActions,el.dataset.action)||['toggle-locks','toggle-demand','toggle-committee'].includes(el.dataset.action);
@@ -1542,6 +1589,7 @@ document.addEventListener('change',async e=>{
     }
     if(e.target.id==='option-year'){optionYear=e.target.value;optionPageRender();return;}
     if(e.target.id==='option-dimension'){optionDimension=e.target.value;optionPageRender();return;}
+    if(e.target.id==='option-only-errors'){optionOnlyErrors=e.target.checked;optionPageRender();return;}
     if(e.target.id==='range-filter'){range=e.target.value==='annual'?'annual':'rolling';planning();}
     if(e.target.id==='year-filter'){selectPlanYear(e.target.value);planning();}
     if(e.target.id==='brand-filter'){await applyScopeChoice({brand:e.target.value,model:''});return;}
@@ -1552,8 +1600,13 @@ document.addEventListener('change',async e=>{
 });
 if(typeof MutationObserver!=='undefined'){const accessObserver=new MutationObserver(()=>applyAccessControls());for(const selector of ['#app','#dialog-content']){const region=$(selector);if(region)accessObserver.observe(region,{childList:true,subtree:true});}}
 document.addEventListener('input',e=>{
-  if(gridDraft){if(gridLocked())return;if(e.target.dataset.gridGroup){gridChangeModel(e.target.dataset.gridGroup,e.target.dataset.gridGroupField,e.target.value);return;}const row=gridRow(e.target.dataset.gridId);if(row){if(e.target.dataset.gridMonth)row.values[e.target.dataset.gridMonth]=e.target.value;else if(e.target.dataset.gridField)row[e.target.dataset.gridField]=e.target.value;e.target.removeAttribute('aria-invalid');e.target.classList.add('changed');gridDraft.request=null;return;}if(e.target.id==='grid-owner'){if(!hasTrustedOperator())gridDraft.owner=e.target.value;return;}if(e.target.id==='grid-reason'){gridDraft.reason=e.target.value;return;}return;}
+  if(gridDraft){if(gridLocked())return;if(e.target.dataset.gridGroup){gridChangeModel(e.target.dataset.gridGroup,e.target.dataset.gridGroupField,e.target.value);const group=gridDraft.groups.get(e.target.dataset.gridGroup);const orig=e.target.dataset.gridGroupField==='brand'?group?.originalBrand:group?.originalModel;e.target.classList.toggle('changed',!!group&&e.target.value!==orig);updateGridDraftSummary();return;}const row=gridRow(e.target.dataset.gridId);if(row){if(e.target.dataset.gridMonth){row.values[e.target.dataset.gridMonth]=e.target.value;const baseline=String(row.baselines[e.target.dataset.gridMonth]?.sop??'');e.target.classList.toggle('changed',String(e.target.value)!==baseline);}else if(e.target.dataset.gridField){row[e.target.dataset.gridField]=e.target.value;const orig=row.original?(e.target.dataset.gridField==='model'?catalogModel(row.original):row.original[e.target.dataset.gridField]):'';e.target.classList.toggle('changed',row.isNew||e.target.value!==orig);}e.target.removeAttribute('aria-invalid');gridDraft.request=null;updateGridDraftSummary();return;}if(e.target.id==='grid-owner'){if(!hasTrustedOperator())gridDraft.owner=e.target.value;return;}if(e.target.id==='grid-reason'){gridDraft.reason=e.target.value;return;}return;}
   if(e.target.id==='table-view-name'){viewNameDraft=e.target.value;return;}
+});
+$('#edit-dialog')?.addEventListener('click',e=>{
+  const dialog=e.currentTarget;
+  if(e.target!==dialog||$('form',dialog)||$('[data-close]',dialog)?.disabled)return;
+  closeDialog();
 });
 let startupRequest;
 function startDashboard() {

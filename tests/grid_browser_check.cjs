@@ -93,7 +93,7 @@ async function checkModuleControls(page) {
   await page.locator('[data-version="x"]').first().waitFor();
   assert.equal(await page.locator('[data-version="a"]').count(),0);
   await model.fill('R7');
-  await scope.getByRole('option').filter({hasText:'R7 2026款'}).first().click();
+  await scope.locator('#scope-model-list').getByRole('option').filter({hasText:'R7 2026款'}).first().click();
   await capture('planning');
 
   await tab('选配拆分').click();
@@ -111,7 +111,7 @@ async function checkModuleControls(page) {
   assert.equal(matchScope.get('model'),'R7 2026款');
   await page.locator('#match-month').waitFor();
   await model.fill('Pro');
-  assert.equal(await scope.getByRole('option').count(),0);
+  assert.equal(await scope.locator('#scope-model-list').getByRole('option').count(),0);
   assert.equal(await page.locator('#match-product').count(),0);
   assert.equal(matchScope.has('product_id'),false);
   await model.press('Escape');

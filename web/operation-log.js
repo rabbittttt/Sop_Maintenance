@@ -14,6 +14,15 @@ function pollOperationLog() {
   }
 }
 
+function applyOperationLogSearch(term) {
+  const query = String(term || '').trim().toLowerCase();
+  const rows = typeof document?.querySelectorAll === 'function'
+    ? [...document.querySelectorAll('#operation-log-results tbody tr')] : [];
+  for (const row of rows) {
+    row.hidden = Boolean(query) && !row.textContent.toLowerCase().includes(query);
+  }
+}
+
 function operationLogRow(item) {
   const changes = item.changes?.length ? item.changes : [item];
   const values = key => [...new Set(changes.map(change => change[key] || ''))];
@@ -27,13 +36,16 @@ function operationLogRow(item) {
       months.length > 1 && change.month].filter(Boolean).join(' · ');
     const note = reasons.length > 1 && change.reason;
     return `<li>${context ? `<strong>${esc(context)}</strong> ` : ''}${esc(change.detail || '—')}${note ? ` <span class="muted">（${esc(note)}）</span>` : ''}</li>`;
-  }).join('');
+  });
+  const visibleDetails = details.length > 6
+    ? `<ul class="operation-changes">${details.slice(0, 6).join('')}</ul><details class="operation-changes-more"><summary>展开其余 ${details.length - 6} 项变更（共 ${details.length} 项）</summary><ul class="operation-changes">${details.slice(6).join('')}</ul></details>`
+    : `<ul class="operation-changes">${details.join('')}</ul>`;
   return `<tr>
     <td>${esc(dateText(item.recorded_at))}</td>
     <td>${esc(item.owner || '—')}</td>
     <td>${esc(actions.length === 1 ? actions[0] : '批量维护')}</td>
     <td>${esc(subject || '—')}${month ? `<small>${esc(month)}</small>` : ''}</td>
-    <td><ul class="operation-changes">${details}</ul>${reason ? `<small>${esc(reason)}</small>` : ''}</td>
+    <td>${visibleDetails}${reason ? `<small>${esc(reason)}</small>` : ''}</td>
   </tr>`;
 }
 
@@ -52,12 +64,16 @@ async function operationLogPage({background=false}={}) {
     operationLogCursors = [''];
     $('#app').innerHTML = pageHeading() + `<section class="card operation-log-card" aria-label="操作记录"><div class="operation-log-toolbar"><label class="field inline-field">业务类型
       <select id="operation-log-filter">${operationLogEntities.map(([id, label]) => opt(id, label, '')).join('')}</select>
-      </label><span id="operation-log-page-count" class="muted"></span></div><div id="operation-log-results"></div></section>`;
+      </label><label class="field inline-field">筛选<input id="operation-log-search" type="search" placeholder="账号、车型或变更内容"></label><span id="operation-log-page-count" class="muted"></span></div><div id="operation-log-results"></div></section>`;
     filter = $('#operation-log-filter');
     filter.onchange = () => {
       operationLogCursors = [''];
       return operationLogPage();
     };
+    const search = $('#operation-log-search');
+    if (search) {
+      search.oninput = () => applyOperationLogSearch(search.value);
+    }
   }
   const request = ++operationLogRequest;
   operationLogLoading = true;
@@ -71,7 +87,7 @@ async function operationLogPage({background=false}={}) {
     operationLogMarkup = '';
     $('#operation-log-page-count').textContent = '';
     content.setAttribute('aria-busy', 'true');
-    content.innerHTML = '<div class="empty-state" role="status">正在读取操作记录…</div>';
+    content.innerHTML = '<div class="loading-state compact" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>正在读取操作记录…</span></div>';
   }
   try {
     const {items, next_cursor: next, remaining_pages: remainingPages} = await api('/api/operations' + (params.size ? '?' + params : ''));
@@ -91,6 +107,7 @@ async function operationLogPage({background=false}={}) {
     operationLogMarkup = markup;
     content.dataset.nextCursor = next || '';
     content.innerHTML = markup;
+    applyOperationLogSearch($('#operation-log-search')?.value || '');
     if (pager) {
       $('#operation-log-prev').onclick = () => { operationLogCursors.pop(); return operationLogPage(); };
       $('#operation-log-next').onclick = () => { operationLogCursors.push(next); return operationLogPage(); };

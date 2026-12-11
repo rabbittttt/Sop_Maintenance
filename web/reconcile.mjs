@@ -45,8 +45,8 @@ export function createReconcilePage({
   const canWrite = () => selectedReport === 'workspace' && serviceWritable();
   const option = (value, label, chosen) =>
     '<option value="' + esc(value) + '"' + (String(value) === String(chosen) ? ' selected' : '') + '>' + esc(label) + '</option>';
-  const action = (key, label, {id='', primary=false, write=false, disabled=false, title=''}={}) =>
-    '<button type="button" class="button small' + (primary ? ' primary' : '') +
+  const action = (key, label, {id='', primary=false, write=false, disabled=false, title='', cls=''}={}) =>
+    '<button type="button" class="button small' + (primary ? ' primary' : '') + (cls ? ' ' + cls : '') +
     '" data-rec="' + esc(key) + '"' + (id ? ' data-id="' + esc(id) + '"' : '') +
     (title ? ' title="' + esc(title) + '"' : '') + (disabled || (write && !canWrite()) ? ' disabled' : '') + '>' + esc(label) + '</button>';
   const statusBadge = (value, blocked) => '<span class="badge ' +
@@ -96,7 +96,7 @@ export function createReconcilePage({
     }
   }
 
-  function table(headers, rows, emptyLabel, {pinActions = false} = {}) {
+  function table(headers, rows, emptyLabel, {pinActions = false, stickyFirst = false} = {}) {
     const subcolumns = headers.flatMap(header => header.columns || []);
     const columns = headers.map(header => header.columns
       ? '<th scope="colgroup" colspan="' + header.columns.length + '">' + esc(header.label) + '</th>'
@@ -104,7 +104,8 @@ export function createReconcilePage({
     const columnCount = headers.reduce((count, header) => count + (header.columns?.length || 1), 0);
     const body = rows.length ? rows.join('') : '<tr><td class="empty-state compact" colspan="' +
       columnCount + '">' + esc(emptyLabel) + '</td></tr>';
-    return '<div class="table-scroll" tabindex="0"><table class="rec-table' + (pinActions ? ' rec-table-actions' : '') + '"><thead><tr>' +
+    return '<div class="table-scroll" tabindex="0"><table class="rec-table' +
+      (pinActions ? ' rec-table-actions' : '') + (stickyFirst ? ' rec-table-sticky' : '') + '"><thead><tr>' +
       columns + '</tr>' + (subcolumns.length ? '<tr>' + subcolumns.map(label => '<th scope="col">' + esc(label) +
         '</th>').join('') + '</tr>' : '') + '</thead><tbody>' + body + '</tbody></table></div>';
   }
@@ -292,9 +293,10 @@ export function createReconcilePage({
         const item = group.plan_change?.[key];
         if (!item) return numericCell(null);
         const difference = item.delta > 0 ? '+' + fmt(item.delta) : fmt(item.delta);
+        const deltaClass = item.delta > 0 ? ' rec-delta-up' : item.delta < 0 ? ' rec-delta-down' : ' rec-delta-flat';
         const level = {1:'一级计委', 2:'二级计委', 3:'三级计委'}[item.level] || item.level;
         const context = [item.meeting_date ? '会议日 ' + item.meeting_date : item.month, level].filter(Boolean);
-        return '<td class="rec-number">' + esc(difference) +
+        return '<td class="rec-number' + deltaClass + '">' + esc(difference) +
           (context.length ? '<small>' + esc(context.join(' · ')) + '</small>' : '') +
           '<small>本次 ' + esc(fmt(group.current_sop_plan)) + ' − 结论 ' + esc(fmt(item.plan)) + '</small></td>';
       }).join('');
@@ -308,7 +310,7 @@ export function createReconcilePage({
     const rows = visiblePage(entries).map(({group, issues}) => '<tr>' +
       cell(byTarget.get(group.target_id) || group.model) +
       (showIssues ? '<td class="rec-result-issues">' + (issues.map(issue => action('issue', issue.title, {id:issue.id,
-        title:issue.detail})).join('') || '—') + '</td>' : '') +
+        title:issue.detail, cls: Object.hasOwn(businessAlertViews, issue.type) ? 'rec-issue-severe' : 'rec-issue-warn'})).join('') || '—') + '</td>' : '') +
       '<td>' + esc(group.period) + (detail.period_cutoffs?.[group.period] ?
         '<small>' + esc(detail.period_cutoffs[group.period]) + '</small>' : '') + '</td>' +
       cell(group.location || '全部仓库') +
@@ -327,7 +329,7 @@ export function createReconcilePage({
     return table(['车型', ...(showIssues ? ['异常'] : []), detail.period_cutoffs ? '月份 / 统计截止' : '月份', '库区',
       ...metricHeaders, ...(showGap ? [formulas.supply_gap?.label || '供应缺口'] : []),
       ...(showStock ? [legacyStock.label, '库存差额'] : []), ...extra.map(key => formulas[key].label)], rows,
-      onlyIssues ? '当前筛选下暂无异常' : '当前筛选下暂无对账数据') + pager(entries.length);
+      onlyIssues ? '当前筛选下暂无异常' : '当前筛选下暂无对账数据', {stickyFirst:true}) + pager(entries.length);
   }
 
   function coveredMonths(issueRecords) {
@@ -360,14 +362,15 @@ export function createReconcilePage({
     const monthPicker = '<label class="field inline-field">覆盖月份<select data-rec-change="result-month">' +
       option('', '全部月份', resultMonth) + months.map(month => option(month, month, resultMonth)).join('') +
       '</select></label>';
-    return '<div class="rec-row rec-filter">' + monthPicker + picker +
-      '<div class="rec-actions">' + action('summary', '例会摘要') + '</div></div>' +
-      '<div class="rec-row rec-filter">' + toggles + '<label class="rec-issue-filter"><input type="checkbox" data-rec-change="only-issues"' +
-      (onlyIssues ? ' checked' : '') + '>仅看异常</label></div>' + groupsTable(evidence);
+    return '<div class="rec-row rec-filter">' + monthPicker + picker + toggles +
+      '<label class="rec-issue-filter"><input type="checkbox" data-rec-change="only-issues"' +
+      (onlyIssues ? ' checked' : '') + '>仅看异常</label>' +
+      '<div class="rec-actions">' + action('summary', '例会摘要') + '</div></div>' + groupsTable(evidence);
   }
 
   function workflow(activeView) {
     const pending = detail?.records.filter(record => record.status === 'pending').length || 0;
+    const issueCount = detail?.result?.issues?.length || 0;
     const steps = [
       ['results', '对账结果', detail?.result?.groups?.length || 0, '组'],
       ['records', '待确认', pending, '条'],
@@ -375,12 +378,13 @@ export function createReconcilePage({
     ];
     return '<div class="rec-steps" role="tablist" aria-label="资料对账">' + steps.map(([key, label, count, unit]) => {
       const isCurrent = key === activeView;
+      const extraBadge = key === 'results' && issueCount ? '<span class="rec-step-count attention">' + issueCount + ' 项异常</span>' : '';
       return '<button type="button" class="rec-step" data-rec="view" data-id="' + key +
         '" role="tab" id="rec-tab-' + key + '" aria-controls="rec-panel" aria-selected="' + isCurrent +
         '" tabindex="' + (isCurrent ? '0' : '-1') + '"' + '>' +
         '<span>' + label +
         '</span><span class="rec-step-count' + (count && key === 'records' ? ' attention' : '') +
-        '">' + count + ' ' + unit + '</span></button>';
+        '">' + count + ' ' + unit + '</span>' + extraBadge + '</button>';
     }).join('') + '</div>';
   }
 

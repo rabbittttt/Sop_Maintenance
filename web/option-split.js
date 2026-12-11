@@ -1,4 +1,4 @@
-let optionBasis='near28';
+let optionBasis='near28', optionOnlyErrors=false, optionCollapsed=new Set();
 function optionMonths() {
   return optionRange==='rolling'
     ? Array.from({length:12},(_,i)=>shift(state.current_month,i-5))
@@ -165,12 +165,23 @@ function optionPageRender() {
   const years=planYears();optionYear=years.includes(optionYear)?optionYear:state.current_month.slice(0,4);
   const visible=optionMonths(),rolling=optionRange==='rolling';
   const term=optionSearch.trim(), matches=scopeSearch(term);
+  const sourceFor=optionSourceIndex();
+  const groupHasError=group=>{
+    const generation=optionGeneration(group,sourceFor), sourceEntry=sourceFor(generation), dimensionGroups=sourceEntry?.groups;
+    if(!generation||!dimensionGroups?.size)return true;
+    if(optionDimension&&!dimensionGroups.has(optionDimension))return true;
+    for(const [dimension,items] of dimensionGroups){
+      if(optionDimension&&optionDimension!==dimension)continue;
+      if((selectedBasis.includes('..')&&items.some(item=>item.source_error))||visible.some(month=>optionAllocation(group,dimension,items,month).error))return true;
+    }
+    return false;
+  };
   const selected=all.filter(group=>(!brand||group.brand===brand)&&(!model||group.model===model)
-    &&(!term||matches(group.brand,group.model))&&(model||term||visible.some(month=>optionPlanQuantity(group,month)!=null)));
+    &&(!term||matches(group.brand,group.model))&&(model||term||visible.some(month=>optionPlanQuantity(group,month)!=null))
+    &&(!optionOnlyErrors||groupHasError(group)||optionMemberGroups(group,sourceFor).some(groupHasError)));
   const headers=planMonthHeaders(visible,rolling,optionYear);
   const yearPlan=(group,year)=>{const values=yearMonths(year).map(month=>optionPlanQuantity(group,month)).filter(v=>v!=null);return values.length?fmt(values.reduce((sum,v)=>sum+v,0)):'';};
   const planCells=group=>visible.map(month=>`<td class="number${month<state.current_month?' past-month':''}">${fmt(optionPlanQuantity(group,month))}</td>${rolling&&month.endsWith('-12')?`<td class="number annual-total">${yearPlan(group,month.slice(0,4))}</td>`:''}`).join('')+(rolling?'':`<td class="number annual-total">${yearPlan(group,optionYear)}</td>`);
-  const sourceFor=optionSourceIndex();
   const fullColumns=visible.length+2+(rolling?visible.filter(month=>month.endsWith('-12')).length:1);
   const renderGroup=(group,member=false)=>{
     const generation=optionGeneration(group,sourceFor),sourceEntry=sourceFor(generation);
@@ -178,8 +189,11 @@ function optionPageRender() {
     const children=member?[]:optionMemberGroups(group,sourceFor);
     const source=dimensionGroups?.values().next().value?.[0];
     const sourceMeta=source?.latest_date?`<small class="option-sample">${esc(source.latest_date)}${showCoverage?` · ${Number(source.covered_days)||0}/28天`:''}</small>`:'';
+    const folded=optionCollapsed.has(group.id);
+    const foldToggle=`<button type="button" class="button ghost small option-fold-btn" data-option-fold="${esc(group.id)}" aria-expanded="${!folded}" title="${folded?'展开选配明细':'收起选配明细'}">${folded?'展开':'收起'}</button>`;
     const modelLabel=children.length?`<button type="button" class="model-name" data-option-expand="${esc(group.id)}" aria-label="${optionExpanded.has(group.id)?'收起':'展开'}${esc(name)}的单代际" aria-expanded="${optionExpanded.has(group.id)}"><span>${esc(name)}</span></button>`:`<span class="model-name"><span>${esc(name)}</span></span>`;
-    let html=`<tr class="option-model-row model-row summary-start metric-plan-row${member?' generation-member-row':''}" data-option-generation="${esc(generation)}"><th scope="row" class="sticky-name">${modelLabel}${sourceMeta}</th><td class="sticky-metric">SOP计划量</td>${planCells(group)}</tr>`;
+    let html=`<tr class="option-model-row model-row summary-start metric-plan-row${member?' generation-member-row':''}" data-option-generation="${esc(generation)}"><th scope="row" class="sticky-name"><div class="option-model-head">${modelLabel}${foldToggle}</div>${sourceMeta}</th><td class="sticky-metric">SOP计划量</td>${planCells(group)}</tr>`;
+    if(folded)return html;
     if(!generation||!dimensionGroups?.size) {
       const reason=sourceEntry?.error?`${generation}：${sourceEntry.error}`:`原表缺少“${generation||name}”的直接${basisLabel}选配比例`;
       const manual=(!optionDimension||optionDimension==='版本')?optionManualVersionRows(group,generation,[],visible,rolling):'';
@@ -217,7 +231,7 @@ function optionPageRender() {
     optionMix?.latest_date?`选配截至 <strong>${esc(optionMix.latest_date)}</strong>${coverage}`:'选配数据待更新';
   const freshness=optionMix?.status==='stale'||optionMix?.error?`<span class="option-source-error" title="${esc(optionMix.error||'选配来源待刷新')}">选配来源待刷新</span>`:'';
   const unclassified=optionMix?.unclassified_dimensions?.length??[...new Set((optionMix?.rows||[]).filter(row=>row.is_vehicle_option==null).map(row=>row.dimension))].length;
-  $('#app').innerHTML=pageHeading('option-split')+`<div class="plan-controls option-controls"><div class="annual-toolbar"><div class="annual-filters"><label class="field inline-field year-field">周期<select id="option-range">${opt('rolling','M+6（滚动12个月）',optionRange)}${opt('annual','全年',optionRange)}</select></label>${rolling?'':`<label class="field inline-field year-field">年份<select id="option-year">${years.map(year=>opt(year,`${year}年`,optionYear)).join('')}</select></label>`}${basisControl}<label class="field inline-field">维度<select id="option-dimension">${opt('','全部维度',optionDimension)}${dimensions.map(name=>opt(name,name,optionDimension)).join('')}</select></label></div><div class="sheet-meta">${status}${freshness}${unclassified?`<span>待分类维度 <strong>${unclassified}</strong></span>`:''}</div></div></div><section class="card plan-card annual-sheet option-sheet${rolling?' rolling-sheet':''}" aria-label="选配拆分计划表"><div class="table-scroll" tabindex="0" aria-label="选配拆分计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">车型 / 选配项</th><th scope="col" class="sticky-metric">${selectedBasis.includes('..')?'区间数量占比':`原表${esc(basisLabel)}占比`}</th>${headers}</tr></thead><tbody>${rows||`<tr><td class="empty-state" colspan="${fullColumns}">${selected.length?'没有可拆分的选配维度':'当前周期没有计划量'}</td></tr>`}</tbody></table></div></section>`;
+  $('#app').innerHTML=pageHeading('option-split')+`<div class="plan-controls option-controls"><div class="annual-toolbar"><div class="annual-filters"><label class="field inline-field year-field">周期<select id="option-range">${opt('rolling','M+6（滚动12个月）',optionRange)}${opt('annual','全年',optionRange)}</select></label>${rolling?'':`<label class="field inline-field year-field">年份<select id="option-year">${years.map(year=>opt(year,`${year}年`,optionYear)).join('')}</select></label>`}${basisControl}<label class="field inline-field">维度<select id="option-dimension">${opt('','全部维度',optionDimension)}${dimensions.map(name=>opt(name,name,optionDimension)).join('')}</select></label><label class="checkbox-label option-error-toggle"><input type="checkbox" id="option-only-errors"${optionOnlyErrors?' checked':''}>仅看异常</label></div><div class="sheet-meta">${status}${freshness}${unclassified?`<span>待分类维度 <strong>${unclassified}</strong></span>`:''}</div></div></div><section class="card plan-card annual-sheet option-sheet${rolling?' rolling-sheet':''}" aria-label="选配拆分计划表"><div class="table-scroll" tabindex="0" aria-label="选配拆分计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">车型 / 选配项</th><th scope="col" class="sticky-metric">${selectedBasis.includes('..')?'区间数量占比':`原表${esc(basisLabel)}占比`}</th>${headers}</tr></thead><tbody>${rows||`<tr><td class="empty-state" colspan="${fullColumns}">${selected.length?'没有可拆分的选配维度':optionOnlyErrors?'当前筛选下暂无选配异常':'当前周期没有计划量'}</td></tr>`}</tbody></table></div></section>`;
 }
 async function optionPage() {
   if(!optionMix&&!optionMixError) {

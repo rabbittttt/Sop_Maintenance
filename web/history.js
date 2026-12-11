@@ -67,10 +67,10 @@ function renderCommitteeDecision(detail){
   const versions=plans.filter(row=>{const product=byId.get(row.product_id);return product&&!product.read_only&&!isModelPlan(product);});
   const quantity=value=>value==null?'':fmt(value);
   const modelName=row=>row.model_key?committeeModelName(row.model_key):`${row.brand} · ${row.model}`;
-  const table=`<div class="table-scroll" tabindex="0" aria-label="计委车型总量"><table class="detail-table"><thead><tr><th>品牌 / 车型</th><th>目标月</th><th>计委量</th></tr></thead><tbody>${amounts.map(row=>`<tr><td>${esc(modelName(row))}</td><td>${esc(row.month)}</td><td>${quantity(row.sop)}</td></tr>`).join('')}</tbody></table></div>`;
-  const details=versions.length?`<details class="committee-version-detail"><summary>版本明细</summary><div class="table-scroll" tabindex="0" aria-label="计委版本明细"><table class="detail-table"><thead><tr><th>品牌 / 车型</th><th>版本</th><th>目标月</th><th>计委量</th></tr></thead><tbody>${versions.map(row=>{
+  const table=`<div class="table-scroll" tabindex="0" aria-label="计委车型总量"><table class="detail-table"><thead><tr><th>品牌 / 车型</th><th>目标月</th><th class="number">计委量</th></tr></thead><tbody>${amounts.map(row=>`<tr><td>${esc(modelName(row))}</td><td>${esc(row.month)}</td><td class="number">${quantity(row.sop)}</td></tr>`).join('')}</tbody></table></div>`;
+  const details=versions.length?`<details class="committee-version-detail"><summary>版本明细</summary><div class="table-scroll" tabindex="0" aria-label="计委版本明细"><table class="detail-table"><thead><tr><th>品牌 / 车型</th><th>版本</th><th>目标月</th><th class="number">计委量</th></tr></thead><tbody>${versions.map(row=>{
     const product=byId.get(row.product_id);
-    return `<tr><td>${esc(committeeModelName(modelGroupKey(product)))}</td><td>${esc(product.version)}</td><td>${esc(row.month)}</td><td>${quantity(row.sop)}</td></tr>`;
+    return `<tr><td>${esc(committeeModelName(modelGroupKey(product)))}</td><td>${esc(product.version)}</td><td>${esc(row.month)}</td><td class="number">${quantity(row.sop)}</td></tr>`;
   }).join('')}</tbody></table></div></details>`:'';
   $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail"><div class="panel-head"><div><h2>${esc(decision.period)} · ${committeeLevels[decision.level]}</h2><p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>${button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small')}</div>${table}${details}</section>`;
 }
@@ -131,13 +131,22 @@ async function historyPage(saved=null) {
   $('#app').innerHTML=pageHeading('history')+`<section class="history-archive">
     <div class="history-archive-head"><h2>快照档案</h2>
       <span class="history-backups" title="${esc(backups.directory)}">Excel备份 ${backups.ready}/${backups.total}${backups.pending?` · ${backups.pending} 份待完成`:''}
-      ${button('↻','refresh-backups','small','aria-label="刷新备份状态" title="刷新备份状态"')}</span>
+      ${button('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8a9 9 0 1 0 1 7M20 3v6h-6"/></svg>','refresh-backups','small','aria-label="刷新备份状态" title="刷新备份状态"')}</span>
       <div class="toolbar"><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled':''}>比较快照</button>
         ${button('保存临时计划快照','create-snapshot','primary small')}</div></div>${backupWarning}
     <div class="history-archive-body"><div class="history-archive-nav"><section class="card" aria-label="快照列表">
-      ${rows?`<div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
+      ${rows?`<div class="snapshot-filter"><input id="snapshot-filter" type="search" placeholder="筛选快照名称或日期" aria-label="筛选快照"></div><div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
     </section>${committeeHistory(committees.items,decisionId)}</div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
   $('#open-snapshot-comparison').onclick=openSnapshotComparison;
+  const filterInput=$('#snapshot-filter');
+  if(filterInput){
+    filterInput.oninput=()=>{
+      const term=filterInput.value.trim().toLowerCase();
+      $$('.history-archive-nav .snapshot-item').forEach(item=>{
+        item.hidden=!!term&&!item.textContent.toLowerCase().includes(term);
+      });
+    };
+  }
   if(selectedDecision){
     currentCommitteeDecision.decision=selectedDecision;
     renderCommitteeDecision(currentCommitteeDecision);return;
@@ -147,7 +156,7 @@ async function historyPage(saved=null) {
   currentSnapshot=null;
   if(snapshotId==null&&decisionId==null)return;
   const detailHost=$('#snapshot-detail');
-  detailHost.innerHTML='<div class="empty-state compact" role="status">正在读取记录明细…</div>';
+  detailHost.innerHTML='<div class="loading-state compact" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>正在读取记录明细…</span></div>';
   try{
     const detail=await api(decisionId==null?`/api/snapshots/${snapshotId}`:`/api/committee-decisions/${decisionId}`);
     if(page!=='history'||request!==activeRequest)return;
@@ -163,8 +172,8 @@ function renderSnapshot(detail) {
   const rows=snapshotRows(detail).map(plan=>{
     const product=lookup.get(plan.product_id);
     return `<tr><td>${esc(product.brand)} / ${esc(product.model)}</td><td>${esc(product.version||plan.product_id)}</td>
-      <td>${esc(plan.month)}</td><td>${plan.forecast==null?'待维护':fmt(plan.forecast)}</td><td>${plan.sop==null?'待维护':fmt(plan.sop)}</td>
-      <td>${plan.actual_receipt==null?'—':fmt(plan.actual_receipt)}</td><td>${esc(plan.owner)}</td><td>${esc(plan.reason)}</td><td>${esc(plan.notes)}</td></tr>`;
+      <td>${esc(plan.month)}</td><td class="number">${plan.forecast==null?'待维护':fmt(plan.forecast)}</td><td class="number">${plan.sop==null?'待维护':fmt(plan.sop)}</td>
+      <td class="number">${plan.actual_receipt==null?'—':fmt(plan.actual_receipt)}</td><td>${esc(plan.owner)}</td><td>${esc(plan.reason)}</td><td>${esc(plan.notes)}</td></tr>`;
   }).join('');
   const through=meta.data_through_label||meta.data_through;
   const salesDate=meta.sales_available_at_cutoff===false?'截点时暂无销量参考数据':
@@ -174,7 +183,7 @@ function renderSnapshot(detail) {
     <p>截点 ${dateText(snapshot.cutoff_at)} · 实际生成 ${dateText(snapshot.created_at)} · 历史只读</p></div>
     ${button('下载Excel备份','export-snapshot')}</div>
     <div class="table-scroll" tabindex="0" aria-label="快照计划明细"><table class="detail-table"><thead><tr>
-      <th>品牌 / 车型</th><th>版本</th><th>目标月</th><th>计划代表预测销量</th><th>SOP计划量</th><th>实际入库量</th><th>维护人</th><th>调整原因</th><th>调整说明</th>
+      <th>品牌 / 车型</th><th>版本</th><th>目标月</th><th class="number">计划代表预测销量</th><th class="number">SOP计划量</th><th class="number">实际入库量</th><th>维护人</th><th>调整原因</th><th>调整说明</th>
     </tr></thead><tbody>${rows||'<tr><td colspan="9" class="empty-state">此截点暂无计划明细</td></tr>'}</tbody></table></div>
     <div class="table-footer">${esc(salesDate)}</div></div>`;
 }
