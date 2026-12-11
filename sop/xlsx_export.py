@@ -54,7 +54,7 @@ def _subtitle(data, inline):
     if inline:
         if data["include_versions"]:
             return plan_guidance(data["include_locks"], any(p.get("read_only") for p in data.get("roundtrip", {}).get("products", [])))
-        return "单位：辆。直接填车型月计划，填写值优先；清空并导回后恢复明细汇总。新增行填品牌和车型年款。锁单无需填写，合计自动计算。"
+        return "单位：辆。直接填车型月计划，填写值优先；清空并导回后恢复明细汇总。新增行填品牌和车型年款。删行仅跳过该行。锁单无需填写，合计自动计算。"
     if data.get("roundtrip"):
         return "单位：辆。空白表示未填写，0表示明确不安排。年份总计包含全年月份；锁单行只读。"
     return "单位：辆。空白表示未填写，0表示明确不安排。年份总计包含全年月份；带“锁单”字样的行为交车锁单数。"

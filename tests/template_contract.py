@@ -1,4 +1,4 @@
-"""Visual contract captured from the synthetic pre-retirement maintenance template."""
+"""Maintenance template contract with the current Excel row-editing guidance."""
 from copy import copy
 from hashlib import sha256
 import json
@@ -42,4 +42,4 @@ HISTORICAL_TEMPLATE = {'alignment': 'df673dea0317aa1bb653ac53fd74228a7028e81f1b4
  'protection': '23fed539418126cdfa1744358698124fb190b6ec305ae5706215a171c437f8d0',
  'shape': '98d5a3d0edab91f9ee51c1ddb4b9dd3d1837322c2c9f5b7ecedeb3f670845314',
  'validations': 'b86f62214eb8b60f340c5c16718dab0157e48eb33331727c0d67fd0699f8be3b',
- 'values_and_formulas': '26d0e2acb61ef2e1441819187284d1813f516d2bea04c888fddf229c12b9d0c4'}
+ 'values_and_formulas': '39fdfba2cb21134691732d0d2d78b53e3a9b9b5539ea0870f60337c7d869d078'}

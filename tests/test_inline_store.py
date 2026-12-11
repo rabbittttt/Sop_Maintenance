@@ -97,49 +97,17 @@ class InlineStoreTest(unittest.TestCase):
         self.assertEqual(result["catalog_updated_count"], 1)
         self.assertEqual(self.store.import_workbook_plans(body)["catalog_updated_count"], 0)
 
-    def test_deleted_row_deactivates_and_retains_all_business_history(self):
-        october_clock = self.store.clock
-        self.store.clock = lambda: datetime(2026, 8, 26, 12, tzinfo=TZ)
-        self.save("2026-08", 7)
-        self.store.clock = october_clock
-        self.save("2027-12", 24)
-        before = {name: self.rows(name) for name in ("plans", "shipments", "events", "snapshots")}
-        revisions = {row["month"]: row["revision"] for row in self.store.db.execute("SELECT month,revision FROM plans WHERE product_id='a'")}
-        body = {"catalog_changes": [self.change(active=False, baseline_plan_revisions=revisions)]}
-        result = self.store.import_workbook_plans(body)
-        self.assertEqual(result["deactivated_count"], 1)
-        self.assertFalse(self.product()["active"])
-        self.assertEqual(self.product()["end_month"], "2026-09")
-        self.store.record_sales()
-        self.assertFalse(self.product()["active"])
-        for name, rows in before.items():
-            self.assertEqual(self.rows(name), rows, name)
-        repeated = self.store.import_workbook_plans(body)
-        self.assertEqual((repeated["catalog_updated_count"], repeated["deactivated_count"]), (0, 0))
-
-    def test_delete_sees_new_plan_revisions_even_outside_exported_months(self):
+    def test_import_rejects_old_retirement_proposals_even_with_conflict_choice(self):
         self.save("2026-10", 9)
-        body = {"catalog_changes": [self.change(active=False, baseline_plan_revisions={"2026-10": 1})]}
-        self.save("2027-12", 16)
-        with self.assertRaises(ConflictError) as caught:
-            self.store.import_workbook_plans(body)
-        self.assertEqual(caught.exception.conflicts[0]["reason"], "plans_changed")
-        self.assertTrue(self.product()["active"])
-        kept = self.store.import_workbook_plans({**body, "choice": "db"})
-        self.assertEqual(kept["deactivated_count"], 0)
-        result = self.store.import_workbook_plans({**body, "choice": "workbook"})
-        self.assertEqual(result["deactivated_count"], 1)
-        self.assertEqual(self.store.db.execute("SELECT sop FROM plans WHERE product_id='a' AND month='2027-12'").fetchone()[0], 16)
-
-    def test_delete_and_plan_update_or_named_reentry_are_atomic_errors(self):
-        for addition in [
-            {"changes": [{"product_id": "a", "month": "2026-08", "sop": 20, "forecast": None, "revision": 0}]},
-            {"entries": [{"brand": "问界", "model": "M5", "version": "Max", "plans": [{"month": "2026-08", "sop": 20}]}]},
-        ]:
-            with self.subTest(addition=addition), self.assertRaises(ValidationError):
-                self.store.import_workbook_plans({"catalog_changes": [self.change(active=False)], **addition})
-            self.assertTrue(self.product()["active"])
-            self.assertEqual(self.rows("plans"), [])
+        before = {key: self.rows(key) for key in ("product_catalog", "plans", "events", "catalog_versions")}
+        body = {"catalog_changes": [self.change("b", version="更新"), self.change(active=False,
+                 baseline_plan_revisions={"2026-10": 1})],
+                "changes": [{"product_id": "a", "month": "2026-11", "sop": 3, "forecast": None, "revision": 0}]}
+        for choice in (None, "db", "workbook"):
+            with self.subTest(choice=choice), self.assertRaisesRegex(ValidationError, "车型设置"):
+                self.store.import_workbook_plans({**body, "choice": choice})
+            for key, rows in before.items():
+                self.assertEqual(self.rows(key), rows, key)
 
     def test_invalid_plan_rolls_back_catalog_edits(self):
         with self.assertRaises(ValidationError):

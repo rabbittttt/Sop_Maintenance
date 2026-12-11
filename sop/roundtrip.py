@@ -600,7 +600,7 @@ class PlanRoundtrip:
                           for plan in entry["plans"] if plan["sop"] is not None and plan["month"] < current)
             receipt = None
             if skip_history:
-                # A quantity-only import must not rename or deactivate catalog rows from an old file.
+                # A quantity-only import must not rename catalog rows from an old file.
                 values = {key: value for key, value in values.items() if exported["baseline"][key]["month"] >= current}
                 entries = _entries_from_month(entries, current)
                 exported["_model_entries"] = _entries_from_month(exported.get("_model_entries", []), current, changed_only=True)
@@ -659,14 +659,18 @@ class PlanRoundtrip:
             catalog = {p["id"]: p for p in self.store.read_sales(include_excluded=True)["products"]}
             if exported.get("manifest") is not None:
                 previous = self.store.db.execute("SELECT payload FROM plan_download_entry_imports WHERE token=?", (token,)).fetchone()
-                accepted_entries = json.loads(previous["payload"]) if previous else {}
-                supplied_names = {json.dumps(catalog_name_key(entry), ensure_ascii=False, separators=(",", ":"))
-                                  for entry in [*entries, *exported.get("_model_entries", [])]}
-                if set(accepted_entries) - supplied_names and supplied_names - set(accepted_entries):
-                    raise ValidationError("此文件的新增行已导入过，旧副本中无法安全识别这些行的再次更名。请重新导出最新明细，再更名或删除。")
-                for name in supplied_names & set(accepted_entries):
+                tracked = json.loads(previous["payload"]) if previous else {}
+                accepted_entries = {tuple(json.loads(key)): pid for key, pid in tracked.items()}
+                supplied_names = {catalog_name_key(entry) for entry in [*entries, *exported.get("_model_entries", [])]}
+                # A different model/year is a new identity. Within the same model,
+                # unnumbered version rows can still be ambiguous after a rename.
+                missing_models = {name[:2] for name in accepted_entries.keys() - supplied_names}
+                added_models = {name[:2] for name in supplied_names - accepted_entries.keys()}
+                if missing_models & added_models:
+                    raise ValidationError("同一车型先前新增的版本行无法确认是否更名。请重新导出最新明细后再更名。")
+                for name in supplied_names & accepted_entries.keys():
                     product = catalog.get(accepted_entries[name])
-                    if product is None or json.dumps(catalog_name_key(product), ensure_ascii=False, separators=(",", ":")) != name:
+                    if product is None or catalog_name_key(product) != name:
                         raise ValidationError("此文件以前新增的版本已在网页改名或合并。请重新导出最新明细，避免重复建立版本。")
             # A model row without an override at export time may now have a
             # total created by a previous import or a concurrent web edit.
@@ -737,5 +741,5 @@ class PlanRoundtrip:
                     "catalog_updated": result.get("catalog_updated_count", 0),
                     "deactivated": result.get("deactivated_count", 0)}
         if exported.get("manifest") is not None and result["created_count"]:
-            response["warning"] = "新增版本已保存；后续更名或删除这些新增行时，请先重新导出最新明细。"
+            response["warning"] = "新增行已保存。如需为这些行改名，请先重新导出最新表格。"
         return response

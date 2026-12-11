@@ -61,7 +61,7 @@ def import_model_table(store, entries, *, choice, actor, fingerprint, before_com
             if month > end:
                 raise ValidationError(f"{month}已超出当前开放计划范围。")
             if group and month >= current and not any(p.get("active", True) and not p.get("read_only") for p in group):
-                raise ValidationError("该车型已停用，请先在网页维护中启用后填写当前或未来计划。")
+                raise ValidationError("该车型已停用，请先在车型设置中恢复启用后填写当前或未来计划。")
             row = store.db.execute("SELECT * FROM plans WHERE product_id=? AND month=?", (product["id"], month)).fetchone() if product else None
             previous = dict(row) if row else {}
             database = previous.get("sop")

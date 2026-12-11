@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 import openpyxl
 
+from sop.plan_scope import is_model_plan
 from sop.roundtrip import PlanRoundtrip
 from sop.export import PlanExport
 from sop.store import SOPStore, TZ, ValidationError
@@ -160,17 +161,21 @@ class InlineRoundtripTest(unittest.TestCase):
         self.export()
         self.row("a")[2:4] = ["2027款 改名版", 11]
         self.grid.remove(self.row("b"))
-        self.grid.insert(5, ["新品牌", "新车型", "新版本", 0, None, None, None, None, None])
+        self.grid.insert(5, ["新品牌", "新车型 2027款", None, 85, None, None, None, None, None])
         result = self.apply()
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["created"], 1)
-        self.assertEqual(result["deactivated"], 1)
+        self.assertEqual(result["deactivated"], 0)
+        added = next(p for p in self.store.read_sales()["products"] if p["brand"] == "新品牌")
+        self.assertTrue(is_model_plan(added))
+        self.assertEqual(self.quantity(added["id"], "2026-10"), 85)
+        self.assertEqual(self.apply()["created"], 0)
         self.assertEqual(self.product("a")["version"], "改名版")
-        self.assertFalse(self.product("b")["active"])
+        self.assertTrue(self.product("b")["active"])
         self.assertEqual(self.quantity("b", "2026-12"), 20)
         self.assertEqual(self.quantity("a", "2026-10"), 11)
         self.assertTrue(self.service.import_content(self.original)["ok"])
-        self.assertFalse(self.product("b")["active"])
+        self.assertTrue(self.product("b")["active"])
         self.assertEqual(self.product("a")["version"], "改名版")
 
     def test_copy_row_new_name_gets_new_id_and_duplicate_ambiguity_rejected(self):
@@ -186,6 +191,22 @@ class InlineRoundtripTest(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self.apply()
 
+    def test_copy_version_row_with_new_model_and_blank_version_creates_model_total(self):
+        self.export()
+        added = copy.deepcopy(self.row("a"))
+        added[1:4] = ["M 2027款", None, 6]
+        self.grid.insert(5, added)
+        result = self.apply()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["created"], 1)
+        product = next(p for p in self.store.read_sales()["products"] if p["model"] == "M 2027款")
+        self.assertTrue(is_model_plan(product))
+        self.assertEqual(self.quantity(product["id"], "2026-10"), 6)
+        self.assertEqual(self.apply()["created"], 0)
+        self.grid.remove(next(row for row in self.grid if row != added and len(row) > 8 and row[8] == "plan:a"))
+        with self.assertRaisesRegex(ValidationError, "保留原行"):
+            self.apply()
+
     def test_plain_pasted_existing_labels_keep_identity(self):
         self.export()
         self.row("a")[6:] = [None, None, None]
@@ -195,16 +216,14 @@ class InlineRoundtripTest(unittest.TestCase):
         self.assertEqual(result["deactivated"], 0)
         self.assertEqual(self.quantity("b", "2026-12"), 25)
 
-    def test_delete_conflicts_with_later_web_plan_and_preserves_history(self):
+    def test_omitted_version_keeps_concurrent_web_plan(self):
         self.export()
         self.grid.remove(self.row("b"))
         self.save("b", "2026-12", 30)
-        blocked = self.apply()
-        self.assertFalse(blocked["ok"])
+        result = self.apply()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["imported"], result["deactivated"]), (0, 0))
         self.assertTrue(self.product("b")["active"])
-        selected = self.apply("workbook")
-        self.assertTrue(selected["ok"])
-        self.assertFalse(self.product("b")["active"])
         self.assertEqual(self.quantity("b", "2026-12"), 30)
 
     def test_catalog_conflict_is_atomic_with_plan_edits(self):
@@ -234,11 +253,11 @@ class InlineRoundtripTest(unittest.TestCase):
                 self.apply()
             self.assertEqual(self.quantity("a", "2026-10"), 10)
 
-    def test_partial_scope_deletion_only_deactivates_exported_product(self):
+    def test_omitting_all_plan_rows_in_partial_export_is_a_noop(self):
         self.export(selected=("a",))
         self.grid.remove(self.row("a"))
         self.assertTrue(self.apply()["ok"])
-        self.assertFalse(self.product("a")["active"])
+        self.assertTrue(self.product("a")["active"])
         self.assertTrue(self.product("b")["active"])
 
     def test_imported_new_row_cannot_be_renamed_again_without_fresh_identity(self):
@@ -344,7 +363,7 @@ class InlineRoundtripTest(unittest.TestCase):
         result = self.apply()
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["created"], 1)
-        self.assertEqual(result["deactivated"], 1)
+        self.assertEqual(result["deactivated"], 0)
         self.assertEqual(self.product("a")["version"], "直接改名")
         self.assertEqual(self.quantity("a", "2026-10"), 31)
         self.assertEqual(self.quantity("b", "2026-12"), 20)

@@ -150,7 +150,7 @@ async function main() {
     if(!viewsByAccount.has(sessionAccount))viewsByAccount.set(sessionAccount,{views:[],active:''});
     return viewsByAccount.get(sessionAccount);
   };
-  const apiPaths=[];
+  const apiPaths=[],catalogRequests=[];
   const completed=new Map();
   const browser=await chromium.launch({headless:true,channel:'msedge'});
   let page;
@@ -235,6 +235,14 @@ async function main() {
         state=fixture(route.request().postDataJSON().generation_mode);
         return route.fulfill({json:{ok:true,settings:state.settings}});
       }
+      if(url.pathname==='/api/products'){
+        const request=route.request().postDataJSON();catalogRequests.push(request);
+        for(const change of request.changes){
+          const product=state.products.find(p=>p.id===change.id);
+          product.active=change.active;product.revision++;
+        }
+        return route.fulfill({json:{ok:true}});
+      }
       if(url.pathname==='/api/plans/batch-edit') {
         const request=route.request().postDataJSON();savedRequests.push(request);
         if(failure)return route.fulfill({status:409,json:{error:failure}});
@@ -302,6 +310,8 @@ async function main() {
     if(process.argv.includes('--check-model-admin')){
       const key='享界|S9 2026款';
       for(const width of [1440,390]){
+        state=fixture();state.products.push({...state.products.find(p=>p.id==='b'),id:'inactive',version:'已停产',active:false});
+        state.plans.push({product_id:'a',month:'2027-12',sop:17,revision:7});
         await page.setViewportSize({width,height:900});
         await page.locator('[data-action="bulk-plan"]').waitFor();
         for(const admin of [false,true]){
@@ -311,36 +321,57 @@ async function main() {
           await page.waitForFunction(expected=>!startupRequest && access.canManageModels===expected,admin,{timeout:5000});
           assert.equal(apiPaths.filter(path=>path==='/api/session').length,previousSessionCount+1);
           await page.locator('[data-action="bulk-plan"]').click();
-          const remove=page.locator(`[data-grid-remove-model="${key}"]`);
           const rename=page.locator(`[data-grid-group="${key}"][data-grid-group-field="model"]`);
           const sessionsWhileEditing=apiPaths.filter(path=>path==='/api/session').length;
           assert.equal(await page.locator('#refresh-btn').isVisible(),false);
           await page.locator('#refresh-btn').evaluate(button=>button.click());
           assert.equal(apiPaths.filter(path=>path==='/api/session').length,sessionsWhileEditing);
-          assert.equal(await remove.count(),admin?1:0);
+          assert.equal(await page.locator('[data-grid-remove-model],[data-grid-remove]').count(),0);
           assert.equal(await rename.count(),admin?1:0);
           assert.equal(await page.locator(`[data-grid-anchor="${key}"]`).isEnabled(),true);
+          await page.locator('[data-action="grid-cancel"]').click();
+          await page.getByRole('button',{name:'车型设置',exact:true}).click();
+          const catalog=page.locator('#catalog-manager');
+          if(!admin){
+            await catalog.locator('[data-catalog-edit="old"]').click();
+            assert.equal(await page.locator('#catalog-active').isDisabled(),true);
+            await page.getByRole('button',{name:'返回目录'}).click();
+            await catalog.locator('[data-catalog-edit="x"]').click();
+            await page.locator('#catalog-active').selectOption('inactive');
+            await page.locator('#catalog-form button[type=submit]').click();
+            await catalog.waitFor();
+            assert.deepEqual(catalogRequests.at(-1).changes.map(c=>[c.id,c.active,c.plan_revisions]),[['x',false,{'2026-10':1}]]);
+            assert.equal(state.products.find(p=>p.id==='x2').active,true);
+          }
+          await catalog.locator('#catalog-search').fill('Ultra');
+          assert.equal(await catalog.locator('tbody tr').count(),1);
+          const retire=catalog.getByRole('button',{name:'停用车型 享界 S9 2026款'});
+          assert.equal(await retire.count(),admin?1:0);
           if(admin){
-            await remove.click();
-            const dialog=page.locator('#retire-model-form');
-            assert.match(await dialog.innerText(),/享界 S9 2026款/);
-            await dialog.getByRole('button',{name:'取消'}).click();
-            assert.equal(await rename.isEnabled(),true);
-            await remove.click();
-            await dialog.getByRole('button',{name:'确认删除'}).click();
-            assert.equal(await rename.isEnabled(),false);
-            assert.deepEqual(await page.evaluate(()=>gridPayload().catalog_changes.filter(change=>change.active===false).map(change=>change.id).sort()),['a','b']);
-            assert.deepEqual(await page.evaluate(()=>gridPayload().model_groups.map(group=>group.sort())),[['a','b']]);
-            await remove.click(); // undo before saving
-            assert.equal(await rename.isEnabled(),true);
-            assert.equal(await page.evaluate(()=>gridPayload().catalog_changes.length),0);
+            const before=catalogRequests.length;
+            await retire.click();
+            const confirm=page.locator('#retire-catalog-model');
+            assert.match(await confirm.innerText(),/享界 S9 2026款/);
+            await confirm.getByRole('button',{name:'取消'}).click();
+            assert.equal(catalogRequests.length,before);
+            await catalog.locator('#catalog-search').fill('Ultra');
+            await retire.click();
+            await confirm.getByRole('button',{name:'确认停用'}).click();
+            await catalog.waitFor();
+            assert.deepEqual(catalogRequests.at(-1).model_groups.map(group=>group.sort()),[['a','b','inactive']]);
+            assert.deepEqual(catalogRequests.at(-1).changes.map(c=>c.id).sort(),['a','b','inactive']);
+            const hidden=catalogRequests.at(-1).changes.find(c=>c.id==='a');
+            assert.equal(hidden.plan_revisions['2027-12'],7);
+            assert.ok(catalogRequests.at(-1).changes.every(c=>c.active===false&&c.revision===1));
+            assert.equal(state.products.find(p=>p.id==='old').active,true);
+            assert.equal(await retire.count(),0);
           }
           assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-          await page.locator('[data-action="grid-cancel"]').click();
+          await catalog.getByRole('button',{name:'关闭',exact:true}).click();
         }
       }
       assert.deepEqual(errors,[]);
-      console.log('PASS: desktop/narrow model-admin controls, retirement confirmation and undo; member controls remain scoped.');
+      console.log('PASS: desktop/narrow model-admin controls, catalog retirement confirmation and cancellation; member controls remain scoped.');
       return;
     }
     if(process.argv.includes('--check-snapshot-comparison')){
@@ -390,7 +421,7 @@ async function main() {
     assert.equal(sourceText,'智界 R7 2026款 · 原始配置');
     assert.equal(await r7.getByRole('cell').nth(1).innerText(),'Pro');
     assert.equal(await r7.getByRole('cell').nth(2).innerText(),'使用中');
-    const singleLine=await r7.evaluate(row=>Array.from(row.cells).every(cell=>{
+    const singleLine=await r7.evaluate(row=>Array.from(row.cells).filter(cell=>!cell.hasAttribute('rowspan')).every(cell=>{
       const range=document.createRange();
       range.selectNodeContents(cell);
       const rects=Array.from(range.getClientRects()).filter(rect=>rect.width && rect.height);
@@ -471,11 +502,7 @@ async function main() {
     assert.equal(await cell('x','2026-10').getAttribute('aria-invalid'),'true');
     assert.equal(savedRequests.length,0,'Invalid input must not be submitted');
     await cell('x','2026-10').fill('20');
-    await page.locator('[data-grid-remove="old"]').click();
-    assert.match(await page.locator('[data-grid-remove="old"]').innerText(),/撤销/);
-    await page.locator('[data-grid-remove="old"]').click();
-    assert.match(await page.locator('[data-grid-remove="old"]').innerText(),/删除/);
-    await page.locator('[data-grid-remove="old"]').click();
+    assert.equal(await page.locator('[data-grid-remove="old"]').count(),0);
     await page.locator('[data-grid-id="b"][data-grid-field="version"]').fill('Ultra改名');
     await page.locator('[data-grid-anchor="享界|S9 2026款"]').click();
     const newId=await page.locator('[data-new-row]').last().getAttribute('data-new-row');
@@ -500,7 +527,7 @@ async function main() {
     const payload=savedRequests.at(-1);
     assert.ok(payload.changes.some(c=>c.product_id==='a'&&c.month==='2026-10'&&c.sop===0));
     assert.ok(payload.changes.some(c=>c.product_id==='a'&&c.month==='2026-11'&&c.sop===null));
-    assert.ok(payload.catalog_changes.some(c=>c.id==='old'&&c.active===false&&c.plan_revisions['2026-10']===1));
+    assert.ok(payload.catalog_changes.every(c=>c.active!==false));
     assert.ok(payload.catalog_changes.some(c=>c.id==='b'&&c.version==='Ultra改名'));
     assert.equal(payload.entries[0].plans[0].sop,5);
     failure='';loseResponse=true;
@@ -513,11 +540,13 @@ async function main() {
     assert.equal(savedRequests.at(-1).request_id,uncertainId);
     assert.equal(state.products.filter(p=>p.id.startsWith('created-')).length,createdCount);
     assert.equal(await page.locator('#grid-owner').count(),0);
-    assert.equal(await page.locator('[data-version="old"]').count(),0,'Deleted row is hidden after saving');
+    await ensureVersionsExpanded();
+    assert.ok(await page.locator('[data-version="old"]').count()>0);
+    await page.locator('[data-hide-level="version"][data-hide-id="old"]').first().click();
     await page.reload();
     await page.locator('[data-action="bulk-plan"]').waitFor();
     await ensureVersionsExpanded();
-    assert.equal(await page.locator('[data-version="old"]').count(),0,'Deleted row stays hidden after page reload');
+    assert.equal(await page.locator('[data-version="old"]').count(),0,'Explicitly hidden row stays hidden after page reload');
     console.log('PASS: draft editing, validation, conflict recovery and uncertain-response retry.');
 
     // Cancel never writes; draft row removal affects only that new row.
@@ -564,8 +593,8 @@ async function main() {
     await click('rows-restore');
     assert.ok(await page.locator('[data-version="a"]').count()>0);
     assert.ok(await page.locator('[data-version="x"]').count()>0);
-    assert.ok(await page.locator('[data-version="old"]').count()>0,'Restoring hidden rows reveals preserved inactive history');
-    assert.equal(state.products.find(p=>p.id==='old').active,false,'Restoring visibility must not reactivate the product');
+    assert.ok(await page.locator('[data-version="old"]').count()>0,'Restoring hidden rows reveals their history');
+    assert.equal(state.products.find(p=>p.id==='old').active,true,'Hiding must preserve product status');
     const selectReply=waitForViewWrite();
     await page.locator('#saved-table-view').selectOption({label:'重点车型'});
     assert.ok((await selectReply).ok());
@@ -703,7 +732,7 @@ async function main() {
     const inlineId=await page.locator('[data-new-row]').last().getAttribute('data-new-row');
     await page.locator(`[data-grid-id="${inlineId}"][data-grid-field="version"]`).fill('新增Plus');
     await cell(inlineId,'2026-10').fill('25');
-    assert.ok(await page.getByRole('button',{name:'删除车型',exact:true}).count()>0);
+    assert.equal(await page.getByRole('button',{name:'删除车型',exact:true}).count(),0);
     assert.equal(await cell('a','2026-10').isEnabled(),true);
     await page.locator(`[data-expand="${groupId}"]`).click();
     assert.equal(await page.locator('[data-version="a"]').count(),0);
@@ -718,11 +747,7 @@ async function main() {
     await ensureVersionsExpanded();
     const renamedModel='享界|S9 更新 2026款';
     await page.locator(`[data-hide-level="version"][data-hide-id="created-${inlineId}"]`).first().click();
-    await page.locator('[data-action="bulk-plan"]').click();
-    await page.locator('[data-grid-remove="a"]').click();
-    await click('grid-save');
-    await page.locator('#grid-owner').waitFor({state:'detached'});
-    assert.deepEqual(savedRequests.at(-1).catalog_changes.map(c=>[c.id,c.active]),[['a',false]],'Removing a version only deactivates that version');
+    await page.locator('[data-hide-level="version"][data-hide-id="a"]').first().click();
     assert.equal(await page.locator(`[data-hide-level="model"][data-hide-id="${renamedModel}"]`).count(),1);
     const restoredModelToggle=page.locator('[data-expand="享界|S9 更新 2026款"]');
     assert.equal(await restoredModelToggle.count(),0,'The model stays visible even when all versions are hidden');
@@ -735,7 +760,7 @@ async function main() {
     await page.locator('#restore-hidden-row').selectOption(versionKey);
     assert.equal(await restoredModelToggle.count(),1,'Restoring a version makes the model expandable again');
     assert.deepEqual(await modelTypography(),leafStyle,'Adding a disclosure preserves text alignment and typography');
-    assert.equal(state.products.find(p=>p.id==='a').active,false,'Restoring visibility does not reactivate the version');
+    assert.equal(state.products.find(p=>p.id==='a').active,true,'Hiding and restoring preserves status');
     console.log('PASS: one inline editing path, model rename with no model delete button, hidden members, year isolation and single-row restore.');
 
     // A new installation with no catalog or maintenance Excel can add its first row directly.
@@ -775,7 +800,7 @@ async function main() {
     await hideBrand.waitFor({state:'detached'});
     await touchPage.close();
     assert.deepEqual(errors,[]);
-    console.log(`PASS (${origin}): direct webpage maintenance without Excel, empty-catalog creation, in-table editing, zero/blank, add/delete/undo/cancel, failure recovery, idempotent retry, draft guards, persistent hidden rows/totals, named view reload and readonly summary.`);
+    console.log(`PASS (${origin}): direct webpage maintenance without Excel, empty-catalog creation, in-table editing, zero/blank, add/discard/cancel, failure recovery, idempotent retry, draft guards, persistent hidden rows/totals, named view reload and readonly summary.`);
   } catch(error) {
     if(page)await page.screenshot({path:path.join(out,'failure.png'),fullPage:true}).catch(()=>{});
     throw error;

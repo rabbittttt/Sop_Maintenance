@@ -10,7 +10,7 @@ from sop.plan_scope import generation_model_groups
 from sop.xlsx_export import write_export_workbook
 from sop.store import ValidationError
 from tests import test_grid_batch as grid
-from tests.xlsx_edits import edit_cell
+from tests.xlsx_edits import change_rows, edit_cell
 
 
 class SummaryHierarchyExcelTest(unittest.TestCase):
@@ -79,6 +79,28 @@ class SummaryHierarchyExcelTest(unittest.TestCase):
         self.assertTrue(service.import_content(path.read_bytes())["ok"])
         raw = self.store.db.execute("SELECT sop FROM plans WHERE product_id=?", (parent["id"],)).fetchall()
         self.assertTrue(not raw or all(row["sop"] is None for row in raw))
+
+    def test_omitting_complete_summary_block_only_imports_remaining_model(self):
+        parent = self.parent()
+        service, path, _, _ = self.export()
+        address = self.input_address(path, "c")
+        edit_cell(path, address, 67)
+        book = openpyxl.load_workbook(path, read_only=True)
+        try:
+            last = book["SOP计划"].max_row
+        finally:
+            book.close()
+        kept = int(address[1:])
+        for row in range(last, 4, -1):
+            if row != kept:
+                change_rows(path, row, delete=True)
+        result = service.import_content(path.read_bytes(), actor="member", can_manage_models=False)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["imported"], result["deactivated"]), (1, 0))
+        amounts = dict(self.store.db.execute("SELECT product_id, sop FROM plans WHERE month='2026-10'"))
+        self.assertEqual((amounts["a"], amounts["b"], amounts["c"]), (10, 20, 67))
+        self.assertIsNone(amounts.get(parent["id"]))
+        self.assertTrue(all(p["active"] for p in self.products_and_plans()[0]))
 
     def test_export_retired_member_only_when_requested_and_recompute_summary(self):
         service = PlanRoundtrip(self.store)
@@ -151,9 +173,13 @@ class SummaryHierarchyExcelTest(unittest.TestCase):
         self.assertEqual(self.store.db.execute("SELECT sop FROM plans WHERE product_id=? AND month='2026-10'", (parent["id"],)).fetchone()[0], 77)
 
 
-    def test_parent_identity_cannot_be_deleted_but_member_plan_is_editable(self):
+    def test_omitting_parent_keeps_its_override_while_member_plan_is_editable(self):
         parent = self.parent()
         service, path, _, _ = self.export()
+        edit_cell(path, self.input_address(path, parent["id"]), 51)
+        self.assertTrue(service.import_content(path.read_bytes())["ok"])
+        service, path, _, _ = self.export()
+        edit_cell(path, self.input_address(path, "a"), 22)
         book = openpyxl.load_workbook(path)
         try:
             sheet = book["SOP计划"]
@@ -164,8 +190,12 @@ class SummaryHierarchyExcelTest(unittest.TestCase):
             book.save(path)
         finally:
             book.close()
-        with self.assertRaisesRegex(ValidationError, "不能删除"):
-            service.import_content(path.read_bytes())
+        result = service.import_content(path.read_bytes(), actor="member", can_manage_models=False)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["imported"], result["deactivated"]), (1, 0))
+        self.assertEqual(self.parent()["id"], parent["id"])
+        amounts = dict(self.store.db.execute("SELECT product_id, sop FROM plans WHERE month='2026-10'"))
+        self.assertEqual((amounts[parent["id"]], amounts["a"], amounts["b"]), (51, 22, 20))
 
 
 if __name__ == "__main__":

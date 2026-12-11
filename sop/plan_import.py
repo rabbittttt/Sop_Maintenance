@@ -43,8 +43,7 @@ def import_workbook_plans(store, body, *, before_commit=None, can_manage_models=
             if before_commit is not None:
                 before_commit()
             model_baseline = store._model_catalog_baseline(can_manage_models, catalog_changes)
-            catalog_updated, deactivated = store._merge_workbook_catalog(
-                catalog_changes, choice, current_stamp, current_month)
+            catalog_updated = store._merge_workbook_catalog(catalog_changes, choice, current_stamp)
             names = {}
             for product in store._catalog_items():
                 names.setdefault(catalog_name_key(product), []).append(product)
@@ -123,13 +122,9 @@ def import_workbook_plans(store, body, *, before_commit=None, can_manage_models=
                 key = (change.get("product_id"), change.get("month"))
                 if key in ordinary:
                     raise ValidationError("同一次保存包含重复记录。")
-                if key[0] in deactivated:
-                    raise ValidationError("同一次导入不能同时删除版本行并修改该版本计划，请分开处理。")
                 ordinary[key] = change
             combined, conflicts = list(changes), []
             for (pid, month), (value, baseline, index) in proposed.items():
-                if pid in deactivated:
-                    raise ValidationError("同一次导入不能同时删除版本行并修改该版本计划，请分开处理。")
                 key = (pid, month)
                 if key in ordinary:
                     if ordinary[key].get("sop") != value:
@@ -192,4 +187,4 @@ def import_workbook_plans(store, body, *, before_commit=None, can_manage_models=
             raise
         return {"ok": True, "items": saved, "saved_count": len(saved),
                 "products": products, "created_count": len(created),
-                "catalog_updated_count": len(catalog_updated), "deactivated_count": len(deactivated)}
+                "catalog_updated_count": len(catalog_updated), "deactivated_count": 0}

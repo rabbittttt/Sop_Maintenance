@@ -194,14 +194,15 @@ def parse_inline_sheet(sheet, manifest):
             normalized = text_field(raw, label, 200)
             if field == "version":
                 normalized = display_version(normalized, "")
-                if not normalized and original is None:
+                if not normalized and (original is None or labels[2] is None):
                     normalized = MODEL_PLAN_LABEL
             if not normalized:
-                raise ValidationError(f"第 {number} 行请完整填写品牌、车型和版本；减少版本请删除整条明细行。")
+                raise ValidationError(f"第 {number} 行缺少品牌、车型或原有版本名称。")
             parsed_labels[field] = normalized
         if original is not None and is_model_plan(products[pid]) and parsed_labels["version"] != MODEL_PLAN_LABEL:
             raise ValidationError("车型总量行的版本标识请保留；需要分版本时请新增版本行。")
-        candidate = {"number": number, "row": row, "labels": parsed_labels}
+        candidate = {"number": number, "row": row, "labels": parsed_labels,
+                     "copied_without_version": original is not None and labels[2] is None}
         if original is not None and products[pid].get("identity_read_only") and catalog_name_key(parsed_labels) != catalog_name_key(products[pid]):
             raise ValidationError("汇总父车型名称由共享规则管理，请只修改其计划量。")
         if original is not None and products[pid].get("read_only") and catalog_name_key(parsed_labels) != catalog_name_key(products[pid]):
@@ -225,6 +226,8 @@ def parse_inline_sheet(sheet, manifest):
     retained = {}
     for pid, matches in candidates.items():
         if len(matches) == 1:
+            if matches[0]["copied_without_version"]:
+                raise ValidationError("复制明细行新增无版本车型时请保留原行，或插入空白行填写新车型。")
             retained[pid] = matches[0]
             continue
         unchanged = [r for r in matches if catalog_name_key(r["labels"]) == catalog_name_key(products[pid])]
@@ -237,24 +240,12 @@ def parse_inline_sheet(sheet, manifest):
             raw = _input_quantity(value(row, col["column"]), sheet, number, col["column"], "锁单参考", col["month"])
             if raw != _blank(original.get("values", {}).get(col["month"])):
                 raise ValidationError(f"第 {number} 行是锁单参考数，不能修改；请只修改 SOP 计划行。")
-    values, entries, catalog_changes, catalog_values = [], [], [], {}
-    for pid, product in products.items():
-        candidate = retained.get(pid)
+    values, entries, catalog_changes = [], [], []
+    for pid, candidate in retained.items():
+        product = products[pid]
         baseline = {field: product.get(field) for field in ("brand", "model", "version", "active", "revision")}
         baseline["active"] = product.get("active", True)
-        if candidate is None:
-            if product.get("identity_read_only"):
-                raise ValidationError("汇总父车型总量行由共享规则管理，不能删除；可清空计划量恢复单代际汇总。")
-            if product.get("read_only"):
-                raise ValidationError("自动汇总代际行不能删除；请切换单代际维护或调整共享汇总规则。")
-            catalog_values[pid] = {field: baseline[field] for field in ("brand", "model", "version", "active")}
-            catalog_values[pid]["active"] = False
-            if baseline["active"]:
-                catalog_changes.append({"id": pid, "baseline": baseline, "active": False,
-                                        "baseline_plan_revisions": manifest.get("plan_revisions_by_product", {}).get(pid, {})})
-            continue
         labels = candidate["labels"]
-        catalog_values[pid] = {**labels, "active": baseline["active"]}
         changes = {field: labels[field] for field in labels if labels[field] != baseline[field]}
         if changes:
             if product.get("read_only"):
@@ -285,7 +276,7 @@ def parse_inline_sheet(sheet, manifest):
         entries.append({**candidate["labels"], "plans": plans,
                         **({"parent_generation": candidate["parent_generation"]} if candidate.get("parent_generation") else {})})
     return {"values": values, "entries": entries, "catalog_changes": catalog_changes,
-            "catalog_values": catalog_values, "removed_ids": sorted(set(products) - set(retained))}
+            "removed_ids": sorted(set(products) - set(retained))}
 
 
 def parse_model_input_sheet(sheet, manifest, *, receipt_cutoff=""):
@@ -330,7 +321,7 @@ def parse_model_input_sheet(sheet, manifest, *, receipt_cutoff=""):
     months = [col for col in manifest["columns"] if col["kind"] == "month"]
     allowed_new = set(manifest["manual_editable_months"])
     existing_names = {catalog_name_key({**item, "version": MODEL_PLAN_LABEL}) for item in inputs.values()}
-    seen, new_names = set(), set()
+    seen, new_names, copied_inputs = set(), set(), set()
     values, entries, model_entries = [], [], []
     for number, row in enumerate(rows[4:], 5):
         if all(_blank(v) is None for v in row):
@@ -339,18 +330,26 @@ def parse_model_input_sheet(sheet, manifest, *, receipt_cutoff=""):
         original = originals.get(key) if isinstance(key, str) else None
         if key is not None and original is None:
             raise ValidationError(f"第 {number} 行的隐藏行标识无法识别，请保留原始标识或插入空白行新增车型。")
+        if original is not None and (pid != original.get("product_id") or kind != original["kind"]):
+            raise ValidationError(f"第 {number} 行的隐藏车型标识与原始行类型不一致。")
+        brand, model = label(number, row, 1), label(number, row, 2)
+        if key is None or key in inputs:
+            if any((number, c) in formulas or merged.get((number, c), (None, False))[1] for c in (1, 2)):
+                raise ValidationError(f"第 {number} 行的品牌和车型名称不能填写公式。")
+        if key in inputs:
+            item = inputs[key]
+            if brand is None and original["labels"][0] is None:
+                brand = item["brand"]
+            if brand != item["brand"] or model != _blank(original["labels"][1]):
+                # A copied plan row with a new name has no authority over the
+                # original ID. Accept it only if the original row also remains.
+                copied_inputs.add(key)
+                original = None
         if original is not None:
-            if key in seen or pid != original.get("product_id") or kind != original["kind"]:
-                raise ValidationError(f"第 {number} 行的隐藏行标识被复制或改动，请保留每条原始行。")
+            if key in seen:
+                raise ValidationError(f"第 {number} 行保留了重复的原始车型标识和名称。")
             seen.add(key)
             if key in inputs:
-                item = inputs[key]
-                brand = label(number, row, 1)
-                if brand is None and original.get("labels", [None])[0] is None:
-                    brand = item["brand"]
-                if (brand != item["brand"] or value(row, 2) != _blank(original["labels"][1])
-                        or any((number, c) in formulas or merged.get((number, c), (None, False))[1] for c in (1, 2))):
-                    raise ValidationError("车型汇总表暂不支持修改已有车型名称，请在网页维护中改名后重新导出；汇总车型名称由共享规则管理。")
                 allowed = set(item["editable_months"])
                 changed = []
                 for col in months:
@@ -382,12 +381,11 @@ def parse_model_input_sheet(sheet, manifest, *, receipt_cutoff=""):
                     if any(value(row, col["column"]) is not None for col in manifest["columns"] if col["kind"] == "year_total"):
                         raise ValidationError("锁单参考行不能填写年度 SOP 计划量。")
             continue
-        if pid is not None or kind not in (None, "model_total"):
+        if key is None and (pid is not None or kind not in (None, "model_total")):
             raise ValidationError(f"第 {number} 行缺少可信车型标识，请插入空白行新增车型。")
-        labels = {field: text_field(label(number, row, column), title, 200)
-                  for field, title, column in (("brand", "品牌", 1), ("model", "车型", 2))}
-        if any((number, c) in formulas or merged.get((number, c), (None, False))[1] for c in (1, 2)):
-            raise ValidationError("新增车型的品牌和车型名称不能填写公式。")
+        labels = {"brand": text_field(brand, "品牌", 200), "model": text_field(model, "车型", 200)}
+        if key is not None:
+            labels["model"] = re.sub(r"\s+合计$", "", labels["model"])
         if not any(labels.values()) and not any(value(row, col["column"]) is not None for col in months):
             continue
         if not all(labels.values()):
@@ -410,24 +408,7 @@ def parse_model_input_sheet(sheet, manifest, *, receipt_cutoff=""):
             else:
                 plans.append({"month": month, "sop": amount, "baseline_sop": None})
         entries.append({**labels, "plans": plans})
-    missing = originals.keys() - seen
-    products = {product["id"]: product for product in manifest["products"]}
-    catalog_changes = []
-    removed_model_rows = {originals[key]["row"] for key in missing if key in inputs}
-    for key in sorted(missing):
-        if key not in inputs:
-            reference = originals[key]
-            # A model lock row immediately precedes its plan row in the export.
-            if (reference["kind"] == "model_total" and reference.get("metric") == "锁单数"
-                    and reference["row"] + 1 in removed_model_rows):
-                continue
-            raise ValidationError("请保留品牌合计、总计和其他汇总行；停用车型请删除车型计划行。")
-        for pid in inputs[key]["member_product_ids"]:
-            product = products[pid]
-            if product.get("identity_read_only") or product.get("read_only") or product.get("summary_generation"):
-                raise ValidationError("汇总父车型由车型配置的代际规则管理。停用单代际请删除对应的单代际计划行。")
-            if product.get("active", True):
-                catalog_changes.append({"id": pid, "baseline": {"active": True}, "active": False,
-                                        "baseline_plan_revisions": manifest["plan_revisions_by_product"].get(pid, {})})
+    if copied_inputs - seen:
+        raise ValidationError("复制行新增车型时请保留原车型行；修改已有车型名称请使用网页维护。")
     return {"values": values, "entries": entries, "model_entries": model_entries,
-            "catalog_changes": catalog_changes, "catalog_values": {}, "removed_ids": []}
+            "catalog_changes": []}

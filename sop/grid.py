@@ -91,9 +91,11 @@ def save_grid_batch(store, body, *, can_manage_models=True):
             raw = {p["id"]: p for p in store._catalog_items()}
             store._check_model_groups(body, can_manage_models)
             model_baseline = store._model_catalog_baseline(can_manage_models, edits)
-            conflicts, trusted_edits, touched, deleted = [], [], set(), set()
+            conflicts, trusted_edits, touched = [], [], set()
             for change in edits:
-                fields = {"id", "revision", "brand", "model", "version", "active", "plan_revisions"}
+                fields = {"id", "revision", "brand", "model", "version"}
+                if isinstance(change, dict) and "active" in change:
+                    raise ValidationError("请通过右上角「车型设置」停用或启用车型和版本。")
                 if not isinstance(change, dict) or set(change) - fields:
                     raise ValidationError("版本行修改格式无效。")
                 pid = change.get("id")
@@ -103,26 +105,12 @@ def save_grid_batch(store, body, *, can_manage_models=True):
                 touched.add(pid)
                 if _revision(change.get("revision")) != prior["revision"]:
                     conflicts.append({"kind": "catalog", "product_id": pid, "current": prior})
-                values = {field: change[field] for field in ("brand", "model", "version", "active") if field in change}
+                values = {field: change[field] for field in ("brand", "model", "version") if field in change}
                 if prior.get("summary_generation") and any(value != prior.get(field) for field, value in values.items()):
                     raise ValidationError("汇总车型的名称和状态由共享规则维护，当前行仅维护计划数量。")
                 if not values:
                     raise ValidationError("版本行未提供修改内容。")
                 trusted = {"id": pid, "baseline": {field: prior.get(field) for field in values}, **values}
-                if "active" in values:
-                    if values["active"] is not False:
-                        raise ValidationError("删除行按停用处理；启用请使用车型与版本维护。")
-                    revisions = change.get("plan_revisions")
-                    if not isinstance(revisions, dict) or len(revisions) > 5000:
-                        raise ValidationError("删除行缺少完整计划修订基准，请刷新后重试。")
-                    expected = {validate_month(month): _revision(revision) for month, revision in revisions.items()}
-                    actual = {row["month"]: row["revision"] for row in store.db.execute(
-                        "SELECT month,revision FROM plans WHERE product_id=?", (pid,))}
-                    if expected != actual:
-                        conflicts.append({"kind": "catalog", "product_id": pid, "field": "active",
-                                          "reason": "plans_changed", "message": "该版本计划已更新，请核对是否仍要删除行。"})
-                    trusted["baseline_plan_revisions"] = expected
-                    deleted.add(pid)
                 trusted_edits.append(trusted)
 
             ordinary, seen = [], set()
@@ -134,8 +122,6 @@ def save_grid_batch(store, body, *, can_manage_models=True):
                 month = validate_month(change.get("month"))
                 if month > plan_end:
                     raise ValidationError(f"{month}超出当前开放计划范围。")
-                if pid in deleted:
-                    raise ValidationError("删除版本行时请先撤销该行的数值修改。")
                 key = pid, month
                 if key in seen:
                     raise ValidationError("同一个计划单元格不能重复提交。")
@@ -150,7 +136,7 @@ def save_grid_batch(store, body, *, can_manage_models=True):
             if conflicts:
                 raise ConflictError(conflicts)
 
-            updated, deactivated = store._merge_workbook_catalog(trusted_edits, None, recorded_at, current_month)
+            updated = store._merge_workbook_catalog(trusted_edits, None, recorded_at)
             catalog = {p["id"]: p for p in store._catalog_items()}
             names = {catalog_name_key({**p, "model": product_display_model(p)}) for p in catalog.values() if not p.get("summary_generation")}
             existing_models = {}
@@ -238,7 +224,7 @@ def save_grid_batch(store, body, *, can_manage_models=True):
                 store._record_catalog(owner, "网页批量维护车型与版本", operation_id=operation_id)
             result = {"ok": True, "items": saved, "entry_ids": entry_ids, "products": created,
                       "saved_count": len(saved), "created_count": len(created),
-                      "catalog_updated_count": len(updated), "deactivated_count": len(deactivated)}
+                      "catalog_updated_count": len(updated), "deactivated_count": 0}
             if decision:
                 # Reproject newly saved catalog rows without starting a nested catalog transaction.
                 frozen_sales = store._catalog_sales(store._read_source_sales())

@@ -60,6 +60,9 @@ class GridBatchTest(unittest.TestCase):
         return {"id": pid, "revision": self.product(pid)["revision"], "active": False,
                 "plan_revisions": {r["month"]: r["revision"] for r in self.store.db.execute("SELECT month,revision FROM plans WHERE product_id=?", (pid,))}}
 
+    def rename(self, pid="b"):
+        return {"id": pid, "revision": self.product(pid)["revision"], "version": "Premium"}
+
     def tables(self):
         return {name: [tuple(r) for r in self.store.db.execute(f"SELECT * FROM {name} ORDER BY rowid")]
                 for name in ("product_catalog", "plans", "events", "catalog_versions", "grid_batch_requests")}
@@ -76,35 +79,32 @@ class GridBatchTest(unittest.TestCase):
                 self.store.save_products({"owner": "admin", "canManageModels": True, "changes": [
                     {"id": last, "revision": self.product(last)["revision"], **change}]}, can_manage_models=False)
         request = self.body(changes=[self.edit(999)], catalog_changes=[self.delete(last)])
-        with self.assertRaises(ModelAdminRequired):
-            self.store.save_grid_batch(request, can_manage_models=False)
+        for admin in (False, True):
+            with self.subTest(admin=admin), self.assertRaisesRegex(ValidationError, "车型设置"):
+                self.store.save_grid_batch(request, can_manage_models=admin)
         self.assertEqual(self.plan()["sop"], 11)
         self.assertTrue(self.product(last)["active"])
-        request["model_groups"] = [[first, last]]
-        self.store.save_grid_batch(request, can_manage_models=True)
-        self.assertFalse(self.product(last)["active"])
-        self.assertEqual(self.plan()["sop"], 999)
 
     def test_admin_group_edit_detects_concurrent_version_creation(self):
         pid = self.store.save_grid_batch(self.body(entries=[self.entry()]))["entry_ids"]["new"]
-        removal = self.body(catalog_changes=[self.delete(pid)], model_groups=[[pid]])
+        removal = {"changes": [self.delete(pid)], "model_groups": [[pid]]}
         self.store.save_grid_batch(self.body(entries=[{**self.entry(), "version": "Base"}]))
         with self.assertRaises(ConflictError):
-            self.store.save_grid_batch(removal, can_manage_models=True)
+            self.store.save_products(removal, can_manage_models=True)
         self.assertTrue(self.product(pid)["active"])
 
-    def test_one_save_edits_renames_adds_and_deactivates_without_erasing_history(self):
+    def test_one_save_edits_renames_and_adds_without_erasing_history(self):
         from sop.operations import list_operations
 
         start, ticks = self.store.clock(), count(1)
         self.store.clock = lambda: start + timedelta(microseconds=next(ticks))
         original_b = self.plan("b")
         result = self.store.save_grid_batch(self.body(changes=[self.edit()], entries=[self.entry()], catalog_changes=[
-            {"id": "a", "revision": self.product("a")["revision"], "version": "Premium"}, self.delete()]))
-        self.assertEqual((result["saved_count"], result["created_count"], result["deactivated_count"]), (3, 1, 1))
+            self.rename("a")]))
+        self.assertEqual((result["saved_count"], result["created_count"], result["deactivated_count"]), (3, 1, 0))
         self.assertEqual((self.plan()["sop"], self.plan()["forecast"], self.plan()["notes"]), (11, 110, "保留原说明"))
         self.assertEqual(self.product("a")["version"], "Premium")
-        self.assertFalse(self.product("b")["active"])
+        self.assertTrue(self.product("b")["active"])
         self.assertEqual(self.plan("b"), original_b)
         pid = result["entry_ids"]["new"]
         self.assertEqual(self.plan(pid, "2026-11")["sop"], 0)
@@ -121,31 +121,62 @@ class GridBatchTest(unittest.TestCase):
         before = self.tables()
         entry = self.entry(); entry["plans"][0]["sop"] = -1
         with self.assertRaises(ValidationError):
-            self.store.save_grid_batch(self.body(changes=[self.edit()], catalog_changes=[self.delete()], entries=[entry]))
+            self.store.save_grid_batch(self.body(changes=[self.edit()], catalog_changes=[self.rename()], entries=[entry]))
         self.assertEqual(self.tables(), before)
 
     def test_stale_cell_or_catalog_revision_rolls_back_complete_batch(self):
         for field in ("plan", "catalog"):
             with self.subTest(field=field):
-                request = self.body(changes=[self.edit()], entries=[self.entry()], catalog_changes=[self.delete()])
+                request = self.body(changes=[self.edit()], entries=[self.entry()], catalog_changes=[self.rename()])
                 if field == "plan": request["changes"][0]["revision"] = 0
                 else: request["catalog_changes"][0]["revision"] = 0
                 before = self.tables()
                 with self.assertRaises(ConflictError): self.store.save_grid_batch(request)
                 self.assertEqual(self.tables(), before)
 
-    def test_deletion_checks_unseen_month_revisions_and_rejects_missing_baseline(self):
-        request = self.body(changes=[self.edit()], entries=[self.entry()], catalog_changes=[self.delete()])
-        self.store.save_plans({"owner": "another", "changes": [{"product_id": "b", "month": "2027-12", "sop": 77, "forecast": None, "revision": 0}]})
-        before = self.tables()
-        with self.assertRaises(ConflictError): self.store.save_grid_batch(request)
-        self.assertEqual(self.tables(), before)
-        request["catalog_changes"][0].pop("plan_revisions")
-        with self.assertRaises(ValidationError): self.store.save_grid_batch(request)
-        self.assertEqual(self.tables(), before)
+    def test_settings_endpoint_retires_one_model_year_and_preserves_its_plans(self):
+        from sop.gateway import GatewayConfig
+        from tests.test_portal_gateway import KEY, ORIGIN, frame_headers, request
+
+        entries = [self.entry("plus"), {**self.entry("base"), "version": "Base"},
+                   self.entry("other", model="New 2026款")]
+        created = self.store.save_grid_batch(self.body(entries=entries))["entry_ids"]
+        members = [created["plus"], created["base"]]
+        payload = {"changes": [self.delete(pid) for pid in members], "model_groups": [members]}
+        (self.root / "model_admins.json").write_text('["testadmin"]', encoding="utf-8")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        server.RequestHandlerClass = make_handler(self.store, self.root, server.server_port,
+                                                  gateway=GatewayConfig("/sop", ORIGIN, KEY, True))
+        worker = threading.Thread(target=lambda: server.serve_forever(poll_interval=.01), daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+
+        def submit(account, body):
+            headers = {**frame_headers(account), "X-SOP-User": account}
+            status, _, data = request(server, "/sop/api/products", method="POST", headers=headers, body=body)
+            return status, json.loads(data)
+
+        self.assertEqual(submit("member", payload)[0], 403)
+        self.assertTrue(all(self.product(pid)["active"] for pid in members))
+        self.store.save_plans({"owner": "同事", "changes": [{"product_id": members[0], "month": "2027-12",
+                                                         "sop": 15, "forecast": None, "revision": 0}]})
+        status, result = submit("testadmin", payload)
+        self.assertEqual(status, 409, result)
+        self.assertEqual(result["conflicts"][0]["reason"], "plans_changed")
+        self.assertTrue(all(self.product(pid)["active"] for pid in members))
+        payload["changes"] = [self.delete(pid) for pid in members]
+        history = self.store.history(members[0], "2027-12")["items"]
+        status, result = submit("testadmin", payload)
+        self.assertEqual(status, 200, result)
+        self.assertTrue(all(not self.product(pid)["active"] for pid in members))
+        self.assertTrue(self.product(created["other"])["active"])
+        self.assertEqual(self.plan(members[0], "2027-12")["sop"], 15)
+        self.assertEqual(self.store.history(members[0], "2027-12")["items"], history)
 
     def test_retry_after_restart_returns_same_result_and_ids(self):
-        request = self.body(changes=[self.edit()], entries=[self.entry()], catalog_changes=[self.delete()])
+        request = self.body(changes=[self.edit()], entries=[self.entry()], catalog_changes=[self.rename()])
         first = self.store.save_grid_batch(request)
         before = self.tables()
         self.store.close()
@@ -197,7 +228,7 @@ class GridBatchTest(unittest.TestCase):
         with patch.object(self.store, "clock", return_value=datetime(2026, 11, 1, tzinfo=TZ)):
             before = self.tables()
             entry = {**self.entry(), "plans": [{"month": october, "sop": 0}]}
-            request = self.body(changes=[self.edit(month=november)], entries=[entry], catalog_changes=[self.delete()])
+            request = self.body(changes=[self.edit(month=november)], entries=[entry], catalog_changes=[self.rename()])
             with self.assertRaisesRegex(ValidationError, "2026-10.*历史月份"):
                 self.store.save_grid_batch(request)
             self.assertEqual(self.tables(), before)
@@ -283,7 +314,8 @@ class GridBatchTest(unittest.TestCase):
             connection.request("POST", "/api/plans/batch-edit", json.dumps(request), {"Content-Type": "application/json"})
             response = connection.getresponse()
             result = json.loads(response.read())
-            self.assertEqual((response.status, result["code"]), (403, "model_admin_required"))
+            self.assertEqual(response.status, 400, result)
+            self.assertIn("车型设置", result["error"])
             self.assertEqual(self.plan()["sop"], 10)
             self.assertTrue(self.product("b")["active"])
             request["catalog_changes"] = []

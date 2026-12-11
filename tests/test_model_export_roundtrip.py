@@ -13,7 +13,7 @@ import openpyxl
 
 from sop.plan_scope import is_model_plan
 from sop.roundtrip import PlanRoundtrip
-from sop.store import ModelAdminRequired, SOPStore, TZ, ValidationError
+from sop.store import SOPStore, TZ, ValidationError
 from sop.plan_scope import generation_model_groups
 from sop.xlsx_export import write_export_workbook
 from tests.xlsx_edits import change_rows
@@ -109,6 +109,27 @@ class ModelExportRoundtripTest(unittest.TestCase):
             "changes": [], "catalog_changes": [], "entries": [{"client_id": "model", "brand": "智界",
                 "model": model, "plan_level": "model", "plans": [{"month": "2026-10", "sop": value}]}]})
         return result["entry_ids"]["model"]
+
+    def test_same_workbook_can_omit_a_previously_added_model_and_add_another_year(self):
+        self.export(months=["2026-10", "2027-03"])
+        book = openpyxl.load_workbook(self.path)
+        try:
+            row = book["SOP计划"].max_row + 1
+        finally:
+            book.close()
+        for year, quantity in [(2027, 123), (2028, 56)]:
+            if year == 2028:
+                change_rows(self.path, row, delete=True)
+            change_rows(self.path, row, insert={"A": "智界", "B": f"Future {year}款", "D": quantity})
+            imported = self.service.import_content(self.path.read_bytes(), actor="member", can_manage_models=False)
+            self.assertEqual((imported["created"], imported["imported"]), (1, 1))
+        repeated = self.import_file()
+        self.assertEqual((repeated["created"], repeated["imported"]), (0, 0))
+        active = {p["id"] for p in self.store.list_products()["items"] if p["active"]}
+        for year, expected in [(2027, 123), (2028, 56)]:
+            pid = self.model_id(f"Future {year}款")
+            self.assertIn(pid, active)
+            self.assertEqual(self.value(pid, "2027-03"), expected)
 
     def test_noop_does_not_create_overrides_or_undo_new_web_values_after_refresh(self):
         self.export()
@@ -221,41 +242,51 @@ class ModelExportRoundtripTest(unittest.TestCase):
         self.assertFalse(next(p for p in self.store.list_products()["items"] if p["id"] == pid)["source_backed"])
         self.assertEqual((self.value("a"), self.value("b"), self.value("c"), self.value("d")), (10, 20, 5, 40))
 
-    def test_delete_model_row_retires_exported_model_and_versions_and_keeps_history(self):
+    def test_copy_model_above_original_as_new_year_without_duplicating_on_reimport(self):
+        self.export()
+        row = int(self.address("C 2026款")[1:])
+        change_rows(self.path, row, copy_from=row)
+        with self.assertRaisesRegex(ValidationError, "重复"):
+            self.import_file()
+        edit_cell(self.path, f"B{row}", "C 2027款 合计")
+        edit_cell(self.path, f"C{row}", 14)
+        result = self.service.import_content(self.path.read_bytes(), actor="member", can_manage_models=False)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["created"], result["imported"]), (1, 1))
+        new = self.model_id("C 2027款")
+        self.assertEqual((self.value(new), self.value("c")), (14, 5))
+        self.assertEqual(self.import_file()["created"], 0)
+        change_rows(self.path, row + 1, delete=True)
+        with self.assertRaisesRegex(ValidationError, "原车型行"):
+            self.import_file()
+
+    def test_omitted_model_and_versions_keep_history_and_concurrent_changes(self):
         total = self.create_model()
         self.export(locks=True, selected=[total, "c"])
-        row = int(self.address("C 2026款")[1:])
-        change_rows(self.path, row, delete=True)
-        with self.assertRaises(ModelAdminRequired):
-            self.service.import_content(self.path.read_bytes(), actor="member", can_manage_models=False)
-        self.assertTrue(all(p["active"] for p in self.store.list_products()["items"]))
+        change_rows(self.path, int(self.address("C 2026款")[1:]), delete=True)
         self.save("c", 73)
-        preview = self.import_file()
-        self.assertEqual(preview["status"], "conflict")
-        self.assertEqual(preview["conflicts"][0]["reason"], "plans_changed")
-        result = self.import_file("workbook")
+        result = self.service.import_content(self.path.read_bytes(), actor="member", can_manage_models=False)
         self.assertTrue(result["ok"], result)
-        self.assertEqual(result["deactivated"], 2)
-        active = {p["id"]: p["active"] for p in self.store.list_products()["items"]}
-        self.assertFalse(active[total])
-        self.assertFalse(active["c"])
-        self.assertTrue(active["d"])
+        self.assertEqual((result["imported"], result["deactivated"]), (0, 0))
+        self.assertTrue(all(p["active"] for p in self.store.list_products()["items"]))
         self.assertEqual((self.value(total), self.value("c")), (80, 73))
         self.assertEqual(self.import_file()["deactivated"], 0)
 
-    def test_model_can_be_removed_with_its_lock_row(self):
+    def test_model_and_its_lock_row_can_both_be_omitted(self):
         self.export(locks=True)
         row = int(self.address("C 2026款")[1:])
         change_rows(self.path, row, delete=True)
         change_rows(self.path, row - 1, delete=True)
-        self.assertEqual(self.import_file()["deactivated"], 1)
+        self.assertEqual(self.import_file()["deactivated"], 0)
         self.assertEqual(self.value("c"), 5)
 
-    def test_delete_rule_managed_summary_is_rejected(self):
+    def test_omit_rule_managed_summary(self):
         self.export()
         change_rows(self.path, int(self.address("Together 2026款")[1:]), delete=True)
-        with self.assertRaisesRegex(ValidationError, "代际规则"):
-            self.import_file()
+        result = self.import_file()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["imported"], result["deactivated"]), (0, 0))
+        self.assertTrue(all(p["active"] for p in self.store.list_products()["items"]))
 
     def test_locked_reference_headers_metadata_names_and_formulas_are_rejected(self):
         for kind in ("lock", "header", "metadata", "name", "formula"):

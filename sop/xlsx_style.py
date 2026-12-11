@@ -24,7 +24,7 @@ GRID = Border(*(Side(style="thin", color="8498AA") for _ in range(4)))
 
 
 def plan_guidance(include_locks=False, has_readonly=False):
-    return ("单位：辆。填车型总量或版本月计划；车型总量优先，留空按版本汇总。插行时版本可留空，车型需带年款；删行表示停用。合计自动计算。"
+    return ("单位：辆。填车型总量或版本月计划；车型总量优先，留空按版本汇总。插行填品牌和带年款的车型，版本可留空。删行仅跳过该行。合计自动计算。"
             + ("锁单行无需填写。" if include_locks else "")
             + ("汇总总量可直接填写，留空按展开的单代际汇总；父子不重复计数。" if has_readonly else ""))
 

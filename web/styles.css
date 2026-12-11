@@ -433,7 +433,6 @@ dialog.catalog-dialog { width: min(960px, calc(100vw - 24px)); padding: 16px 18p
   min-width: 0; padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.4;
 }
 .catalog-scroll .detail-table th { padding-block: 6px; }
-.catalog-scroll tr[hidden] { display: none; }
 .catalog-alert { margin-left: 4px; color: #9b4b00; font-size: var(--type-note); }
 .catalog-scroll .button.small { min-height: 26px; padding: 2px 7px; }
 .catalog-scroll .button + .button { margin-left: 3px; }
@@ -800,13 +799,6 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .grid-quantity[aria-invalid=true], .grid-row-labels input[aria-invalid=true] { border: 2px solid #b12525; background: #fff0ee; }
 .grid-new-row th, .grid-new-row td { border-top: 1px solid var(--border-strong); }
 .grid-toolbar button:disabled, .grid-quantity:disabled, .grid-row-labels input:disabled { opacity: .65; cursor: not-allowed; }
-.annual-sheet .plan-table tbody tr.grid-row-deleted > th,
-.annual-sheet .plan-table tbody tr.grid-row-deleted > td { background: var(--red-soft) !important; }
-.annual-sheet .plan-table tbody tr.grid-row-deleted .grid-quantity,
-.annual-sheet .plan-table tbody tr.grid-row-deleted .grid-row-labels input {
-  text-decoration: line-through; color: #9c4057; background: #fdf5f7; border-color: #e4b8c3;
-}
-
 /* Option Split Sheet */
 .option-sheet { --plan-metric-width: 104px; }
 .option-sheet .plan-table th.sticky-metric { white-space: normal; }

@@ -832,6 +832,19 @@ class SOPStore:
                         raise ValidationError("启用状态必须为布尔值。")
                     start_month = change.get("start_month", prior.get("start_month", current[:7]))
                     end_month = change.get("end_month", prior.get("end_month"))
+                    if not active and prior.get("active") and ("plan_revisions" in change or body.get("model_groups")):
+                        revisions = change.get("plan_revisions")
+                        if not isinstance(revisions, dict) or len(revisions) > 5000:
+                            raise ValidationError("停用前请刷新车型设置，核对最新计划。")
+                        for month, version in revisions.items():
+                            validate_month(month)
+                            if type(version) is not int or version < 0:
+                                raise ValidationError("计划修订基准无效。")
+                        actual = {r["month"]: r["revision"] for r in self.db.execute(
+                            "SELECT month,revision FROM plans WHERE product_id=?", (pid,))}
+                        if actual != revisions:
+                            conflicts.append({"id": pid, "current": prior, "reason": "plans_changed",
+                                              "message": "该车型或版本的计划已更新，请刷新后核对是否仍要停用。"})
                     if not active and prior.get("active", True):
                         end_month = month_add(current[:7], -1)
                     elif not active and end_month is None:
@@ -1029,17 +1042,14 @@ class SOPStore:
                 raise ValidationError("同一车型年款只能保留一条车型总量，请维护已有记录。")
             seen.add(key)
 
-    def _merge_workbook_catalog(self, changes, choice, current_stamp, current_month):
-        """Merge existing row labels/status inside the caller's transaction.
-
-        Stable IDs come from the trusted export, never from display names. An old
-        unchanged label cannot undo a later web rename, and a deletion only stops
-        future maintenance: its plan rows, source aliases and history remain.
-        """
-        updated, deactivated, seen, conflicts = set(), set(), set(), []
+    def _merge_workbook_catalog(self, changes, choice, current_stamp):
+        """Merge explicit label edits by trusted product ID within the caller's transaction."""
+        updated, seen, conflicts = set(), set(), []
         aliases = self.source_aliases()
-        allowed = {"id", "baseline", "baseline_plan_revisions", "brand", "model", "version", "active"}
+        allowed = {"id", "baseline", "brand", "model", "version"}
         for change in changes:
+            if isinstance(change, dict) and "active" in change:
+                raise ValidationError("请通过右上角「车型设置」停用或启用车型和版本。")
             if not isinstance(change, dict) or set(change) - allowed:
                 raise ValidationError("表格车型版本变更格式无效。")
             pid, baseline = change.get("id"), change.get("baseline")
@@ -1051,79 +1061,50 @@ class SOPStore:
                 raise ValidationError("表格中的版本已合并或不在当前目录，请重新导出后修改。")
             prior = self._catalog_product(row)
             if prior.get("summary_generation") and any(field in change and change[field] != prior.get(field)
-                    for field in ("brand", "model", "version", "active")):
+                    for field in ("brand", "model", "version")):
                 raise ValidationError("汇总车型名称和状态由共享规则维护，当前行仅维护计划数量。")
             overrides = json.loads(row["overrides_json"])
-            active, end_month = prior["active"], prior.get("end_month")
-            fields = [field for field in ("brand", "model", "version", "active") if field in change]
+            fields = [field for field in ("brand", "model", "version") if field in change]
             if not fields:
                 raise ValidationError("车型版本变更未提供修改内容。")
-            plan_revisions = change.get("baseline_plan_revisions")
-            if plan_revisions is not None:
-                if not isinstance(plan_revisions, dict) or len(plan_revisions) > 5000:
-                    raise ValidationError("停用版本的计划修订基准无效。")
-                for month, revision in plan_revisions.items():
-                    validate_month(month)
-                    if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
-                        raise ValidationError("停用版本的计划修订基准无效。")
             for field in fields:
                 if field not in baseline:
                     raise ValidationError("车型版本变更缺少原始字段基准，请重新导出。")
                 original, requested, database = baseline[field], change[field], prior.get(field)
-                if field == "active":
-                    if type(original) is not bool or type(requested) is not bool:
-                        raise ValidationError("车型版本启用状态及基准必须为布尔值。")
-                else:
-                    label = {"brand": "品牌", "model": "车型", "version": "版本名称"}[field]
-                    original = text_field(original, label + "基准", 200)
-                    requested = text_field(requested, label, 200)
-                    if field == "version":
-                        original, requested = display_version(original, ""), display_version(requested, "")
-                        if is_model_plan(prior) and requested != MODEL_PLAN_LABEL:
-                            raise ValidationError("车型总量行无需填写版本，请保留车型总量标识。")
-                    elif field == "model":
-                        original = catalog_model_input(original, prior)
-                        requested = catalog_model_input(requested, prior)
-                        database = catalog_model_input(database, prior)
-                        if is_model_plan(prior) and not prior.get("summary_generation") and not re.search(r"20\d{2}款", requested):
-                            raise ValidationError("车型总量请保留车型年款，例如 M5 2026款。")
-                    if not original or not requested:
-                        raise ValidationError(f"请完整填写{label}；减少版本请删除整条明细行。")
+                label = {"brand": "品牌", "model": "车型", "version": "版本名称"}[field]
+                original = text_field(original, label + "基准", 200)
+                requested = text_field(requested, label, 200)
+                if field == "version":
+                    original, requested = display_version(original, ""), display_version(requested, "")
+                    if is_model_plan(prior) and requested != MODEL_PLAN_LABEL:
+                        raise ValidationError("车型总量行无需填写版本，请保留车型总量标识。")
+                elif field == "model":
+                    original = catalog_model_input(original, prior)
+                    requested = catalog_model_input(requested, prior)
+                    database = catalog_model_input(database, prior)
+                    if is_model_plan(prior) and not prior.get("summary_generation") and not re.search(r"20\d{2}款", requested):
+                        raise ValidationError("车型总量请保留车型年款，例如 M5 2026款。")
+                if not original or not requested:
+                    raise ValidationError(f"请完整填写{label}。")
                 if requested == original or requested == database:
                     continue
-                plan_changed = False
-                if field == "active" and requested is False and plan_revisions is not None:
-                    current_revisions = {r["month"]: r["revision"] for r in self.db.execute(
-                        "SELECT month,revision FROM plans WHERE product_id=?", (pid,))}
-                    plan_changed = current_revisions != plan_revisions
-                if database != original or plan_changed:
+                if database != original:
                     conflict = {"kind": "catalog", "product_id": pid, "field": field,
                                 "baseline": original, "workbook": requested, "database": database,
                                 **{key: prior.get(key, "") for key in ("brand", "model", "version")}}
-                    if plan_changed:
-                        conflict["reason"] = "plans_changed"
-                        conflict["message"] = "导出后该版本的计划已有更新，请核对是否仍需停用。"
                     conflicts.append(conflict)
                     if choice != "workbook":
                         continue
-                if field == "active":
-                    active = requested
-                    if not active and prior["active"]:
-                        end_month = month_add(current_month, -1)
-                        deactivated.add(pid)
-                    elif active and not prior["active"]:
-                        end_month = None
-                else:
-                    overrides[field] = requested
-            if overrides != json.loads(row["overrides_json"]) or active != prior["active"] or end_month != prior.get("end_month"):
-                self.db.execute("""UPDATE product_catalog SET overrides_json=?,active=?,end_month=?,
+                overrides[field] = requested
+            if overrides != json.loads(row["overrides_json"]):
+                self.db.execute("""UPDATE product_catalog SET overrides_json=?,
                     revision=revision+1,updated_at=? WHERE id=?""",
-                    (json.dumps(overrides, ensure_ascii=False, sort_keys=True), int(active), end_month, current_stamp, pid))
+                    (json.dumps(overrides, ensure_ascii=False, sort_keys=True), current_stamp, pid))
                 updated.add(pid)
         if conflicts and choice is None:
             raise ConflictError(conflicts)
         self._validate_model_plan_catalog()
-        return updated, deactivated
+        return updated
 
     def import_workbook_plans(self, body, *, before_commit=None, can_manage_models=True):
         from .plan_import import import_workbook_plans

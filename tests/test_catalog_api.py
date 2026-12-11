@@ -62,16 +62,20 @@ class CatalogAPITest(unittest.TestCase):
     def change(self):
         return {"owner": "test", "changes": [{"brand": "A", "model": "Future", "version": "Max"}]}
 
-    def test_create_and_rename_keep_stable_id_and_plan(self):
+    def test_member_can_create_and_rename_version_but_model_rename_needs_admin(self):
         code, created = self.request("POST", self.change())
         self.assertEqual(code, 200)
         self.assertNotIn("workbook_sync", created)
         product = created["items"][0]
         self.store.save_plans({"owner": "test", "changes": [{"product_id": product["id"], "month": "2027-12", "sop": 0, "forecast": None, "revision": 0}]})
-        code, changed = self.request("POST", {"owner": "test", "changes": [{"id": product["id"], "revision": product["revision"], "model": "Renamed"}]})
+        reference = {"id": product["id"], "revision": product["revision"]}
+        denied, _ = self.request("POST", {"owner": "test", "changes": [{**reference, "model": "Renamed"}]})
+        self.assertEqual(denied, 403)
+        code, changed = self.request("POST", {"owner": "test", "changes": [{**reference, "version": "Ultra"}]})
         self.assertEqual(code, 200)
         self.assertEqual(changed["items"][0]["id"], product["id"])
-        self.assertEqual(self.request()[1]["items"][0]["model"], "Renamed")
+        saved = self.request()[1]["items"][0]
+        self.assertEqual((saved["model"], saved["version"]), ("Future", "Ultra"))
         self.assertEqual(self.store.state()["plans"][0]["sop"], 0)
 
     def test_revision_conflict_is_exposed(self):
