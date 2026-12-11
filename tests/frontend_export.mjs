@@ -61,7 +61,7 @@ run(`
 
 const options = {includeLocks:true,includeVersions:true,selectedMonths:['2026-02','2026-01','2026-02']};
 const maintenanceDefaults = get('maintenanceExportOptions()');
-assert.deepEqual(maintenanceDefaults, {includeLocks:false,includeVersions:true,includeWenjie:true,includeShangjie:true,allProducts:true,
+assert.deepEqual(maintenanceDefaults, {includeInactive:false,includeLocks:false,includeVersions:true,includeWenjie:true,includeShangjie:true,allProducts:true,
   selectedMonths:Array.from({length:24},(_,i)=>`${2026+Math.floor(i/12)}-${String(i%12+1).padStart(2,'0')}`)});
 run("brand='问界';model='M5';query='Max';range='annual';planYear='2027';showLocks=true");
 assert.deepEqual(get('maintenanceExportOptions()'), maintenanceDefaults,
@@ -259,7 +259,7 @@ assert.match(requests[0].options.headers['Content-Type'], /application\/json/);
 const sent = JSON.parse(requests[0].options.body);
 assert.deepEqual(sent, {
   schema_version:1, current_month:'2026-10', months:['2026-01','2026-02'],
-  include_locks:false, include_versions:false, scope:'全部品牌 · 全部车型 · 单代际',
+  include_locks:false, include_versions:false, include_inactive:false, scope:'全部品牌 · 全部车型 · 单代际',
   headers:downloaded.headers, rows:downloaded.rows, annual_plans:downloaded.annualPlans,
   row_product_ids:downloaded.rowProductIds, selected_product_ids:downloaded.selectedProductIds,
 });
@@ -290,6 +290,28 @@ assert.match(hiddenBrandPayload.scope,/不含问界/);
 assert.equal(get('exportProducts(maintenanceExportOptions()).length'),5,'The full maintenance template retains hidden brands.');
 assert.equal(get('state.products.length'),5,'Visibility never removes a catalog record.');
 run("setOptionalBrandVisibility('问界',true)");
+
+// Inactivity is a model-level choice. A search may match just a retired version
+// of a model which still has another active version.
+run(`state.products.push(
+  {id:'retired',brand:'智界',model:'历史车型',version:'已停Max',active:false},
+  {id:'mixed',brand:'智界',model:'M5',version:'已停Max',active:false});
+  query='已停Max'`);
+const exportIds = options => get(`exportProducts(${JSON.stringify(options)}).map(p=>p.id).sort()`);
+assert.deepEqual(exportIds({allProducts:false}),['mixed']);
+assert.deepEqual(exportIds({allProducts:false,includeInactive:true}),['mixed','retired']);
+run("query=''");
+for (const includeVersions of [false,true]) {
+  for (const includeInactive of [false,true]) {
+    await getAsync(`downloadPlanExport({allProducts:true,includeVersions:${includeVersions},includeInactive:${includeInactive},selectedMonths:['2026-01']})`);
+    const payload=JSON.parse(requests.at(-1).options.body);
+    assert.equal(payload.include_inactive,includeInactive);
+    assert.equal(payload.selected_product_ids.includes('retired'),includeInactive);
+    assert.equal(payload.rows.some(row=>row[2]==='历史车型'),includeInactive);
+    assert.ok(payload.selected_product_ids.includes('mixed'));
+  }
+}
+run("state.products=state.products.filter(p=>!['retired','mixed'].includes(p.id))");
 
 // Download requests pin the displayed rule revision for server-side validation.
 run("state.generation_view={mode:'summary',rule_signature:'live-rule-revision'}");

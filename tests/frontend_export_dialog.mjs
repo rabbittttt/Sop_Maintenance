@@ -11,7 +11,7 @@ const element=(props={})=>({checked:false,disabled:false,textContent:'',attrs:{}
   removeAttribute(k){delete this.attrs[k];},...props});
 context.captureDialog=markup=>{
   html=markup;
-  map=new Map(['excel-kind','export-plan-form','export-scope','export-selection','export-error','export-locks','export-wenjie','export-shangjie','export-versions','export-filtered']
+  map=new Map(['excel-kind','export-plan-form','export-scope','export-selection','export-error','export-locks','export-wenjie','export-shangjie','export-versions','export-inactive','export-filtered']
     .map(id=>['#'+id,element()]));
   form=map.get('#export-plan-form');active=form;
   const save=element(),preset=element(),cancel=element();
@@ -20,7 +20,7 @@ context.captureDialog=markup=>{
   monthInputs=[...html.matchAll(/<input type="checkbox" name="export-month" value="([^"]+)"[^>]*>/g)]
     .map(match=>element({value:match[1],checked:/\bchecked\b/.test(match[0])}));
   const monthButtons=['current','all','none'].map(value=>element({dataset:{exportMonths:value}}));
-  controls=[...monthInputs,map.get('#export-locks'),map.get('#export-wenjie'),map.get('#export-shangjie'),map.get('#export-versions'),map.get('#export-filtered'),save,preset,cancel,...monthButtons];
+  controls=[...monthInputs,map.get('#export-locks'),map.get('#export-wenjie'),map.get('#export-shangjie'),map.get('#export-versions'),map.get('#export-inactive'),map.get('#export-filtered'),save,preset,cancel,...monthButtons];
   form.querySelector=selector=>map.get(selector)||null;
   form.querySelectorAll=selector=>selector==='input[name="export-month"]'?monthInputs
     :selector==='[data-export-months]'?monthButtons:selector==='input,select,button'?controls:[];
@@ -34,7 +34,7 @@ context.closeCapturedDialog=()=>{active=null;};
 run(`
   openDialog=captureDialog;downloadPlanExport=captureDownload;closeDialog=closeCapturedDialog;
   state={current_month:'2026-10',plan_end:'2027-12',months:['2026-10','2027-12'],
-    products:[{id:'a',brand:'问界',model:'M5',version:'Max'},{id:'b',brand:'智界',model:'R7',version:'Pro'},{id:'c',brand:'尚界',model:'H5',version:'Pro'}]};
+    products:[{id:'a',brand:'问界',model:'M5',version:'Max'},{id:'b',brand:'智界',model:'R7',version:'Pro'},{id:'c',brand:'尚界',model:'H5',version:'Pro'},{id:'retired',brand:'智界',model:'历史车型',version:'Pro',active:false}]};
   showWenjie=true;showShangjie=true;brand='问界';model='M5';query='';range='rolling';showLocks=true;
   exportPlans();
 `);
@@ -44,6 +44,9 @@ const submit=()=>form.onsubmit({preventDefault(){},target:form});
 assert.equal(chosen().length,24);
 assert.equal(chosen()[0],'2026-01');
 assert.equal(chosen().at(-1),'2027-12');
+const inactive=()=>map.get('#export-inactive');
+assert.match(html, /id="export-inactive"/);
+assert.equal(inactive().checked,false);
 assert.equal(map.get('#export-locks').checked,false);
 assert.equal(map.get('#export-versions').checked,true);
 assert.equal(map.get('#export-wenjie').checked,true);
@@ -52,6 +55,9 @@ assert.match(map.get('#export-scope').textContent,/全部品牌.*3 个车型/);
 assert.equal(map.get('button[type="submit"]').textContent,'导出维护模板');
 
 // User customizations remain available and can be reset in one click.
+inactive().checked=true;
+inactive().onchange();
+assert.match(map.get('#export-scope').textContent,/全部品牌.*4 个车型/);
 clickMonths('current');
 assert.equal(chosen().length,12);
 assert.equal(chosen()[0],'2026-05');
@@ -65,6 +71,7 @@ assert.doesNotMatch(html,/只读车型汇总|不能回填/);
 assert.doesNotMatch(html,/class="form-help"/);
 fail=true;
 await submit();
+assert.equal(submitted.includeInactive,true);
 assert.equal(submitted.includeLocks,true);
 assert.equal(submitted.includeVersions,false);
 assert.equal(submitted.allProducts,false);
@@ -77,8 +84,9 @@ map.get('[data-export-preset="maintenance"]').onclick();
 assert.equal(chosen().length,24);
 assert.equal(map.get('#export-error').textContent,'');
 fail=false;
+assert.equal(inactive().checked,false);
 await submit();
-assert.deepEqual(submitted,{includeLocks:false,includeVersions:true,includeWenjie:true,includeShangjie:true,allProducts:true,selectedMonths:chosen()});
+assert.deepEqual(submitted,{includeInactive:false,includeLocks:false,includeVersions:true,includeWenjie:true,includeShangjie:true,allProducts:true,selectedMonths:chosen()});
 assert.equal(active,null,'A successful export closes cleanly without touching removed dialog elements.');
 
 // The export brand option follows the page initially but can be overridden.

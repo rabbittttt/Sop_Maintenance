@@ -235,6 +235,9 @@ class PlanRoundtrip:
         ids = source.pop("row_product_ids", None)
         selected_ids = source.pop("selected_product_ids", None)
         row_parents = source.pop("row_parent_generations", None)
+        include_inactive = source.pop("include_inactive", False)
+        if not isinstance(include_inactive, bool):
+            raise ValidationError("包含已停用车型选项必须为布尔值。")
         clean = validate_export(source)
         if row_parents is not None and (not isinstance(row_parents, list) or len(row_parents) != len(clean["rows"])
                 or any(value is not None and not isinstance(value, str) for value in row_parents)):
@@ -258,8 +261,21 @@ class PlanRoundtrip:
             groups = {}
             for pid, product in selected.items():
                 groups.setdefault((product["brand"], product["model"], product.get("parent_generation") or None), []).append(pid)
+            plan_scope = sales
+            if not include_inactive:
+                def model_key(product):
+                    return product["brand"], product["model"], product.get("parent_generation") or None
+
+                active_models = {model_key(p) for p in products.values() if p.get("active", True)}
+                if not groups.keys() <= active_models:
+                    raise ValidationError("导出范围包含已停用车型，请刷新后重新导出或勾选“包含已停用车型”。")
+                # A model-only download still needs its eligible single generations for automatic totals.
+                members = member_data.get("products", [])
+                active_members = [p for p in members if model_key(p) in active_models]
+                if len(active_members) != len(members):
+                    plan_scope = {**sales, "generation_members": {**member_data, "products": active_members}}
             plans = {(r["product_id"], r["month"]): dict(r)
-                     for r in [*self.store.view_plans(sales), *member_data.get("plans", [])]}
+                     for r in [*self.store.view_plans(plan_scope), *member_data.get("plans", [])]}
             if row_parents is None:
                 row_parents = []
                 for row, pid in zip(clean["rows"], ids):
@@ -327,6 +343,7 @@ class PlanRoundtrip:
                                                      "baseline_sop": row.get("sop"), "revision": row.get("revision", 0)}
                 editable[pid] = allowed
             context = {"token": uuid.uuid4().hex, "row_product_ids": ids, "inline_schema": 2,
+                       "include_inactive": include_inactive,
                        "row_parent_generations": row_parents,
                        "automatic_plan_values_by_product": {pid: {month: plans.get((pid, month), {}).get("auto_sop") for month in clean["months"]} for pid in selected},
                        "include_versions": clean["include_versions"], "months": clean["months"],

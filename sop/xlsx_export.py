@@ -329,7 +329,8 @@ def _layout(data):
         catalog = {product["id"]: product for product in data["roundtrip"]["products"]}
         for row in rows:
             row["key"] = ("lock:" if row["metric"] == "锁单数" else "plan:") + row["product_id"] if row["kind"] == "product" else "row:" + str(row["row"])
-            row["hidden"] = row.get("hierarchy_hidden", False) or (row["kind"] == "product" and catalog[row["product_id"]].get("active") is False)
+            retired_detail = row["kind"] == "product" and catalog[row["product_id"]].get("active") is False
+            row["hidden"] = row.get("hierarchy_hidden", False) or (retired_detail and not data["roundtrip"].get("include_inactive"))
     return {"identity": identity, "first_value": first_value, "columns": columns, "headers": headers,
             "rows": rows, "merges": merges, "last_row": last_row, "width": width,
             "last_column": key_column or width, "product_column": product_column,

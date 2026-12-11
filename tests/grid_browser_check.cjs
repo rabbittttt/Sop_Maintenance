@@ -659,10 +659,8 @@ async function main() {
     const inlineId=await page.locator('[data-new-row]').last().getAttribute('data-new-row');
     await page.locator(`[data-grid-id="${inlineId}"][data-grid-field="version"]`).fill('新增Plus');
     await cell(inlineId,'2026-10').fill('25');
-    await page.locator(`[data-grid-remove-model="${groupId}"]`).click();
-    assert.equal(await cell('a','2026-10').isDisabled(),true);
-    assert.deepEqual(await page.evaluate(()=>gridPayload().entries),[]);
-    await page.locator(`[data-grid-remove-model="${groupId}"]`).click();
+    assert.equal(await page.getByRole('button',{name:'删除车型',exact:true}).count(),0);
+    assert.equal(await cell('a','2026-10').isEnabled(),true);
     await page.locator(`[data-expand="${groupId}"]`).click();
     assert.equal(await page.locator('[data-version="a"]').count(),0);
     await page.locator(`[data-expand="${groupId}"]`).click();
@@ -673,16 +671,17 @@ async function main() {
     assert.ok(savedRequests.at(-1).catalog_changes.some(c=>c.id==='b'&&c.model==='S9 更新 2026款'),'Renaming includes the hidden version');
     assert.equal(savedRequests.at(-1).entries[0].model,'S9 更新 2026款');
     assert.equal(state.products.find(p=>p.id==='old').model,'S9 2024款','A different year stays independent');
+    await ensureVersionsExpanded();
+    const renamedModel='享界|S9 更新 2026款';
+    await page.locator(`[data-hide-level="version"][data-hide-id="created-${inlineId}"]`).first().click();
     await page.locator('[data-action="bulk-plan"]').click();
-    await page.locator('[data-grid-remove-model="享界|S9 更新 2026款"]').click();
+    await page.locator('[data-grid-remove="a"]').click();
     await click('grid-save');
     await page.locator('#grid-owner').waitFor({state:'detached'});
-    assert.equal(await page.locator('[data-expand="享界|S9 更新 2026款"]').count(),0);
-    assert.ok(state.products.filter(p=>p.model==='S9 更新 2026款').every(p=>p.active===false));
-    await page.locator('#restore-hidden-row').selectOption({label:'S9 更新 2026款（已停用）'});
-    assert.equal(await page.locator('[data-hide-level="model"][data-hide-id="享界|S9 更新 2026款"]').count(),1);
+    assert.deepEqual(savedRequests.at(-1).catalog_changes.map(c=>[c.id,c.active]),[['a',false]],'Removing a version only deactivates that version');
+    assert.equal(await page.locator(`[data-hide-level="model"][data-hide-id="${renamedModel}"]`).count(),1);
     const restoredModelToggle=page.locator('[data-expand="享界|S9 更新 2026款"]');
-    assert.equal(await restoredModelToggle.count(),0,'All versions of the restored model are still hidden');
+    assert.equal(await restoredModelToggle.count(),0,'The model stays visible even when all versions are hidden');
     const modelTypography=()=>page.locator('[data-hide-id="享界|S9 更新 2026款"]').locator('..').locator('.model-name > span').evaluate(label=>{
       const style=getComputedStyle(label);
       return [label.getBoundingClientRect().left,style.fontFamily,style.fontSize,style.fontWeight,style.lineHeight];
@@ -692,8 +691,8 @@ async function main() {
     await page.locator('#restore-hidden-row').selectOption(versionKey);
     assert.equal(await restoredModelToggle.count(),1,'Restoring a version makes the model expandable again');
     assert.deepEqual(await modelTypography(),leafStyle,'Adding a disclosure preserves text alignment and typography');
-    assert.equal(state.products.find(p=>p.id==='a').active,false,'Restore visibility does not reactivate a model');
-    console.log('PASS: one inline editing path, whole-model rename/delete/undo, hidden members, year isolation and single-row restore.');
+    assert.equal(state.products.find(p=>p.id==='a').active,false,'Restoring visibility does not reactivate the version');
+    console.log('PASS: one inline editing path, model rename with no model delete button, hidden members, year isolation and single-row restore.');
 
     // A new installation with no catalog or maintenance Excel can add its first row directly.
     state={...fixture(),products:[],plans:[],sales:[],model_sales:[],sources:[]};

@@ -1,12 +1,27 @@
 function exportableMonths() { return [...new Set([...planMonths(),...months()])].sort(); }
 function maintenanceExportOptions() {
-  return {includeLocks:false,includeVersions:true,includeWenjie:true,includeShangjie:true,selectedMonths:planMonths(),allProducts:true};
+  return {includeLocks:false,includeVersions:true,includeInactive:false,includeWenjie:true,includeShangjie:true,selectedMonths:planMonths(),allProducts:true};
 }
-function buildPlanExport({includeLocks=false,includeVersions=true,selectedMonths=[]}={},ps=products()) {
+function exportModelProducts(ps,includeInactive) {
+  if(includeInactive)return ps;
+  const activeModels=new Set(allProducts().filter(p=>p.active!==false).map(modelGroupKey));
+  return ps.filter(p=>activeModels.has(modelGroupKey(p)));
+}
+function buildPlanExport({includeLocks=false,includeVersions=true,includeInactive=false,selectedMonths=[]}={},ps=products()) {
   if(generationViewError)throw new Error(generationViewError);
   const hierarchy=hierarchicalPlanning();
-  ps=sortedProducts(ps);
-  if(hierarchy&&includeVersions){const roots=ps.filter(p=>!p.read_only);ps=[...roots,...childProducts(roots)];}
+  ps=sortedProducts(exportModelProducts(ps,includeInactive));
+  const restrictedMembers=new Map();
+  if(hierarchy){
+    const roots=ps.filter(p=>!p.read_only),members=childProducts(roots),included=exportModelProducts(members,includeInactive);
+    if(included.length!==members.length){
+      const allowedIds=new Set(included.map(p=>p.id));
+      for(const name of new Set(members.filter(p=>!allowedIds.has(p.id)).map(p=>p.parent_generation))){
+        restrictedMembers.set(name,included.filter(p=>p.parent_generation===name));
+      }
+    }
+    ps=includeVersions?[...roots,...included]:roots;
+  }
   const allowed=new Set(exportableMonths());
   if(!Array.isArray(selectedMonths)||!selectedMonths.length)throw new Error('请至少选择一个导出月份');
   if(selectedMonths.some(m=>typeof m!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(m)||!allowed.has(m)))throw new Error('导出月份不在可选范围内');
@@ -20,7 +35,18 @@ function buildPlanExport({includeLocks=false,includeVersions=true,selectedMonths
   for(const group of blocks) {
     const p=group[0],fullCount=allProducts().filter(x=>modelGroupKey(x)===modelGroupKey(p)).length;
     const append=(items,field,detail=false)=>{
-      const notes=[],quantities=chosen.map(m=>field==='locks'?sumSales(items,m,salesIndex,!detail):detail&&items[0].summary_generation&&isModelPlan(items[0])?{value:planIndex.get(key(items[0].id,m))?.sop??null,known:planIndex.get(key(items[0].id,m))?.sop==null?0:1,total:1}:sumPlan(items,m,'sop'));
+      const parent=items.find(item=>item.summary_generation&&isModelPlan(item));
+      const members=parent&&restrictedMembers.get(parent.summary_generation);
+      const quantityAt=m=>{
+        if(field==='locks')return sumSales(!detail&&members?members:items,m,salesIndex,!detail);
+        if(parent){
+          const direct=planIndex.get(key(parent.id,m))?.sop;
+          if(detail)return {value:direct??null,known:direct==null?0:1,total:1};
+          if(direct==null&&members)return sumPlan(members,m,'sop');
+        }
+        return sumPlan(items,m,'sop');
+      };
+      const notes=[],quantities=chosen.map(quantityAt);
       if(detail&&allProducts().filter(x=>modelGroupKey(x)===modelGroupKey(p)&&x.version===items[0].version).length>1) {
         const version=items[0],source=version.source_generation||productGenerations(version).join('、')||'手工建立';
         notes.push(`同名版本来源：${source}；版本编码：${version.id}`);
@@ -40,7 +66,7 @@ function buildPlanExport({includeLocks=false,includeVersions=true,selectedMonths
       describe(q=>q.reference_conflict,'新旧来源同月冲突，冲突部分未汇总');
       const annual={};
       for(const year of annualYears) {
-        const total=annualQuantity(items,yearMonths(year),field,!detail);
+        const total=annualQuantity(items,yearMonths(year),field,!detail,quantityAt);
         annual[year]=total?.value??null;
         if(field==='sop'&&total?.value!=null&&!total.complete)notes.push(`${year}年度计划仅含已知值，${total.knownMonths}/${total.totalMonths}个月有数据${total.partial?'，版本仍有缺项':''}`);
       }
@@ -54,7 +80,10 @@ function buildPlanExport({includeLocks=false,includeVersions=true,selectedMonths
   }
   return {headers:['层级','品牌','车型',...(includeVersions?['版本']:[]),'指标',...chosen,'数据说明'],rows,selectedMonths:chosen,annualPlans,rowProductIds,selectedProductIds:ps.map(p=>p.id),...(hierarchy?{rowParentGenerations}:{})};
 }
-function exportProducts(options) { return products({includeWenjie:options.includeWenjie??showWenjie,includeShangjie:options.includeShangjie??showShangjie,applyFilters:!options.allProducts}); }
+function exportProducts(options) {
+  const ps=products({includeWenjie:options.includeWenjie??showWenjie,includeShangjie:options.includeShangjie??showShangjie,applyFilters:!options.allProducts});
+  return exportModelProducts(ps,options.includeInactive);
+}
 function exportScope(options) {
   const scope=options.allProducts?'全部品牌 · 全部车型':[brand||'全部品牌',model||'全部车型',query?`搜索“${query}”`:''].filter(Boolean).join(' · ');
   return scope+excludedBrandNote(options.includeWenjie??showWenjie,options.includeShangjie??showShangjie)+(hierarchicalPlanning()?'':' · '+generationModeLabel());
@@ -63,7 +92,7 @@ async function downloadPlanExport(options) {
   const result=buildPlanExport(options,exportProducts(options)),chosen=result.selectedMonths,includeVersions=result.headers.includes('版本');
   const scope=exportScope(options);
   const response=await serviceFetch('/api/plans/export-xlsx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    schema_version:1,current_month:state.current_month,months:chosen,include_locks:!!options.includeLocks,include_versions:includeVersions,
+    schema_version:1,current_month:state.current_month,months:chosen,include_locks:!!options.includeLocks,include_versions:includeVersions,include_inactive:!!options.includeInactive,
     ...(state.generation_view?{generation_mode:generationMode(),generation_rule_signature:state.generation_view.rule_signature}:{}),
     scope,headers:result.headers,rows:result.rows,annual_plans:result.annualPlans,row_product_ids:result.rowProductIds,selected_product_ids:result.selectedProductIds,...(result.rowParentGenerations?{row_parent_generations:result.rowParentGenerations}:{})
   })});
@@ -78,20 +107,23 @@ function exportPlans(kind='sop') {
   if(kind==='demand')return exportDemandPlans();
   const defaults=maintenanceExportOptions(),maintenance=new Set(defaults.selectedMonths),available=exportableMonths(),current=new Set(months());
   const years=[...new Set(available.map(m=>m.slice(0,4)))],hasFilter=!!(brand||model||query);
-  openDialog(`<form id="export-plan-form"><h2>导出</h2>${excelKindSelector('sop')}<p id="export-scope" class="subtitle"></p><div id="export-error" class="inline-error" role="alert"></div><fieldset class="export-content-options"><legend>导出内容</legend><label class="export-check"><input type="checkbox" id="export-wenjie" checked><span>包含问界</span></label><label class="export-check"><input type="checkbox" id="export-shangjie" checked><span>包含尚界</span></label><label class="export-check"><input type="checkbox" id="export-locks"><span>增加锁单行</span></label><label class="export-check"><input type="checkbox" id="export-versions" checked><span>${hierarchicalPlanning()?'包含单代际及版本明细':generationMode()==='summary'?'包含版本明细（只读）':'包含版本明细'}</span></label>${hasFilter?'<label class="export-check"><input type="checkbox" id="export-filtered"><span>仅导出当前筛选</span></label>':''}</fieldset><div class="export-month-heading"><h3>导出月份</h3><div class="toolbar"><button type="button" class="button ghost small" data-export-preset="maintenance">恢复完整模板</button><button type="button" class="button ghost small" data-export-months="current">当前视图</button><button type="button" class="button ghost small" data-export-months="all">全部月份</button><button type="button" class="button ghost small" data-export-months="none">清空</button></div></div><div class="export-month-list">${years.map(y=>`<fieldset class="export-month-year"><legend>${y}年</legend><div class="export-month-grid">${available.filter(m=>m.startsWith(y+'-')).map(m=>`<label class="export-check"><input type="checkbox" name="export-month" value="${m}" aria-label="${y}年${Number(m.slice(5))}月" ${maintenance.has(m)?'checked':''}><span>${Number(m.slice(5))}月</span></label>`).join('')}</div></fieldset>`).join('')}</div><p id="export-selection" class="export-selection" role="status"></p><div class="dialog-actions">${button('取消','close-dialog')}<button type="submit" class="button primary">导出维护模板</button></div></form>`);
+  openDialog(`<form id="export-plan-form"><h2>导出</h2>${excelKindSelector('sop')}<p id="export-scope" class="subtitle"></p><div id="export-error" class="inline-error" role="alert"></div><fieldset class="export-content-options"><legend>导出内容</legend><label class="export-check"><input type="checkbox" id="export-wenjie" checked><span>包含问界</span></label><label class="export-check"><input type="checkbox" id="export-shangjie" checked><span>包含尚界</span></label><label class="export-check"><input type="checkbox" id="export-inactive"><span>包含已停用车型</span></label><label class="export-check"><input type="checkbox" id="export-locks"><span>增加锁单行</span></label><label class="export-check"><input type="checkbox" id="export-versions" checked><span>${hierarchicalPlanning()?'包含单代际及版本明细':generationMode()==='summary'?'包含版本明细（只读）':'包含版本明细'}</span></label>${hasFilter?'<label class="export-check"><input type="checkbox" id="export-filtered"><span>仅导出当前筛选</span></label>':''}</fieldset><div class="export-month-heading"><h3>导出月份</h3><div class="toolbar"><button type="button" class="button ghost small" data-export-preset="maintenance">恢复完整模板</button><button type="button" class="button ghost small" data-export-months="current">当前视图</button><button type="button" class="button ghost small" data-export-months="all">全部月份</button><button type="button" class="button ghost small" data-export-months="none">清空</button></div></div><div class="export-month-list">${years.map(y=>`<fieldset class="export-month-year"><legend>${y}年</legend><div class="export-month-grid">${available.filter(m=>m.startsWith(y+'-')).map(m=>`<label class="export-check"><input type="checkbox" name="export-month" value="${m}" aria-label="${y}年${Number(m.slice(5))}月" ${maintenance.has(m)?'checked':''}><span>${Number(m.slice(5))}月</span></label>`).join('')}</div></fieldset>`).join('')}</div><p id="export-selection" class="export-selection" role="status"></p><div class="dialog-actions">${button('取消','close-dialog')}<button type="submit" class="button primary">导出维护模板</button></div></form>`);
   $('#excel-kind').onchange=e=>exportPlans(e.target.value);
   const form=$('#export-plan-form'),monthInputs=$$('input[name="export-month"]',form),save=$('button[type="submit"]',form);
-  const versionOption=$('#export-versions',form),lockOption=$('#export-locks',form),wenjieOption=$('#export-wenjie',form),shangjieOption=$('#export-shangjie',form),filterOption=$('#export-filtered',form);
+  const inactiveOption=$('#export-inactive',form),versionOption=$('#export-versions',form),lockOption=$('#export-locks',form),wenjieOption=$('#export-wenjie',form),shangjieOption=$('#export-shangjie',form),filterOption=$('#export-filtered',form);
   const reset=()=>{
-    versionOption.checked=defaults.includeVersions;lockOption.checked=defaults.includeLocks;wenjieOption.checked=defaults.includeWenjie;shangjieOption.checked=defaults.includeShangjie;
+    inactiveOption.checked=defaults.includeInactive;versionOption.checked=defaults.includeVersions;lockOption.checked=defaults.includeLocks;wenjieOption.checked=defaults.includeWenjie;shangjieOption.checked=defaults.includeShangjie;
     if(filterOption)filterOption.checked=false;
     monthInputs.forEach(input=>input.checked=maintenance.has(input.value));
   };
   const update=(clearError=true)=>{
     const selectedMonths=monthInputs.filter(el=>el.checked).map(el=>el.value),count=selectedMonths.length,versions=versionOption.checked;
-    const options={allProducts:!filterOption?.checked,includeWenjie:wenjieOption.checked,includeShangjie:shangjieOption.checked},ps=exportProducts(options),scope=exportScope(options);
-    const template=versions&&!lockOption.checked&&wenjieOption.checked&&shangjieOption.checked&&!filterOption?.checked&&count===maintenance.size&&selectedMonths.every(m=>maintenance.has(m));
-    $('#export-scope',form).textContent=`${scope} · ${new Set(ps.map(p=>JSON.stringify([p.brand,p.model]))).size} 个车型 / ${ps.length} 个版本`;
+    const options={allProducts:!filterOption?.checked,includeInactive:inactiveOption.checked,includeWenjie:wenjieOption.checked,includeShangjie:shangjieOption.checked},ps=exportProducts(options),scope=exportScope(options);
+    const template=versions&&!inactiveOption.checked&&!lockOption.checked&&wenjieOption.checked&&shangjieOption.checked&&!filterOption?.checked&&count===maintenance.size&&selectedMonths.every(m=>maintenance.has(m));
+    const rows=versions&&hierarchicalPlanning()?[...ps,...exportModelProducts(childProducts(ps),options.includeInactive)]:ps;
+    const modelCount=new Set(rows.map(modelGroupKey)).size;
+    const versionCount=rows.filter(p=>!isModelPlan(p)).length;
+    $('#export-scope',form).textContent=`${scope} · ${modelCount} 个车型${versions?' / '+versionCount+' 个版本':''}`;
     $('#export-selection',form).textContent=count?`已选 ${count} 个月`:'请至少选择一个月份';
     save.textContent=template?'导出维护模板':versions?'导出版本计划':'导出车型计划';
     save.disabled=!count||!ps.length;
@@ -99,10 +131,10 @@ function exportPlans(kind='sop') {
   };
   $('[data-export-preset="maintenance"]',form).onclick=()=>{reset();update();};
   $$('[data-export-months]',form).forEach(el=>el.onclick=()=>{monthInputs.forEach(input=>input.checked=el.dataset.exportMonths==='all'||(el.dataset.exportMonths==='current'&&current.has(input.value)));update();});
-  [...monthInputs,versionOption,lockOption,wenjieOption,shangjieOption,...(filterOption?[filterOption]:[])].forEach(el=>el.onchange=()=>update());
+  [...monthInputs,inactiveOption,versionOption,lockOption,wenjieOption,shangjieOption,...(filterOption?[filterOption]:[])].forEach(el=>el.onchange=()=>update());
   form.onsubmit=async e=>{
     e.preventDefault();if(form.getAttribute('aria-busy')==='true')return;
-    const options={includeLocks:lockOption.checked,includeVersions:versionOption.checked,includeWenjie:wenjieOption.checked,includeShangjie:shangjieOption.checked,selectedMonths:monthInputs.filter(el=>el.checked).map(el=>el.value),allProducts:!filterOption?.checked};
+    const options={includeInactive:inactiveOption.checked,includeLocks:lockOption.checked,includeVersions:versionOption.checked,includeWenjie:wenjieOption.checked,includeShangjie:shangjieOption.checked,selectedMonths:monthInputs.filter(el=>el.checked).map(el=>el.value),allProducts:!filterOption?.checked};
     const controls=$$('input,select,button',form),previous=controls.map(el=>el.disabled);
     form.setAttribute('aria-busy','true');controls.forEach(el=>el.disabled=true);save.textContent='正在生成Excel…';$('#export-error',form).textContent='';
     try{await downloadPlanExport(options);if($('#export-plan-form')===form)closeDialog();}
@@ -152,7 +184,7 @@ function planImportConflictsHtml(conflicts) {
 function excelKindSelector(kind){return `<label class="field">计划类型<select id="excel-kind">${opt('sop','SOP计划',kind)}${opt('demand','要货计划',kind)}</select></label>`;}
 function exportDemandPlans(){
   const available=exportableMonths();
-  openDialog(`<form id="export-plan-form"><h2>导出</h2>${excelKindSelector('demand')}<div class="form-grid"><label class="field">开始月份<select id="demand-from">${available.map(m=>opt(m,shortMonth(m),available[0])).join('')}</select></label><label class="field">结束月份<select id="demand-to">${available.map(m=>opt(m,shortMonth(m),available.at(-1))).join('')}</select></label></div><label class="checkbox-field"><input id="demand-filtered" type="checkbox">仅当前筛选车型</label><div id="demand-error" class="inline-error" role="alert"></div><div class="dialog-actions">${button('取消','close-dialog')}<button type="submit" class="button primary">导出</button></div></form>`);
+  openDialog(`<form id="export-plan-form"><h2>导出</h2>${excelKindSelector('demand')}<div class="form-grid"><label class="field">开始月份<select id="demand-from">${available.map(m=>opt(m,shortMonth(m),available[0])).join('')}</select></label><label class="field">结束月份<select id="demand-to">${available.map(m=>opt(m,shortMonth(m),available.at(-1))).join('')}</select></label></div><div class="toolbar"><label class="checkbox-field"><input id="demand-filtered" type="checkbox">仅当前筛选车型</label><label class="checkbox-field"><input id="demand-inactive" type="checkbox">包含已停用车型</label></div><div id="demand-error" class="inline-error" role="alert"></div><div class="dialog-actions">${button('取消','close-dialog')}<button type="submit" class="button primary">导出</button></div></form>`);
   $('#excel-kind').onchange=e=>exportPlans(e.target.value);
   $('#export-plan-form').onsubmit=async e=>{
     e.preventDefault();const form=e.target,save=$('button[type="submit"]',form);save.disabled=true;
@@ -160,7 +192,7 @@ function exportDemandPlans(){
       const start=$('#demand-from').value,end=$('#demand-to').value;
       if(start>end)throw new Error('结束月份不能早于开始月份');
       const months=available.filter(m=>m>=start&&m<=end),models=$('#demand-filtered').checked?[...new Map(products().map(p=>[modelGroupKey(p),{brand:p.brand,model:p.model}])).values()]:undefined;
-      const response=await serviceFetch('/api/demand/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({months,...(models?{models}:{})})});
+      const response=await serviceFetch('/api/demand/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({months,include_inactive:$('#demand-inactive').checked,...(models?{models}:{})})});
       if(!response.ok){const error=await response.json();throw new Error(error.error||'导出失败');}
       const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');link.href=url;link.download=`要货计划_${start}_${end}.xlsx`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);closeDialog();toast('要货计划已导出');
     }catch(error){$('#demand-error').textContent=error.message;}finally{save.disabled=false;}

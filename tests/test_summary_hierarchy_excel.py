@@ -80,6 +80,54 @@ class SummaryHierarchyExcelTest(unittest.TestCase):
         raw = self.store.db.execute("SELECT sop FROM plans WHERE product_id=?", (parent["id"],)).fetchall()
         self.assertTrue(not raw or all(row["sop"] is None for row in raw))
 
+    def test_export_retired_member_only_when_requested_and_recompute_summary(self):
+        service = PlanRoundtrip(self.store)
+        body = self.body(['2026-10'])
+        parent = self.parent()
+        member = next(p for p in self.products_and_plans()[0] if p['id'] == 'b')
+        self.store.save_products({'changes': [{'id': 'b', 'revision': member['revision'], 'active': False}]})
+        with self.assertRaisesRegex(ValidationError, '已停用车型'):
+            service.prepare(body)
+
+        selected_rows = [i for i, row in enumerate(body['rows']) if row[2] != member['model']]
+        current = {**body, 'selected_product_ids': [pid for pid in body['selected_product_ids'] if pid != 'b']}
+        for field in ('rows', 'annual_plans', 'row_product_ids', 'row_parent_generations'):
+            current[field] = [body[field][i] for i in selected_rows]
+
+        for request, expected_total in ((current, 10), ({**body, 'include_inactive': True}, 30)):
+            with self.subTest(total=expected_total):
+                clean, context = service.prepare(request)
+                path = self.root / f'member-{expected_total}.xlsx'
+                write_export_workbook({**clean, 'roundtrip': context, 'output_path': str(path)})
+                book = openpyxl.load_workbook(path, data_only=True)
+                try:
+                    sheet = book['SOP计划']
+                    totals = {row[1].value: row[3].value for row in sheet.iter_rows()
+                              if isinstance(row[1].value, str) and row[1].value.endswith('合计')}
+                    self.assertEqual(totals[parent['model'] + ' 合计'], expected_total)
+                    self.assertEqual(totals['智界 合计'], expected_total)
+                    self.assertEqual(member['model'] + ' 合计' in totals, 'b' in request['selected_product_ids'])
+                finally:
+                    book.close()
+
+        # Returning an unedited model-only workbook must preserve the roll-up
+        # and the retirement status of the member left out of this export.
+        index = next(i for i, row in enumerate(body['rows']) if row[:3] == ['车型汇总', parent['brand'], parent['model']])
+        row = body['rows'][index]
+        model_only = {**body, 'include_versions': False, 'selected_product_ids': [parent['id']],
+                      'headers': [name for name in body['headers'] if name != '版本'],
+                      'rows': [[*row[:3], *row[4:]]], 'annual_plans': [{}],
+                      'row_parent_generations': [None], 'row_product_ids': [None]}
+        clean, context = service.prepare(model_only)
+        path = self.root / 'active-model-only.xlsx'
+        write_export_workbook({**clean, 'roundtrip': context, 'output_path': str(path)})
+        service.register(path, context)
+        self.assertTrue(service.import_content(path.read_bytes())['ok'])
+        amounts = dict(self.store.db.execute("SELECT product_id, sop FROM plans WHERE month='2026-10'"))
+        self.assertEqual((amounts['a'], amounts['b']), (10, 20))
+        self.assertIsNone(amounts.get(parent['id']))
+        self.assertFalse(next(p['active'] for p in self.products_and_plans()[0] if p['id'] == 'b'))
+
     def test_parent_zero_and_clear_preserve_members_and_totals(self):
         parent = self.parent()
         for value, expected in ((0, 0), (90, 90), (None, 30)):

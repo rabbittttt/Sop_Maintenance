@@ -387,25 +387,19 @@ function gridRender(){const scroll=$('.plan-card .table-scroll'),position=scroll
 function gridLabel(row){
   const locked=gridLocked()||row.deleted,fields=row.isModel?['brand','model']:(row.original||row.anchor)?['version']:['brand','model','version'];
   const labels={brand:'品牌',model:'车型＋年款',version:'版本'};
-  return `<div class="grid-row-labels${row.isModel?' model-labels':fields.length===1?' version-labels':''}">${fields.map(field=>`<label><span class="${fields.length===1?'visually-hidden':''}">${labels[field]}</span><input data-grid-id="${esc(row.id)}" data-grid-field="${field}" value="${esc(row[field])}"${row.isNew&&row.isModel?` placeholder="${field==='brand'?'填写品牌':'填写车型及年款，如 新车型 2027款'}"`:''} maxlength="200" aria-label="${labels[field]} ${esc(row.original?.version||'新增行')}" ${locked?'disabled':''}></label>`).join('')}<button type="button" class="button small grid-remove" data-grid-remove="${esc(row.id)}" title="删除按停用处理，保留历史" ${gridLocked()||gridDraft?.groups.get(row.group)?.deleted?'disabled':''}>${row.deleted?'撤销删除':row.isNew?'移除':'删除行'}</button></div>`;
+  return `<div class="grid-row-labels${row.isModel?' model-labels':fields.length===1?' version-labels':''}">${fields.map(field=>`<label><span class="${fields.length===1?'visually-hidden':''}">${labels[field]}</span><input data-grid-id="${esc(row.id)}" data-grid-field="${field}" value="${esc(row[field])}"${row.isNew&&row.isModel?` placeholder="${field==='brand'?'填写品牌':'填写车型及年款，如 新车型 2027款'}"`:''} maxlength="200" aria-label="${labels[field]} ${esc(row.original?.version||'新增行')}" ${locked?'disabled':''}></label>`).join('')}<button type="button" class="button small grid-remove" data-grid-remove="${esc(row.id)}" title="删除按停用处理，保留历史" ${gridLocked()?'disabled':''}>${row.deleted?'撤销删除':row.isNew?'移除':'删除行'}</button></div>`;
 }
 function gridModelLabel(id,isOpen,detailKind){
-  const group=gridDraft.groups.get(id),disabled=gridLocked()||group.deleted;
+  const group=gridDraft.groups.get(id),disabled=gridLocked();
   const toggle=detailKind?`<button type="button" class="button small" data-expand="${esc(id)}" aria-expanded="${isOpen}" ${gridLocked()?'disabled':''}>${isOpen?'收起':'展开'}${detailKind==='generations'?'单代际':'版本'}</button>`:'';
   if(group.summary_generation)return `<strong>${esc(group.model)}</strong>${toggle?`<div class="grid-row-actions">${toggle}</div>`:''}`;
-  return `<div class="grid-row-labels model-labels">${['brand','model'].map(field=>`<label><span>${field==='brand'?'品牌':'车型＋年款'}</span><input data-grid-group="${esc(id)}" data-grid-group-field="${field}" value="${esc(group[field])}" maxlength="200" aria-label="${field==='brand'?'品牌':'车型＋年款'} ${esc(id)}" ${disabled?'disabled':''}></label>`).join('')}</div><div class="grid-row-actions">${toggle}<button type="button" class="button small" data-grid-add-brand="${esc(group.brand)}" data-grid-add-model="${esc(group.model)}" data-grid-anchor="${esc(id)}" ${disabled?'disabled':''}>新增版本</button><button type="button" class="button small" data-grid-remove-model="${esc(id)}" title="停用该车型下全部计划行，包含隐藏版本；历史保留" ${gridLocked()?'disabled':''}>${group.deleted?'撤销删除':'删除车型'}</button></div>`;
+  return `<div class="grid-row-labels model-labels">${['brand','model'].map(field=>`<label><span>${field==='brand'?'品牌':'车型＋年款'}</span><input data-grid-group="${esc(id)}" data-grid-group-field="${field}" value="${esc(group[field])}" maxlength="200" aria-label="${field==='brand'?'品牌':'车型＋年款'} ${esc(id)}" ${disabled?'disabled':''}></label>`).join('')}</div><div class="grid-row-actions">${toggle}<button type="button" class="button small" data-grid-add-brand="${esc(group.brand)}" data-grid-add-model="${esc(group.model)}" data-grid-anchor="${esc(id)}" ${disabled?'disabled':''}>新增版本</button></div>`;
 }
 function gridChangeModel(id,field,value){
-  const group=gridDraft?.groups.get(id);if(!group||group.summary_generation||gridLocked()||group.deleted||!['brand','model'].includes(field))return;
+  const group=gridDraft?.groups.get(id);if(!group||group.summary_generation||gridLocked()||!['brand','model'].includes(field))return;
   group[field]=value;
   for(const row of gridDraft.rows.values())if(row.group===id||row.anchor===id)row[field]=value;
   gridDraft.request=null;
-}
-function gridRemoveModel(id){
-  const group=gridDraft?.groups.get(id);if(!group||group.summary_generation||gridLocked())return;
-  if(!group.deleted){group.beforeDelete=new Map();for(const row of gridDraft.rows.values())if(row.group===id||row.anchor===id){group.beforeDelete.set(row.id,row.deleted);row.deleted=true;}group.deleted=true;}
-  else {for(const [rid,deleted] of group.beforeDelete)if(gridRow(rid))gridRow(rid).deleted=deleted;group.deleted=false;}
-  gridDraft.request=null;gridRender();
 }
 function toggleModel(id){
   const kind=planChildKind(state.products.filter(p=>modelGroupKey(p)===id));
@@ -436,7 +430,6 @@ function committeeScopeModels(){
   for(const product of allProducts()){
     if(product.read_only||product.active===false||gridRow(product.id)?.deleted)continue;
     const key=modelGroupKey(product),group=gridDraft?.groups.get(key);
-    if(group?.deleted)continue;
     options.set(key,{
       value:key,key,brand:(group?.brand||product.brand).trim(),model:(group?.model||product.model).trim(),
       parent:product.parent_generation,summary:!!product.summary_generation,
@@ -534,14 +527,13 @@ function gridNewRows(anchor,visible){
     return `<tr class="version-row metric-plan-row grid-new-row" data-new-row="${esc(row.id)}"><th class="sticky-name" scope="row">${gridLabel(row)}</th><td class="sticky-metric">SOP计划量</td>${cells}${range==='rolling'?'':total}</tr>`;
   }).join('');
 }
-function gridAddRow(b=brand,m='',anchor=''){if(!gridDraft||gridLocked()||gridDraft.groups.get(anchor)?.deleted)return;const group=gridDraft.groups.get(anchor);if(group){b=group.brand;m=group.model;}const id='new_'+gridUUID(),isModel=!anchor;gridDraft.rows.set(id,{id,isNew:true,isModel,brand:b||'',model:m||'',version:isModel?modelPlanLabel:'',anchor,parent_generation:group?.parent_generation,values:{},baselines:{},deleted:false});if(anchor)rowExpansion.set(anchor,true);gridDraft.request=null;gridRender();$(`[data-grid-id="${id}"][data-grid-field="${isModel?'model':'version'}"]`)?.focus();}
-function gridRemoveRow(id){if(!gridDraft||gridLocked())return;const row=gridRow(id);if(!row)return;if(row.isNew)gridDraft.rows.delete(id);else row.deleted=!row.deleted;gridDraft.request=null;gridRender();}
+function gridAddRow(b=brand,m='',anchor=''){if(!gridDraft||gridLocked())return;const group=gridDraft.groups.get(anchor);if(group){b=group.brand;m=group.model;}const id='new_'+gridUUID(),isModel=!anchor;gridDraft.rows.set(id,{id,isNew:true,isModel,brand:b||'',model:m||'',version:isModel?modelPlanLabel:'',anchor,parent_generation:group?.parent_generation,values:{},baselines:{},deleted:false});if(anchor)rowExpansion.set(anchor,true);gridDraft.request=null;gridRender();$(`[data-grid-id="${id}"][data-grid-field="${isModel?'model':'version'}"]`)?.focus();}
+function gridRemoveRow(id){if(!gridDraft||gridLocked())return;const row=gridRow(id);if(!row||(row.isModel&&(!row.isNew||row.virtual)))return;if(row.isNew)gridDraft.rows.delete(id);else row.deleted=!row.deleted;gridDraft.request=null;gridRender();}
 function gridQuantity(value){if(value===''||value==null)return null;if(!/^\d+$/.test(String(value).trim()))throw new Error('计划量只能填写非负整数，留空表示待维护');const number=Number(value);if(!Number.isSafeInteger(number)||number>1e12)throw new Error('计划量超出允许范围');return number;}
 function gridPayload(){
   const changes=[],catalog_changes=[],entries=[];const fail=(row,field,message)=>{const element=$(`[data-grid-id="${row.id}"][${field.startsWith('20')?'data-grid-month':'data-grid-field'}="${field}"]`);element?.setAttribute('aria-invalid','true');element?.focus();throw new Error(message);};
   if(!gridDraft.owner.trim())throw new Error('请填写维护人');
   for(const group of gridDraft.groups.values()){
-    if(group.deleted)continue;
     const suffix=(group.originalModel||group.id).match(/(?:^|\s)(20\d{2}款.*)$/)?.[1];
     if(!group.brand.trim()||!group.model.trim()||(suffix&&(!group.model.trim().endsWith(' '+suffix)||!group.model.trim().slice(0,-suffix.length).trim()))){
       const field=!group.brand.trim()?'brand':'model';$$('[data-grid-group]').find(el=>el.dataset.gridGroup===group.id&&el.dataset.gridGroupField===field)?.focus();
@@ -581,7 +573,6 @@ async function saveGrid(){
     if(!response.ok){const error=new Error(result.error||'保存失败');error.definite=response.status>=400&&response.status<500&&response.status!==408&&response.status!==429;throw error;}
     if(!result.ok)throw new Error('无法确认保存结果，请重试确认');
     for(const c of payload.catalog_changes.filter(c=>c.active===false)){const p=gridRow(c.id)?.original;hiddenRows[rowViewKey('version',c.id)]=p?`${p.model} · ${p.version}（已停用）`:c.id;}
-    for(const group of gridDraft.groups.values())if(group.deleted)hiddenRows[rowViewKey('model',group.id)]=group.model+'（已停用）';
     const addedModels=payload.entries.filter(entry=>entry.plan_level==='model'&&!gridRow(entry.client_id)?.virtual);
     const hiddenSaved=persistHiddenRows();owner=payload.owner;gridDraft=null;
     if(addedModels.length||payload.catalog_changes.some(c=>'brand' in c||'model' in c)){brand='';model='';query='';}
@@ -821,8 +812,8 @@ function selectedPanel(ps) {
     return `<div class="progress-row"><strong>${b}</strong><div><div class="progress-label"><span>${done}/${bp.length} 已维护</span><span>${latest?esc(latest.owner):'等待维护'}</span></div><div class="progress-track"><i style="width:${bp.length?done/bp.length*100:0}%"></i></div></div><span class="badge ${done===bp.length&&bp.length?'good':'warn'}">${done===bp.length&&bp.length?'已齐全':'待补齐'}</span></div>`;
   }).join('')}</div></section></div>`;
 }
-function annualQuantity(ps,visibleMonths,field,allowModelTotals=ps.length>1) {
-  const quantities=visibleMonths.map(m=>field==='locks'?sumSales(ps,m,salesIndex,allowModelTotals):sumPlan(ps,m,'sop')).filter(q=>q.total>0);
+function annualQuantity(ps,visibleMonths,field,allowModelTotals=ps.length>1,quantityAt=m=>field==='locks'?sumSales(ps,m,salesIndex,allowModelTotals):sumPlan(ps,m,'sop')) {
+  const quantities=visibleMonths.map(quantityAt).filter(q=>q.total>0);
   const known=quantities.filter(q=>q.value!=null),partial=known.some(q=>q.partial||q.known<q.total);
   return {value:known.length?known.reduce((sum,q)=>sum+q.value,0):null,knownMonths:known.length,totalMonths:quantities.length,partial,complete:quantities.length>0&&known.length===quantities.length&&!partial,model_reference:known.some(q=>q.model_reference)};
 }
@@ -1152,7 +1143,7 @@ function bulkPlan() {
   const chosen=[...visible,...childProducts(visible)].filter(p=>!p.read_only);
   const selectedKeys=new Set(chosen.map(modelGroupKey));
   const ps=allProducts().filter(p=>!p.read_only&&selectedKeys.has(modelGroupKey(p)));
-  for(const p of ps){const id=modelGroupKey(p);if(!groups.has(id))groups.set(id,{id,brand:p.brand,model:p.model,originalModel:p.model,parent_generation:p.parent_generation,summary_generation:p.summary_generation,deleted:false});}
+  for(const p of ps){const id=modelGroupKey(p);if(!groups.has(id))groups.set(id,{id,brand:p.brand,model:p.model,originalModel:p.model,parent_generation:p.parent_generation,summary_generation:p.summary_generation});}
   for(const p of ps){const group=modelGroupKey(p),baselines=Object.fromEntries(allPlans().filter(r=>r.product_id===p.id).map(r=>[r.month,{...r}]));rows.set(p.id,{id:p.id,group,original:{...p},isModel:isModelPlan(p),brand:p.brand,model:catalogModel(p),version:p.version,parent_generation:p.parent_generation,baselines,values:{},deleted:false,isNew:false});if(isModelPlan(p))modelRows.set(group,p.id);}
   for(const p of ps){const group=modelGroupKey(p);if(modelRows.has(group))continue;const id='model_'+gridUUID();modelRows.set(group,id);rows.set(id,{id,group,isNew:true,isModel:true,virtual:true,brand:p.brand,model:p.model,parent_generation:p.parent_generation,version:modelPlanLabel,baselines:{},values:{},deleted:false});}
   const committee=Array.isArray(state.committee?.plan_months)?{
@@ -1397,7 +1388,6 @@ document.addEventListener('click',async e=>{
   const el=e.target.closest('button');if(!el)return;
   try {
     if(el.dataset.gridRemove){gridRemoveRow(el.dataset.gridRemove);return;}
-    if(el.dataset.gridRemoveModel){gridRemoveModel(el.dataset.gridRemoveModel);return;}
     if('gridAddBrand' in el.dataset){gridAddRow(el.dataset.gridAddBrand,el.dataset.gridAddModel,el.dataset.gridAnchor);return;}
     if(el.dataset.optionExpand){const scroll=$('.option-sheet .table-scroll'),left=scroll?.scrollLeft||0,top=scroll?.scrollTop||0,id=el.dataset.optionExpand;if(optionExpanded.has(id))optionExpanded.delete(id);else optionExpanded.add(id);optionPageRender();const next=$('.option-sheet .table-scroll');if(next){next.scrollLeft=left;next.scrollTop=top;}$(`[data-option-expand="${CSS.escape(id)}"]`)?.focus({preventScroll:true});return;}
     if(el.dataset.expand){if(!gridLocked())toggleModel(el.dataset.expand);return;}

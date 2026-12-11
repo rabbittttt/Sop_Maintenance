@@ -175,11 +175,25 @@ def export_content(store, body):
             raise ValidationError("导出月份不能重复。")
         records = state(store)["demand_plans"]
         models = body.get("models")
+        include_inactive = body.get("include_inactive", False)
+        if not isinstance(include_inactive, bool):
+            raise ValidationError("包含已停用车型选项无效。")
+        sales = store.read_sales()
+        products = [*sales["products"], *sales.get("generation_members", {}).get("products", [])]
+        catalog_names = {}
+        active_keys = set()
+        for product in products:
+            brand, model = product["brand"], product_display_model(product)
+            key = model_key(brand, model)
+            catalog_names[key] = {"brand": brand, "model": model}
+            if product.get("active", True):
+                active_keys.add(key)
+        inactive_keys = catalog_names.keys() - active_keys
         if models is None:
-            sales = store.read_sales()
-            products = [*sales["products"], *sales.get("generation_members", {}).get("products", [])]
-            models = [{"brand": p["brand"], "model": product_display_model(p)} for p in products]
-            models.extend({"brand": r["brand"], "model": r["model"]} for r in records)
+            for row in records:
+                brand, model = row["brand"], row["model"]
+                catalog_names.setdefault(model_key(brand, model), {"brand": brand, "model": model})
+            models = list(catalog_names.values())
         if not isinstance(models, list) or len(models) > 15000:
             raise ValidationError("导出车型范围无效。")
         names = {}
@@ -189,9 +203,11 @@ def export_content(store, body):
             brand, model = text_field(item.get("brand"), "品牌", 200), text_field(item.get("model"), "车型", 200)
             if not brand or not model:
                 raise ValidationError("导出车型须包含品牌和车型年款。")
-            names[model_key(brand, model)] = brand, model
+            key = model_key(brand, model)
+            if include_inactive or key not in inactive_keys:
+                names[key] = brand, model
         if not names:
-            raise ValidationError("暂无可导出的车型，请先新增车型或导入要货计划。")
+            raise ValidationError("当前范围没有可导出的车型。")
         quantity_columns = len(months) + sum(month.endswith("-12") for month in months)
         if len(names) * quantity_columns > MAX_QUANTITY_CELLS:
             raise ValidationError("要货计划导出范围过大，请减少车型或月份。")

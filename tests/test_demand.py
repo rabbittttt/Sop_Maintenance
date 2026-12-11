@@ -79,6 +79,25 @@ class DemandTest(unittest.TestCase):
         snapshot = self.store.manual_snapshot('核对')
         self.assertEqual(len(snapshot['demand_plans']), 4)
 
+    def test_export_defaults_to_active_models_and_can_include_retired_demand(self):
+        model_names = ['A 2027款', 'B 2027款']
+        demand.import_content(self.store, self.table([
+            ['智界', model_names[0], 30, None], ['智界', model_names[1], 50, None],
+        ]), base_revision=0, owner='张三')
+        retired = next(p for p in self.store.read_sales()['products'] if p['model'] == model_names[0])
+        self.store.save_products({'changes': [
+            {'id': retired['id'], 'revision': retired['revision'], 'active': False}
+        ]})
+        for scope in ({}, {'models': [{'brand': '智界', 'model': m} for m in model_names]}):
+            for options, expected in (({}, {model_names[1]: 50}), ({'include_inactive': True}, dict(zip(model_names, [30, 50])))):
+                with self.subTest(scope=scope, options=options):
+                    content, _ = demand.export_content(self.store, {'months': ['2026-11'], **scope, **options})
+                    book = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+                    try:
+                        self.assertEqual({row[1]: row[2] for row in book.active.iter_rows(min_row=3, values_only=True)}, expected)
+                    finally:
+                        book.close()
+
     def test_summary_and_members_export_only_direct_inputs(self):
         write_rules(self.rules, {'智界 全新 2027款汇总': ['智界 A 2027款', '智界 B 2027款']})
         self.store.read_sales()
