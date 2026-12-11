@@ -78,29 +78,29 @@ class ExcelNumericTextTest(unittest.TestCase):
 
     def test_numeric_excel_storage_noise_imports_as_integer_in_all_export_combinations(self):
         version_plans = self.download.source_plans()
-        raw = 2999.9999999999995
-        for versions, locks in ((False, False), (False, True), (True, False), (True, True)):
-            with self.subTest(versions=versions, locks=locks):
-                self.fixture.save(self.parent_id, None)
-                content = self.exported(versions, locks)
-                address = self.save_cell(content, 3000)
-                # Preserve the user's exact raw XML value: saving this Python
-                # float through openpyxl would round it back to 3000 first.
-                edit_cell(self.path, address, raw)
-                saved = openpyxl.load_workbook(self.path, read_only=True, data_only=False)
-                try:
-                    cell = saved["SOP计划"][address]
-                    self.assertEqual((cell.value, cell.data_type, cell.number_format), (raw, "n", "0"))
-                finally:
-                    saved.close()
-                status, result = self.upload()
-                self.assertEqual(status, 200, result)
-                self.assertTrue(result["ok"])
-                self.assertEqual((result["imported"], result["created"]), (1, 0))
-                self.assertEqual(self.fixture.value(self.parent_id), 3000)
-                self.assertIs(type(self.fixture.value(self.parent_id)), int)
-                self.assertEqual(self.download.source_plans(), version_plans)
-                self.assertEqual((self.fixture.value("a"), self.fixture.value("b")), (10, 20))
+        for raw, expected in [(74.99999999999996, 75), (2999.9999999999995, 3000)]:
+            for versions, locks in ((False, False), (False, True), (True, False), (True, True)):
+                with self.subTest(raw=raw, versions=versions, locks=locks):
+                    self.fixture.save(self.parent_id, None)
+                    content = self.exported(versions, locks)
+                    address = self.save_cell(content, expected)
+                    # Preserve the user's exact raw XML value: saving this Python
+                    # float through openpyxl can change its serialized precision.
+                    edit_cell(self.path, address, raw)
+                    saved = openpyxl.load_workbook(self.path, read_only=True, data_only=False)
+                    try:
+                        cell = saved["SOP计划"][address]
+                        self.assertEqual((cell.value, cell.data_type, cell.number_format), (raw, "n", "0"))
+                    finally:
+                        saved.close()
+                    status, result = self.upload()
+                    self.assertEqual(status, 200, result)
+                    self.assertTrue(result["ok"])
+                    self.assertEqual((result["imported"], result["created"]), (1, 0))
+                    self.assertEqual(self.fixture.value(self.parent_id), expected)
+                    self.assertIs(type(self.fixture.value(self.parent_id)), int)
+                    self.assertEqual(self.download.source_plans(), version_plans)
+                    self.assertEqual((self.fixture.value("a"), self.fixture.value("b")), (10, 20))
 
     def test_version_plan_text_zero_with_spaces_is_a_real_zero(self):
         content = self.exported(versions=True, locks=True)
@@ -127,7 +127,7 @@ class ExcelNumericTextTest(unittest.TestCase):
 
 
 class ExcelQuantityPrecisionTest(unittest.TestCase):
-    def test_only_adjacent_machine_precision_noise_becomes_an_integer(self):
+    def test_adjacent_machine_precision_noise_becomes_an_integer(self):
         for integer in (1, 3000, 4096):
             for direction in (-math.inf, math.inf):
                 value = math.nextafter(float(integer), direction)
@@ -146,9 +146,7 @@ class ExcelQuantityPrecisionTest(unittest.TestCase):
                    math.nextafter(0.0, math.inf), 1e-100, -1e-100,
                    math.nextafter(10**12, -math.inf), math.nextafter(10**12, math.inf),
                    math.inf, -math.inf, math.nan, True, "3000.0", "=3000", "1e3"]
-        for integer in (1, 3000, 4096):
-            for direction in (-math.inf, math.inf):
-                invalid.append(math.nextafter(math.nextafter(float(integer), direction), direction))
+        invalid.extend([74.9999999999998, 75.0000000000002, 74.9])
         for value in invalid:
             with self.subTest(value=value):
                 with self.assertRaises(ValidationError):

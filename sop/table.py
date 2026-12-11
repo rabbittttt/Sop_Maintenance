@@ -21,11 +21,9 @@ def _quantity(value):
             value = int(digits)
     if isinstance(value, float) and math.isfinite(value) and 0 <= value <= 10**12:
         nearest = round(value)
-        # Excel may serialize an integer as its adjacent binary float (e.g.
-        # 2999.9999999999995 for 3000). Accept only that one-step noise, capped
-        # in absolute size; genuine fractions and nonzero values near zero
-        # must still fail instead of being rounded into a plan quantity.
-        if nearest > 0 and abs(value - nearest) <= min(math.ulp(value), math.ulp(float(nearest)), 1e-9):
+        # Excel quantities can be a few binary steps from the integer. Accept
+        # only differences lost at 15 significant digits, with an absolute cap.
+        if nearest > 0 and abs(value - nearest) <= 1e-9 and float(format(value, ".15g")) == nearest:
             value = nearest
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or value > 10**12 or int(value) != value:
         raise ValidationError("SOP 数量必须为非负整数，空白表示未填写；不能填写公式。")
