@@ -14,6 +14,8 @@
 
 SOP 网关校验可信代理和密钥，POST 还校验 Origin。PlanHub 的 Docker 发布版从包外 `planhub-runtime/config.json` 读取 `publicOrigin`、`sopSecret` 和 `sopSharedConfig`，启动时派生 `config/sop-local.json`。正式入口由公司认证网关核实部门访问资格，门户转发受信请求。后端 `allow_writes` 是全服务维护开关，门户正常运行时设为 `true`。网页保存、Excel 导入和个人视图采用外层系统传给 SOP 的账号；该账号用于业务署名。
 
+车型管理员名单为 SOP 数据库同目录的 `model_admins.json`，内容为短工号 JSON 数组，例如 `["staff001"]`。部署时将名单放在目标 `sop.sqlite3` 旁；服务在请求时读取。网关验证登录者后转发 `X-SOP-User`，支持纯工号、域账号和 UPN，以及工作台现有的 `b64:` 传输格式。SOP 将其与 iframe 的 `account` 按工号核对，忽略大小写。缺少名单、身份未核实或服务暂停写入时，车型管理权限关闭。名单保存在发布包外。
+
 源码联调从本仓库启动 Python，默认与独立入口共用 `../工作台数据/database/sop/`。发布包的 `preview.cmd` 和正式容器默认共用包外 `planhub-runtime/database/sop/`、共享来源及 `logs/sop/`；两种方式应先停一方再启动另一方。源码联调使用 `--snapshot`、发布包本机试运行使用 `preview.cmd -Snapshot` 时才创建隔离数据副本。
 
 ## 发布产物

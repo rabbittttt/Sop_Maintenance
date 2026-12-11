@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from server import make_handler
-from sop.store import ConflictError, SOPStore, TZ, ValidationError
+from sop.store import ConflictError, ModelAdminRequired, SOPStore, TZ, ValidationError
 
 
 class GridBatchTest(unittest.TestCase):
@@ -63,6 +63,35 @@ class GridBatchTest(unittest.TestCase):
     def tables(self):
         return {name: [tuple(r) for r in self.store.db.execute(f"SELECT * FROM {name} ORDER BY rowid")]
                 for name in ("product_catalog", "plans", "events", "catalog_versions", "grid_batch_requests")}
+
+    def test_model_identity_and_last_version_require_catalog_admin(self):
+        # Importing a new year and changing ordinary plan cells still work for a member.
+        created = self.store.save_grid_batch(self.body(entries=[self.entry("v1"), {
+            **self.entry("v2"), "version": "Base"}], changes=[self.edit()]), can_manage_models=False)
+        first, last = (created["entry_ids"][name] for name in ("v1", "v2"))
+        self.store.save_products({"changes": [{"id": first, "revision": self.product(first)["revision"],
+                                              "active": False}]}, can_manage_models=False)
+        for change in ({"model": "Different 2027款"}, {"brand": "享界"}, {"active": False}):
+            with self.subTest(change=change), self.assertRaises(ModelAdminRequired):
+                self.store.save_products({"owner": "admin", "canManageModels": True, "changes": [
+                    {"id": last, "revision": self.product(last)["revision"], **change}]}, can_manage_models=False)
+        request = self.body(changes=[self.edit(999)], catalog_changes=[self.delete(last)])
+        with self.assertRaises(ModelAdminRequired):
+            self.store.save_grid_batch(request, can_manage_models=False)
+        self.assertEqual(self.plan()["sop"], 11)
+        self.assertTrue(self.product(last)["active"])
+        request["model_groups"] = [[first, last]]
+        self.store.save_grid_batch(request, can_manage_models=True)
+        self.assertFalse(self.product(last)["active"])
+        self.assertEqual(self.plan()["sop"], 999)
+
+    def test_admin_group_edit_detects_concurrent_version_creation(self):
+        pid = self.store.save_grid_batch(self.body(entries=[self.entry()]))["entry_ids"]["new"]
+        removal = self.body(catalog_changes=[self.delete(pid)], model_groups=[[pid]])
+        self.store.save_grid_batch(self.body(entries=[{**self.entry(), "version": "Base"}]))
+        with self.assertRaises(ConflictError):
+            self.store.save_grid_batch(removal, can_manage_models=True)
+        self.assertTrue(self.product(pid)["active"])
 
     def test_one_save_edits_renames_adds_and_deactivates_without_erasing_history(self):
         from sop.operations import list_operations
@@ -242,7 +271,7 @@ class GridBatchTest(unittest.TestCase):
             self.store.save_grid_batch(request)
         self.assertEqual(self.tables(), before)
 
-    def test_web_edits_additions_and_deletions_require_no_file(self):
+    def test_console_edits_additions_without_file_but_cannot_delete_model(self):
         maintenance = self.root / "input_file" / "SOP计划维护.xlsx"
         http_server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
         http_server.RequestHandlerClass = make_handler(self.store, self.root, http_server.server_port)
@@ -254,11 +283,18 @@ class GridBatchTest(unittest.TestCase):
             connection.request("POST", "/api/plans/batch-edit", json.dumps(request), {"Content-Type": "application/json"})
             response = connection.getresponse()
             result = json.loads(response.read())
+            self.assertEqual((response.status, result["code"]), (403, "model_admin_required"))
+            self.assertEqual(self.plan()["sop"], 10)
+            self.assertTrue(self.product("b")["active"])
+            request["catalog_changes"] = []
+            connection.request("POST", "/api/plans/batch-edit", json.dumps(request), {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            result = json.loads(response.read())
             self.assertEqual(response.status, 200, result)
             self.assertNotIn("workbook_sync", result)
             self.assertEqual(self.plan()["sop"], 25)
             self.assertEqual(self.plan(result["entry_ids"]["new"], "2027-01")["sop"], 12)
-            self.assertFalse(self.product("b")["active"])
+            self.assertTrue(self.product("b")["active"])
             self.assertFalse(maintenance.exists())
         finally:
             connection.close()

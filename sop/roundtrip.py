@@ -576,7 +576,7 @@ class PlanRoundtrip:
                 entries.append({**labels, "plans": plans})
             return token, expected, values, entries
 
-    def import_content(self, content, choice=None, *, actor=None, confirmation_token=None, receipt_token=None, skip_history=False):
+    def import_content(self, content, choice=None, *, actor=None, confirmation_token=None, receipt_token=None, skip_history=False, can_manage_models=True):
         from .import_guard import ImportGuard
 
         if type(skip_history) is not bool or (skip_history and receipt_token is not None):
@@ -632,7 +632,7 @@ class PlanRoundtrip:
                 if choice is not None and not guard.confirmed:
                     raise ValidationError("冲突确认已失效，请重新导入并核对当前值。")
 
-            result = self._import_content(parsed, choice if guard.confirmed else None, actor=actor,
+            result = self._import_content(parsed, choice if guard.confirmed else None, actor=actor, can_manage_models=can_manage_models,
                                           receipt_month=current if receipt else None, before_commit=check)
             if result.get("status") == "conflict":
                 return guard.preview(result)
@@ -644,7 +644,7 @@ class PlanRoundtrip:
                                           (json.dumps(result, ensure_ascii=False), token))
             return result
 
-    def _import_content(self, parsed, choice=None, *, actor=None, receipt_month=None, before_commit=None):
+    def _import_content(self, parsed, choice=None, *, actor=None, receipt_month=None, before_commit=None, can_manage_models=True):
         token, exported, values, entries = parsed
         if exported.get("_plain_model_table"):
             from .model_import import import_model_table
@@ -725,7 +725,7 @@ class PlanRoundtrip:
                                                           "receipt_month": receipt_month, "catalog_changes": exported.get("_catalog_changes", []),
                                                           "entry_tracking_token": token if exported.get("manifest") is not None else None,
                                                           "owner": actor or "Excel导入", "reason": "导出计划表回填", "notes": ""},
-                                                          before_commit=before_commit)
+                                                          before_commit=before_commit, can_manage_models=can_manage_models)
             except ConflictError as error:
                 for conflict in error.conflicts:
                     index = conflict.get("manual_entry")

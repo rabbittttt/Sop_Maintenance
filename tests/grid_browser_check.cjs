@@ -161,7 +161,7 @@ async function main() {
     const routeApp=async route=>{
       const url=new URL(route.request().url());
       if(url.pathname.startsWith('/api/'))apiPaths.push(url.pathname);
-      if(url.pathname==='/api/session')return route.fulfill({json:{mode:'console',user:sessionAccount,canWrite:true}});
+      if(url.pathname==='/api/session')return route.fulfill({json:{mode:'console',user:sessionAccount,canWrite:true,canManageModels:sessionAccount===mainAccount}});
       if(url.pathname==='/api/option-mix')return route.fulfill({json:{
         source_file:'fixture',latest_date:'2026-10-28',covered_days:28,rows:[{
           generation:'智界 R7 2026款',dimension:'外观',option:'蓝',share:1,share_display:'100%',
@@ -299,6 +299,43 @@ async function main() {
       return;
     }
     await page.goto(origin+'/');
+    if(process.argv.includes('--check-model-admin')){
+      const key='享界|S9 2026款';
+      for(const width of [1440,390]){
+        await page.setViewportSize({width,height:900});
+        for(const account of [otherAccount,mainAccount]){
+          sessionAccount=account;
+          await page.reload();
+          await page.locator('[data-action="bulk-plan"]').click();
+          const remove=page.locator(`[data-grid-remove-model="${key}"]`);
+          const rename=page.locator(`[data-grid-group="${key}"][data-grid-group-field="model"]`);
+          const admin=account===mainAccount;
+          assert.equal(await remove.count(),admin?1:0);
+          assert.equal(await rename.count(),admin?1:0);
+          assert.equal(await page.locator(`[data-grid-anchor="${key}"]`).isEnabled(),true);
+          if(admin){
+            await remove.click();
+            const dialog=page.locator('#retire-model-form');
+            assert.match(await dialog.innerText(),/享界 S9 2026款/);
+            await dialog.getByRole('button',{name:'取消'}).click();
+            assert.equal(await rename.isEnabled(),true);
+            await remove.click();
+            await dialog.getByRole('button',{name:'确认删除'}).click();
+            assert.equal(await rename.isEnabled(),false);
+            assert.deepEqual(await page.evaluate(()=>gridPayload().catalog_changes.filter(change=>change.active===false).map(change=>change.id).sort()),['a','b']);
+            assert.deepEqual(await page.evaluate(()=>gridPayload().model_groups.map(group=>group.sort())),[['a','b']]);
+            await remove.click(); // undo before saving
+            assert.equal(await rename.isEnabled(),true);
+            assert.equal(await page.evaluate(()=>gridPayload().catalog_changes.length),0);
+          }
+          assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+          await page.locator('[data-action="grid-cancel"]').click();
+        }
+      }
+      assert.deepEqual(errors,[]);
+      console.log('PASS: desktop/narrow model-admin controls, retirement confirmation and undo; member controls remain scoped.');
+      return;
+    }
     if(process.argv.includes('--check-snapshot-comparison')){
       await page.locator('.top-nav').getByRole('button',{name:'历史快照',exact:true}).click();
       await checkSnapshotComparison(page);
@@ -659,7 +696,7 @@ async function main() {
     const inlineId=await page.locator('[data-new-row]').last().getAttribute('data-new-row');
     await page.locator(`[data-grid-id="${inlineId}"][data-grid-field="version"]`).fill('新增Plus');
     await cell(inlineId,'2026-10').fill('25');
-    assert.equal(await page.getByRole('button',{name:'删除车型',exact:true}).count(),0);
+    assert.ok(await page.getByRole('button',{name:'删除车型',exact:true}).count()>0);
     assert.equal(await cell('a','2026-10').isEnabled(),true);
     await page.locator(`[data-expand="${groupId}"]`).click();
     assert.equal(await page.locator('[data-version="a"]').count(),0);

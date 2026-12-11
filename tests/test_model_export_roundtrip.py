@@ -13,7 +13,7 @@ import openpyxl
 
 from sop.plan_scope import is_model_plan
 from sop.roundtrip import PlanRoundtrip
-from sop.store import SOPStore, TZ, ValidationError
+from sop.store import ModelAdminRequired, SOPStore, TZ, ValidationError
 from sop.plan_scope import generation_model_groups
 from sop.xlsx_export import write_export_workbook
 from tests.xlsx_edits import change_rows
@@ -226,6 +226,9 @@ class ModelExportRoundtripTest(unittest.TestCase):
         self.export(locks=True, selected=[total, "c"])
         row = int(self.address("C 2026款")[1:])
         change_rows(self.path, row, delete=True)
+        with self.assertRaises(ModelAdminRequired):
+            self.service.import_content(self.path.read_bytes(), actor="member", can_manage_models=False)
+        self.assertTrue(all(p["active"] for p in self.store.list_products()["items"]))
         self.save("c", 73)
         preview = self.import_file()
         self.assertEqual(preview["status"], "conflict")

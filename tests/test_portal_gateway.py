@@ -45,7 +45,7 @@ class RoundtripStub:
     def __init__(self):
         self.actors = []
 
-    def import_content(self, content, choice=None, *, actor=None):
+    def import_content(self, content, choice=None, *, actor=None, can_manage_models=False):
         self.actors.append(actor)
         return {"ok": True}
 
@@ -99,6 +99,21 @@ def request(server, path="/sop/", *, method="GET", body=None, headers=None):
 
 
 class GatewayHTTPTest(unittest.TestCase):
+    def test_verified_short_account_uses_private_model_grant(self):
+        with tempfile.TemporaryDirectory() as directory, running(writes=True) as (server, store, _):
+            store.db_path = Path(directory) / "sop.sqlite3"
+            (store.db_path.parent / "model_admins.json").write_text('["staff001"]', encoding="utf-8")
+            headers = {**frame_headers("staff001"), "X-SOP-User": "staff001"}
+            status, _, body = request(server, "/sop/api/session", headers=headers)
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(body)["canManageModels"])
+            for verified in ("staff002", None):
+                status, _, body = request(server, "/sop/api/session", headers={**headers, "X-SOP-User": verified})
+                self.assertEqual(status, 200)
+                session = json.loads(body)
+                self.assertFalse(session["canManageModels"])
+                self.assertTrue(session["canWrite"])
+
     def test_reload_reads_current_frontend_files_in_running_portal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -198,7 +213,7 @@ class GatewayHTTPTest(unittest.TestCase):
         with running() as (server, store, _):
             code, _, body = request(server, "/sop/api/session")
             self.assertEqual(json.loads(body), {"mode": "gateway", "user": PRINCIPAL, "account": PRINCIPAL,
-                                               "roleCode": "0", "roleName": "计划员", "canWrite": False})
+                                               "roleCode": "0", "roleName": "计划员", "canWrite": False, "canManageModels": False})
             self.assertEqual(request(server, "/sop/api/write-access", method="POST")[0], 403)
             self.assertEqual(request(server, "/sop/api/plans", method="POST", body={"owner": "forged"})[0], 403)
             self.assertEqual(request(server, headers={"Origin": "https://other.example"})[0], 403)
@@ -290,7 +305,7 @@ class GatewayHTTPTest(unittest.TestCase):
         with running(gateway_mode=False) as (server, _, _):
             code, headers, body = request(server, "/api/session")
             self.assertEqual(code, 200)
-            self.assertEqual(json.loads(body), {"mode": "console", "user": None, "canWrite": True})
+            self.assertEqual(json.loads(body), {"mode": "console", "user": None, "canWrite": True, "canManageModels": False})
             self.assertNotIn("X-Frame-Options", headers)
             self.assertNotIn("frame-ancestors", headers.get("Content-Security-Policy", ""))
             self.assertEqual(request(server, "/api/session", headers={"Origin": ORIGIN})[0], 403)

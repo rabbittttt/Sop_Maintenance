@@ -24,7 +24,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from sop.paths import runtime_data_directory, service_log_directory, source_directory
-from sop.store import ConflictError, SOPStore, ValidationError
+from sop.store import ConflictError, ModelAdminRequired, SOPStore, ValidationError
+from sop.model_admin import can_manage_models
 from sop.backup import SnapshotBackup
 from sop.export import ExportError, MAX_REQUEST_BYTES, PlanExport
 from sop.refresh import SalesRefresh
@@ -336,8 +337,16 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 raise ValidationError("请求内容必须为对象。")
             return value
 
+        def _can_manage_models(self):
+            if not gateway or not gateway.allow_writes or not self.actor:
+                return False
+            db_path = getattr(store, "db_path", None)
+            return bool(db_path and can_manage_models(db_path.parent, self.headers, self.identity.get("account")))
+
         def _handle_error(self, error):
-            if isinstance(error, GatewayError):
+            if isinstance(error, ModelAdminRequired):
+                self._json({"code": "model_admin_required", "error": str(error)}, 403)
+            elif isinstance(error, GatewayError):
                 self._json({"error": str(error)}, error.status)
             elif isinstance(error, ConflictError):
                 self._json({"error": str(error), "conflicts": error.conflicts,
@@ -364,7 +373,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             try:
                 if path == "/api/session":
                     self._json({"mode": "gateway" if gateway else "console",
-                                "user": self.actor,
+                                "user": self.actor, "canManageModels": self._can_manage_models(),
                                 **self.identity, "canWrite": bool(self.actor and gateway.allow_writes) if gateway else True})
                 elif path == "/api/user-views":
                     principal = self.actor
@@ -570,6 +579,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     if not decoded or len(decoded) > 12 * 1024 * 1024:
                         raise ValidationError("Excel 文件为空或超过 12 MB。")
                     result = roundtrip_service().import_content(decoded, choice=body.get("choice"),
+                        can_manage_models=self._can_manage_models(),
                         **({"skip_history": body["skip_history"]} if "skip_history" in body else {}),
                         **({"receipt_token": body["receipt_token"]} if "receipt_token" in body else {}),
                         **({"confirmation_token": body["confirmation_token"]} if "confirmation_token" in body else {}),
@@ -580,12 +590,12 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 elif path == "/api/plans":
                     result = store.save_plans(body)
                 elif path == "/api/plans/batch-edit":
-                    result = store.save_grid_batch(body)
+                    result = store.save_grid_batch(body, can_manage_models=self._can_manage_models())
                 elif path == "/api/committee-decisions/meeting-date":
                     from sop.committee import save_meeting_date
                     result = save_meeting_date(store, {**body, "owner": actor or body.get("owner")})
                 elif path == "/api/products":
-                    result = store.save_products(body)
+                    result = store.save_products(body, can_manage_models=self._can_manage_models())
                 elif path in {"/api/receipts", "/api/shipments"}:
                     result = store.save_receipts(body)
                 elif path == "/api/settings":

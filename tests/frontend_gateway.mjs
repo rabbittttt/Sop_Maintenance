@@ -24,7 +24,7 @@ function fixture(base='/sop/', frameAccount=null) {
     fetch:async(path,options)=>{requests.push({path,options});const reply=replies.get(path);if(!reply)throw new Error('Unexpected path: '+path);return reply();}});
   vm.runInContext(prefix,context);
   const run=code=>vm.runInContext(code,context);
-  const respond=(path,status,body)=>replies.set(base.replace(/\/$/,'')+path,async()=>({ok:status>=200&&status<300,status,json:async()=>body}));
+  const respond=(path,status,body)=>replies.set(base.replace(/\/$/,'')+path,async()=>({ok:status>=200&&status<300,status,clone:()=>({json:async()=>body}),json:async()=>body}));
   return {run,respond,requests,nodes,controls};
 }
 
@@ -84,6 +84,13 @@ assert.equal(f.nodes.get('#access-status').hidden,true,'Successful access must n
 assert.equal(f.nodes.get('#access-status').textContent,'');
 await f.run("api('/api/plans',{owner:'CORP\\planner',changes:[]})");
 assert.equal(f.requests.at(-1).path,'/sop/api/plans');
+assert.equal(f.run('access.canManageModels'),false);
+f.respond('/api/session',200,{mode:'gateway',user:'CORP\\planner',canWrite:true,canManageModels:true});
+await f.run('initializeAccess()');
+assert.equal(f.run('access.canManageModels'),true);
+f.respond('/api/products',403,{error:'需要车型管理员权限',code:'model_admin_required'});
+assert.equal((await f.run("serviceFetch('/api/products',{method:'POST'})")).status,403);
+assert.equal(f.run('access.canWrite'),true,'A denied model edit must not block plan edits');
 f.respond('/api/plans',403,{error:'permission revoked'});
 await assert.rejects(f.run("api('/api/plans',{changes:[]})"),/暂停写入/);
 assert.equal(f.run('access.canWrite'),false,'Permission revocation locks subsequent edits');

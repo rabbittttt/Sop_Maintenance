@@ -7,7 +7,7 @@
 
 ## Department portal access
 
-- Portal users are department members with equal business capabilities. Do not add reader/editor roles or write-group checks.
+- Department members can maintain plans. Renaming an existing model or retiring the entire model requires model administration, checked for the authenticated employee in the private runtime allowlist.
 - Keep trusted identity for audit, same-origin/proxy validation, and the department access boundary. AllowWrites/allow_writes is a service-wide maintenance switch, not a user role.
 - Do not apply IIS/security configuration or deploy automatically. Portal preview uses the configured persistent database by default; saved changes survive restart. Only explicit --snapshot testing uses an isolated copy without writing back to original business data. Server-side maintenance workbooks are legacy files; current plan Excel edits go through page export/import.
 

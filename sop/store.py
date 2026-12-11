@@ -29,6 +29,10 @@ class ValidationError(ValueError):
     pass
 
 
+class ModelAdminRequired(PermissionError):
+    pass
+
+
 class ConflictError(ValueError):
     def __init__(self, conflicts):
         super().__init__("数据已被更新，请先刷新后再保存。")
@@ -711,7 +715,55 @@ class SOPStore:
     def list_products(self):
         return {"items": self.read_sales()["products"]}
 
-    def save_products(self, body):
+    def _check_model_groups(self, body, can_manage_models):
+        # The client records all stable IDs when editing an entire model. Recheck
+        # membership under the write lock so newly added versions cannot be left behind.
+        if "model_groups" not in body:
+            return
+        groups = body["model_groups"]
+        if (not isinstance(groups, list) or len(groups) > 2000
+                or any(not isinstance(ids, list) or not ids or len(ids) > 5000
+                       or any(not isinstance(pid, str) or not pid for pid in ids)
+                       or len(set(ids)) != len(ids) for ids in groups)):
+            raise ValidationError("车型成员清单无效，请刷新后重试。")
+        if not groups:
+            return
+        if not can_manage_models:
+            raise ModelAdminRequired("整车型修改需要车型管理员权限。")
+        sales = self._catalog_sales(self._read_source_sales())
+        members = {}
+        for p in [*sales["products"], *sales.get("generation_members", {}).get("products", [])]:
+            members.setdefault((p["brand"], p["model"], p.get("parent_generation")), set()).add(p["id"])
+        complete_groups = {frozenset(ids) for ids in members.values()}
+        if any(frozenset(ids) not in complete_groups for ids in groups):
+            raise ConflictError([{"kind": "catalog", "field": "model", "reason": "members_changed",
+                                  "message": "车型成员已变化，请刷新后重新核对整车型操作。"}])
+
+    def _model_catalog_baseline(self, can_manage_models, changes):
+        # Called after BEGIN IMMEDIATE so concurrent requests see the preceding commit.
+        if can_manage_models or not changes:
+            return None
+        return self._model_catalog_state()
+
+    def _model_catalog_state(self):
+        identities, active_models = {}, set()
+        for product in self._catalog_items():
+            model = (product["brand"], product_display_model(product), product.get("summary_generation"))
+            identities[product["id"]] = (model, product["model"])
+            if product["active"]:
+                active_models.add(model)
+        return identities, active_models
+
+    def _check_model_catalog(self, before):
+        if before is None:
+            return
+        old_identities, old_active = before
+        identities, active_models = self._model_catalog_state()
+        if old_active - active_models or any(old_identities[pid] != identities[pid]
+                                              for pid in old_identities.keys() & identities.keys()):
+            raise ModelAdminRequired("修改车型名称、品牌或停用整个车型需要车型管理员权限。")
+
+    def save_products(self, body, *, can_manage_models=True):
         """Atomically create, rename or deactivate products, keeping IDs permanent."""
         if not isinstance(body, dict) or not isinstance(body.get("changes"), list) or not 1 <= len(body["changes"]) <= 2000:
             raise ValidationError("请提供 1 至 2000 条产品变更。")
@@ -722,6 +774,8 @@ class SOPStore:
             self.read_sales()
             self.db.execute("BEGIN IMMEDIATE")
             try:
+                self._check_model_groups(body, can_manage_models)
+                model_baseline = self._model_catalog_baseline(can_manage_models, body["changes"])
                 prepared, seen, conflicts = [], set(), []
                 aliases = self.source_aliases()
                 current = stamp(self.clock())
@@ -837,6 +891,7 @@ class SOPStore:
                     saved_ids.append(pid)
                 self._validate_model_plan_catalog()
                 changed = self._ensure_catalog_fields() or changed
+                self._check_model_catalog(model_baseline)
                 if changed:
                     self._record_catalog(owner, reason)
                 saved = [p for p in self._catalog_items() if p["id"] in saved_ids]
@@ -957,9 +1012,9 @@ class SOPStore:
     def save_plans(self, body):
         return self._save(body, "plan")
 
-    def save_grid_batch(self, body):
+    def save_grid_batch(self, body, *, can_manage_models=True):
         from .grid import save_grid_batch
-        return save_grid_batch(self, body)
+        return save_grid_batch(self, body, can_manage_models=can_manage_models)
 
     def _validate_model_plan_catalog(self):
         seen = set()
@@ -1070,9 +1125,9 @@ class SOPStore:
         self._validate_model_plan_catalog()
         return updated, deactivated
 
-    def import_workbook_plans(self, body, *, before_commit=None):
+    def import_workbook_plans(self, body, *, before_commit=None, can_manage_models=True):
         from .plan_import import import_workbook_plans
-        return import_workbook_plans(self, body, before_commit=before_commit)
+        return import_workbook_plans(self, body, before_commit=before_commit, can_manage_models=can_manage_models)
 
     def save_receipts(self, body):
         if isinstance(body, dict) and body.get("scope") == "model":

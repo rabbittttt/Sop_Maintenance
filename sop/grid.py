@@ -18,9 +18,9 @@ def _revision(value):
     return value
 
 
-def save_grid_batch(store, body):
+def save_grid_batch(store, body, *, can_manage_models=True):
     allowed = {"request_id", "owner", "reason", "notes", "generation_mode", "generation_rule_signature",
-               "changes", "catalog_changes", "entries", "committee", "historical_receipt_correction"}
+               "changes", "catalog_changes", "entries", "committee", "historical_receipt_correction", "model_groups"}
     if not isinstance(body, dict) or set(body) - allowed:
         raise ValidationError("表格批量维护请求格式无效。")
     try:
@@ -89,6 +89,8 @@ def save_grid_batch(store, body):
                         if "committee" in body else None)
             # Recheck catalog revisions under the database write lock too.
             raw = {p["id"]: p for p in store._catalog_items()}
+            store._check_model_groups(body, can_manage_models)
+            model_baseline = store._model_catalog_baseline(can_manage_models, edits)
             conflicts, trusted_edits, touched, deleted = [], [], set(), set()
             for change in edits:
                 fields = {"id", "revision", "brand", "model", "version", "active", "plan_revisions"}
@@ -226,6 +228,7 @@ def save_grid_batch(store, body):
                 ordinary.extend({"product_id": pid, "month": month, "sop": sop, "forecast": None, "revision": 0, "notes": notes}
                                 for month, sop in values)
 
+            store._check_model_catalog(model_baseline)
             prepared, _, _, _ = store._changes({"changes": ordinary, "owner": owner, "reason": reason, "notes": notes},
                                                "plan", products=catalog, allow_empty=True)
             operation_id = uuid.uuid4().hex

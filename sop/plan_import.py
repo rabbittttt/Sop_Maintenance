@@ -9,7 +9,7 @@ from .store import (ConflictError, ValidationError, TZ, catalog_name_key, displa
                     quantity, stamp, text_field, validate_month)
 
 
-def import_workbook_plans(store, body, *, before_commit=None):
+def import_workbook_plans(store, body, *, before_commit=None, can_manage_models=True):
     """Import known cells and named entry rows as one catalog/plan transaction.
 
     Blank entry cells do not clear existing plans. Cell conflicts are checked against the exported baseline and
@@ -42,6 +42,7 @@ def import_workbook_plans(store, body, *, before_commit=None):
             plan_end = horizon(current_month, store.settings()["bridge_m6"])
             if before_commit is not None:
                 before_commit()
+            model_baseline = store._model_catalog_baseline(can_manage_models, catalog_changes)
             catalog_updated, deactivated = store._merge_workbook_catalog(
                 catalog_changes, choice, current_stamp, current_month)
             names = {}
@@ -184,6 +185,7 @@ def import_workbook_plans(store, body, *, before_commit=None):
                     tracked[name] = pid
                 store.db.execute("INSERT OR REPLACE INTO plan_download_entry_imports(token,payload) VALUES (?,?)",
                                 (entry_tracking_token, json.dumps(tracked, ensure_ascii=False, sort_keys=True)))
+            store._check_model_catalog(model_baseline)
             store.db.execute("COMMIT")
         except Exception:
             store.db.execute("ROLLBACK")

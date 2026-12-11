@@ -37,7 +37,7 @@ class RoundtripStub:
     def register(self, path, context):
         self.registered.append((path.exists(), context))
 
-    def import_content(self, content, choice=None, *, confirmation_token=None):
+    def import_content(self, content, choice=None, *, confirmation_token=None, can_manage_models=False):
         self.confirmation_token = confirmation_token
         self.uploads.append((content, choice))
         if self.error:

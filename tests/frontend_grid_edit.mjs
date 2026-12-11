@@ -42,7 +42,7 @@ const context=vm.createContext({document:{querySelector:s=>nodes.get(s)||null,qu
 import {dashboardSource as source} from './dashboard_source.mjs';
 vm.runInContext(source.split("document.addEventListener('click'")[0],context);
 const run=code=>vm.runInContext(code,context),plain=value=>JSON.parse(JSON.stringify(value));
-run("let searchTimer;state=initial;access.user=account;owner=account;viewStoreStatus='ready';indexData();toast=()=>{};openDialog=()=>{throw Error('unexpected modal')};");
+run("let searchTimer;state=initial;access.user=account;access.canManageModels=true;owner=account;viewStoreStatus='ready';indexData();toast=()=>{};openDialog=()=>{throw Error('unexpected modal')};");
 // HTTP intranet origins may expose getRandomValues but not randomUUID.
 run('crypto.randomUUID=undefined');
 assert.match(run('gridUUID()'),/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -162,10 +162,11 @@ run("state={...initial,products:[...initial.products,{...initial.products[0],id:
 run("gridChangeModel('享界|S9 2025款','model','S9 改名 2025款');gridRow(gridDraft.modelRows.get('享界|S9 2025款')).values['2026-10']='60'");
 payload=plain(run('gridPayload()'));
 assert.deepEqual(payload.catalog_changes.map(c=>c.id).sort(),['a','hidden']);
+assert.deepEqual(payload.model_groups.map(group=>group.sort()),[['a','hidden']]);
 assert.ok(payload.catalog_changes.every(c=>c.model==='S9 改名 2025款'));
 assert.equal(payload.entries[0].plans[0].sop,60);
 run("gridAddRow('享界','S9 2025款','享界|S9 2025款');const extra=[...gridDraft.rows.values()].find(r=>r.isNew&&!r.virtual);extra.version='新增';extra.values['2026-10']='8'");
-assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-remove-model/);
+assert.match(nodes.get('#app').innerHTML,/data-grid-remove-model/);
 run("gridRemoveRow(gridDraft.modelRows.get('享界|S9 2025款'))");
 payload=plain(run('gridPayload()'));
 assert.ok(payload.catalog_changes.every(c=>c.active!==false),'The model row cannot deactivate the model or any of its versions');
@@ -175,6 +176,10 @@ run("toggleModel('享界|S9 2025款')");
 assert.equal(plain(run('gridPayload()')).entries.find(c=>c.plan_level==='model').plans[0].sop,60);
 run("gridChangeModel('享界|S9 2025款','model','S9 2024款')");
 assert.throws(()=>run('gridPayload()'),/保留年款/);
+run("access.canManageModels=false;state=initial;gridDraft=null;indexData();bulkPlan();gridRender()");
+assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-remove-model|data-grid-group-field/);
+run("gridChangeModel('享界|S9 2025款','model','S9 改名 2025款');gridRemoveModel('享界|S9 2025款');gridRemoveRow('a')");
+assert.deepEqual(plain(run('gridPayload().catalog_changes')),[]);
 run("state={...initial,products:[],plans:[]};gridDraft=null;hiddenRows={};brand='';model='';query='';range='rolling';indexData();planning();bulkPlan();gridAddRow();");
 assert.equal(run('gridDraft.rows.size'),1,'An empty catalog must allow adding the first row without a workbook');
 assert.match(nodes.get('#app').innerHTML,/data-new-row=/);

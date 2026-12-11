@@ -46,6 +46,7 @@ assert.deepEqual([...new Set(exported.rows.map(row=>row[2]))],['S9 2025款','S9 
 // Editing only a version submits the original catalog model, never the display suffix.
 run("editProduct('old')");
 assert.equal(get('catalog-model').value,'S9');
+assert.match(html,/id="catalog-model" readonly/);
 assert.match(html,/销量来源　享界 S9 2025款/);
 assert.match(html,/来源位置未记录/);
 get('catalog-version').value='Max 新名称';get('catalog-owner').value='测试';
@@ -63,13 +64,13 @@ assert.equal(requests.at(-1).body.changes[0].model,'S9 2026款');
 assert.equal(requests.at(-1).body.changes[0].id,undefined);
 
 // Renaming one year does not rename another year or erase a BETA source label on a no-op.
-run("brand='享界';model='S9 2026款';renameModel()");
+run("brand='享界';model='S9 2026款';access.canManageModels=true;renameModel()");
 assert.equal(get('rename-from').value,'享界\tS9 2026款');
 assert.equal(get('rename-to').value,'S9');
 get('rename-owner').value='测试';
 await send('rename-model-form');
 assert.deepEqual(requests.at(-1).body.changes.map(c=>[c.id,c.model]),[['new','S9'],['beta','S9 BETA']]);
-run("brand='享界';model='S9 2026款';renameModel()");
+run("brand='享界';model='S9 2026款';access.canManageModels=true;renameModel()");
 get('rename-to').value='S9改名';get('rename-owner').value='测试';
 await send('rename-model-form');
 assert.deepEqual(requests.at(-1).body.changes.map(c=>[c.id,c.model]),[['new','S9改名'],['beta','S9改名']]);

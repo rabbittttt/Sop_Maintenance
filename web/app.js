@@ -9,10 +9,10 @@ const serviceBase = (() => {
   return directory === '/' ? '' : directory.replace(/\/$/, '');
 })();
 const frameAccount = typeof window === 'undefined' ? null : window.sopFrameAccount;
-const access = {gateway:!!serviceBase,canWrite:!serviceBase && !frameAccount,user:'',message:serviceBase?'正在连接业务服务…':''};
+const access = {gateway:!!serviceBase,canWrite:!serviceBase && !frameAccount,canManageModels:false,user:'',message:serviceBase?'正在连接业务服务…':''};
 const hasTrustedOperator = () => !!frameAccount || access.gateway || !!access.user;
 const writeActions = new Set(['grid-save','grid-add','manage-products','new-product','rename-model','edit-first','bulk-plan','export-plan','import-plan','detail-edit','edit-receipts','edit-meeting-date','create-snapshot','view-save','view-delete','view-import-local']);
-const readOnlyMessage = '当前服务暂停写入或连接校验未通过，请稍后重试或联系维护人员。部门成员使用相同的业务功能。';
+const readOnlyMessage = '当前服务暂停写入或连接校验未通过，请稍后重试或联系维护人员。';
 function serviceUrl(path) {
   if (typeof path !== 'string' || !path.startsWith('/api/') || /[\\\r\n]/.test(path)) throw new Error('无效的业务接口地址');
   return serviceBase + path;
@@ -39,6 +39,8 @@ async function serviceFetch(path, options = {}, writeProbe = false) {
     error.connection = true; error.cause = cause; throw error;
   }
   if (mutating && response.status === 403 && access.gateway) {
+    if (!writeProbe && (await response.clone().json().catch(() => null))?.code === 'model_admin_required') return response;
+    access.canManageModels = false;
     access.canWrite = false; access.message = readOnlyMessage; applyAccessControls();
     if (!writeProbe) {const error = new Error(readOnlyMessage);error.definite = true;throw error;}
   }
@@ -65,6 +67,7 @@ function applyAccessControls() {
   if (hasTrustedOperator()) $$('input[id$="-owner"]').forEach(control => {control.value = access.user;control.readOnly = true;control.setAttribute('aria-readonly','true');});
 }
 async function initializeAccess() {
+  access.canManageModels = false;
   try {
     if (frameAccount) {
       access.message = '等待门户账号。';
@@ -90,6 +93,7 @@ async function initializeAccess() {
       }
       access.message = access.canWrite ? '' : readOnlyMessage;
     }
+    access.canManageModels = access.canWrite && session.canManageModels === true;
   } catch (error) {
     // A root-only legacy console has no session API. Subpath deployments fail closed.
     access.canWrite = !serviceBase && !access.gateway && !frameAccount;
@@ -384,22 +388,55 @@ async function retryTableViews(){
 function gridLocked(){return !!(gridDraft?.saving||gridDraft?.uncertain);}
 function gridRow(id){return gridDraft?.rows.get(id);}
 function gridRender(){const scroll=$('.plan-card .table-scroll'),position=scroll?{left:scroll.scrollLeft,top:scroll.scrollTop}:null;planning();const next=$('.plan-card .table-scroll');if(next&&position){next.scrollLeft=position.left;next.scrollTop=position.top;}}
+function canRemoveVersion(row){
+  if(row.isNew||row.deleted||row.original?.active===false||access.canManageModels)return true;
+  return [...gridDraft.rows.values()].some(other=>other.id!==row.id&&!other.virtual&&!other.deleted&&
+    other.original?.active!==false&&(other.group===row.group||other.anchor===row.group));
+}
 function gridLabel(row){
+  const allowRemoval=canRemoveVersion(row);
   const locked=gridLocked()||row.deleted,fields=row.isModel?['brand','model']:(row.original||row.anchor)?['version']:['brand','model','version'];
   const labels={brand:'品牌',model:'车型＋年款',version:'版本'};
-  return `<div class="grid-row-labels${row.isModel?' model-labels':fields.length===1?' version-labels':''}">${fields.map(field=>`<label><span class="${fields.length===1?'visually-hidden':''}">${labels[field]}</span><input data-grid-id="${esc(row.id)}" data-grid-field="${field}" value="${esc(row[field])}"${row.isNew&&row.isModel?` placeholder="${field==='brand'?'填写品牌':'填写车型及年款，如 新车型 2027款'}"`:''} maxlength="200" aria-label="${labels[field]} ${esc(row.original?.version||'新增行')}" ${locked?'disabled':''}></label>`).join('')}<button type="button" class="button small grid-remove" data-grid-remove="${esc(row.id)}" title="删除按停用处理，保留历史" ${gridLocked()?'disabled':''}>${row.deleted?'撤销删除':row.isNew?'移除':'删除行'}</button></div>`;
+  return `<div class="grid-row-labels${row.isModel?' model-labels':fields.length===1?' version-labels':''}">${fields.map(field=>`<label><span class="${fields.length===1?'visually-hidden':''}">${labels[field]}</span><input data-grid-id="${esc(row.id)}" data-grid-field="${field}" value="${esc(row[field])}"${row.isNew&&row.isModel?` placeholder="${field==='brand'?'填写品牌':'填写车型及年款，如 新车型 2027款'}"`:''} maxlength="200" aria-label="${labels[field]} ${esc(row.original?.version||'新增行')}" ${locked?'disabled':''}></label>`).join('')}<button type="button" class="button small grid-remove" data-grid-remove="${esc(row.id)}" title="${allowRemoval?'删除按停用处理，保留历史':'停用整个车型需要车型管理员权限'}" ${gridLocked()||gridDraft.groups.get(row.group)?.deleted||!allowRemoval?'disabled':''}>${row.deleted?'撤销删除':row.isNew?'移除':'删除行'}</button></div>`;
 }
 function gridModelLabel(id,isOpen,detailKind){
-  const group=gridDraft.groups.get(id),disabled=gridLocked();
+  const group=gridDraft.groups.get(id),disabled=gridLocked()||group.deleted;
   const toggle=detailKind?`<button type="button" class="button small" data-expand="${esc(id)}" aria-expanded="${isOpen}" ${gridLocked()?'disabled':''}>${isOpen?'收起':'展开'}${detailKind==='generations'?'单代际':'版本'}</button>`:'';
   if(group.summary_generation)return `<strong>${esc(group.model)}</strong>${toggle?`<div class="grid-row-actions">${toggle}</div>`:''}`;
-  return `<div class="grid-row-labels model-labels">${['brand','model'].map(field=>`<label><span>${field==='brand'?'品牌':'车型＋年款'}</span><input data-grid-group="${esc(id)}" data-grid-group-field="${field}" value="${esc(group[field])}" maxlength="200" aria-label="${field==='brand'?'品牌':'车型＋年款'} ${esc(id)}" ${disabled?'disabled':''}></label>`).join('')}</div><div class="grid-row-actions">${toggle}<button type="button" class="button small" data-grid-add-brand="${esc(group.brand)}" data-grid-add-model="${esc(group.model)}" data-grid-anchor="${esc(id)}" ${disabled?'disabled':''}>新增版本</button></div>`;
+  const label=access.canManageModels?`<div class="grid-row-labels model-labels">${['brand','model'].map(field=>`<label><span>${field==='brand'?'品牌':'车型＋年款'}</span><input data-grid-group="${esc(id)}" data-grid-group-field="${field}" value="${esc(group[field])}" maxlength="200" aria-label="${field==='brand'?'品牌':'车型＋年款'} ${esc(id)}" ${disabled?'disabled':''}></label>`).join('')}</div>`:`<strong>${esc(group.model)}</strong>`;
+  const remove=access.canManageModels?`<button type="button" class="button small" data-grid-remove-model="${esc(id)}" ${gridLocked()?'disabled':''}>${group.deleted?'撤销删除':'删除车型'}</button>`:'';
+  return `${label}<div class="grid-row-actions">${toggle}<button type="button" class="button small" data-grid-add-brand="${esc(group.brand)}" data-grid-add-model="${esc(group.model)}" data-grid-anchor="${esc(id)}" ${disabled?'disabled':''}>新增版本</button>${remove}</div>`;
 }
 function gridChangeModel(id,field,value){
-  const group=gridDraft?.groups.get(id);if(!group||group.summary_generation||gridLocked()||!['brand','model'].includes(field))return;
+  const group=gridDraft?.groups.get(id);if(!access.canManageModels||!group||group.summary_generation||group.deleted||gridLocked()||!['brand','model'].includes(field))return;
   group[field]=value;
   for(const row of gridDraft.rows.values())if(row.group===id||row.anchor===id)row[field]=value;
   gridDraft.request=null;
+}
+function gridRemoveModel(id){
+  const group=gridDraft?.groups.get(id);
+  if(!access.canManageModels||!group||group.summary_generation||gridLocked())return;
+  if(group.deleted){
+    for(const [rowId,wasDeleted] of group.beforeDelete)gridRow(rowId).deleted=wasDeleted;
+    group.deleted=false;
+    gridDraft.request=null;
+    gridRender();
+    return;
+  }
+  openDialog(`<form id="retire-model-form"><h2>删除车型</h2><p>保存后将停用 ${esc(group.brand)} ${esc(group.model)} 及其全部版本，保留历史记录。</p><div class="dialog-actions"><button type="button" class="button secondary" data-cancel-retirement>取消</button><button type="submit" class="button primary">确认删除</button></div></form>`);
+  $('#retire-model-form').onsubmit=event=>{
+    event.preventDefault();
+    closeDialog();
+    if(!access.canManageModels||gridDraft?.groups.get(id)!==group||gridLocked())return;
+    group.beforeDelete=new Map();
+    for(const row of gridDraft.rows.values())if(row.group===id||row.anchor===id){
+      group.beforeDelete.set(row.id,row.deleted);
+      row.deleted=true;
+    }
+    group.deleted=true;
+    gridDraft.request=null;
+    gridRender();
+  };
 }
 function toggleModel(id){
   const kind=planChildKind(state.products.filter(p=>modelGroupKey(p)===id));
@@ -527,13 +564,14 @@ function gridNewRows(anchor,visible){
     return `<tr class="version-row metric-plan-row grid-new-row" data-new-row="${esc(row.id)}"><th class="sticky-name" scope="row">${gridLabel(row)}</th><td class="sticky-metric">SOP计划量</td>${cells}${range==='rolling'?'':total}</tr>`;
   }).join('');
 }
-function gridAddRow(b=brand,m='',anchor=''){if(!gridDraft||gridLocked())return;const group=gridDraft.groups.get(anchor);if(group){b=group.brand;m=group.model;}const id='new_'+gridUUID(),isModel=!anchor;gridDraft.rows.set(id,{id,isNew:true,isModel,brand:b||'',model:m||'',version:isModel?modelPlanLabel:'',anchor,parent_generation:group?.parent_generation,values:{},baselines:{},deleted:false});if(anchor)rowExpansion.set(anchor,true);gridDraft.request=null;gridRender();$(`[data-grid-id="${id}"][data-grid-field="${isModel?'model':'version'}"]`)?.focus();}
-function gridRemoveRow(id){if(!gridDraft||gridLocked())return;const row=gridRow(id);if(!row||(row.isModel&&(!row.isNew||row.virtual)))return;if(row.isNew)gridDraft.rows.delete(id);else row.deleted=!row.deleted;gridDraft.request=null;gridRender();}
+function gridAddRow(b=brand,m='',anchor=''){if(!gridDraft||gridLocked()||gridDraft.groups.get(anchor)?.deleted)return;const group=gridDraft.groups.get(anchor);if(group){b=group.brand;m=group.model;}const id='new_'+gridUUID(),isModel=!anchor;gridDraft.rows.set(id,{id,isNew:true,isModel,brand:b||'',model:m||'',version:isModel?modelPlanLabel:'',anchor,parent_generation:group?.parent_generation,values:{},baselines:{},deleted:false});if(anchor)rowExpansion.set(anchor,true);gridDraft.request=null;gridRender();$(`[data-grid-id="${id}"][data-grid-field="${isModel?'model':'version'}"]`)?.focus();}
+function gridRemoveRow(id){if(!gridDraft||gridLocked())return;const row=gridRow(id);if(!row||gridDraft.groups.get(row.group||row.anchor)?.deleted||!canRemoveVersion(row)||(row.isModel&&(!row.isNew||row.virtual)))return;if(row.isNew)gridDraft.rows.delete(id);else row.deleted=!row.deleted;gridDraft.request=null;gridRender();}
 function gridQuantity(value){if(value===''||value==null)return null;if(!/^\d+$/.test(String(value).trim()))throw new Error('计划量只能填写非负整数，留空表示待维护');const number=Number(value);if(!Number.isSafeInteger(number)||number>1e12)throw new Error('计划量超出允许范围');return number;}
 function gridPayload(){
   const changes=[],catalog_changes=[],entries=[];const fail=(row,field,message)=>{const element=$(`[data-grid-id="${row.id}"][${field.startsWith('20')?'data-grid-month':'data-grid-field'}="${field}"]`);element?.setAttribute('aria-invalid','true');element?.focus();throw new Error(message);};
   if(!gridDraft.owner.trim())throw new Error('请填写维护人');
   for(const group of gridDraft.groups.values()){
+    if(group.deleted)continue;
     const suffix=(group.originalModel||group.id).match(/(?:^|\s)(20\d{2}款.*)$/)?.[1];
     if(!group.brand.trim()||!group.model.trim()||(suffix&&(!group.model.trim().endsWith(' '+suffix)||!group.model.trim().slice(0,-suffix.length).trim()))){
       const field=!group.brand.trim()?'brand':'model';$$('[data-grid-group]').find(el=>el.dataset.gridGroup===group.id&&el.dataset.gridGroupField===field)?.focus();
@@ -561,8 +599,14 @@ function gridPayload(){
     if(row.isNew)entries.push({client_id:row.id,brand:row.brand.trim(),model:row.model.trim(),version:row.isModel?modelPlanLabel:row.version.trim(),...(row.isModel?{plan_level:'model'}:{}),...(row.parent_generation?{parent_generation:row.parent_generation}:{}),plans});
     else {const c={id:row.id,revision:row.original.revision||0};for(const field of ['brand','model','version']){const original=field==='model'?catalogModel(row.original):row.original[field];if(row[field].trim()!==original)c[field]=row[field].trim();}if(Object.keys(c).length>2)catalog_changes.push(c);}
   }
+  const model_groups=[];
+  for(const group of gridDraft.groups.values()){
+    if(group.deleted||group.brand.trim()!==group.originalBrand||group.model.trim()!==group.originalModel){
+      model_groups.push([...gridDraft.rows.values()].filter(row=>row.group===group.id&&row.original).map(row=>row.id));
+    }
+  }
   const committee=committeePayload();
-  return {request_id:gridUUID(),owner:gridDraft.owner.trim(),reason:gridDraft.reason.trim(),generation_mode:gridDraft.mode,
+  return {...(model_groups.length?{model_groups}:{}),request_id:gridUUID(),owner:gridDraft.owner.trim(),reason:gridDraft.reason.trim(),generation_mode:gridDraft.mode,
     generation_rule_signature:gridDraft.signature,changes,catalog_changes,entries,
     ...(gridDraft.historicalReceiptCorrection?{historical_receipt_correction:state.current_month}:{}),...(committee?{committee}:{})};
 }
@@ -573,6 +617,7 @@ async function saveGrid(){
     if(!response.ok){const error=new Error(result.error||'保存失败');error.definite=response.status>=400&&response.status<500&&response.status!==408&&response.status!==429;throw error;}
     if(!result.ok)throw new Error('无法确认保存结果，请重试确认');
     for(const c of payload.catalog_changes.filter(c=>c.active===false)){const p=gridRow(c.id)?.original;hiddenRows[rowViewKey('version',c.id)]=p?`${p.model} · ${p.version}（已停用）`:c.id;}
+    for(const group of gridDraft.groups.values())if(group.deleted)hiddenRows[rowViewKey('model',group.id)]=group.model+'（已停用）';
     const addedModels=payload.entries.filter(entry=>entry.plan_level==='model'&&!gridRow(entry.client_id)?.virtual);
     const hiddenSaved=persistHiddenRows();owner=payload.owner;gridDraft=null;
     if(addedModels.length||payload.catalog_changes.some(c=>'brand' in c||'model' in c)){brand='';model='';query='';}
@@ -1076,7 +1121,7 @@ function productManager() {
       <td><button type="button" class="button small" data-catalog-edit="${esc(p.id)}" aria-label="维护${esc(p.brand)} ${esc(p.model)} ${esc(p.version)}">维护</button>
       <button type="button" class="button small" data-catalog-bind="${esc(p.id)}" aria-label="关联${esc(p.model)} ${esc(p.version)}的销量来源">关联来源</button></td></tr>`;
   }).join('');
-  openDialog(`<div id="catalog-manager"><h2>来源与停用管理</h2><div class="catalog-toolbar"><label class="field inline-field">查找<input id="catalog-search" placeholder="品牌、车型或版本"></label><div class="toolbar">${button('车型改名','rename-model')}${button('新增版本','new-product','primary')}</div></div>
+  openDialog(`<div id="catalog-manager"><h2>来源与停用管理</h2><div class="catalog-toolbar"><label class="field inline-field">查找<input id="catalog-search" placeholder="品牌、车型或版本"></label><div class="toolbar">${access.canManageModels?button('车型改名','rename-model'):''}${button('新增版本','new-product','primary')}</div></div>
     <div class="table-scroll catalog-scroll"><table class="detail-table" aria-label="车型与版本"><colgroup><col class="catalog-model"><col class="catalog-version"><col class="catalog-status"><col><col class="catalog-actions"></colgroup><thead><tr><th>品牌 / 车型</th><th>版本</th><th>状态</th><th>销量来源</th><th>维护</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="dialog-actions">${button('关闭','close-dialog')}</div></div>`);
   $('#catalog-search').oninput=e=>{const term=e.target.value.trim().toLowerCase();$$('[data-catalog-search]').forEach(row=>row.hidden=!row.dataset.catalogSearch.includes(term));};
@@ -1097,10 +1142,10 @@ function bindProductSource(id) {
     await saveCatalog([{id:p.id,revision:p.revision||0,bind_source_id:$('#bind-source').value}],$('#bind-owner').value.trim());
   }catch(err){productFormError(err);save.disabled=false;}};
 }
-async function saveCatalog(changes,newOwner) {
+async function saveCatalog(changes,newOwner,modelGroups) {
   if(changes.some(change=>allProducts().find(p=>p.id===change.id)?.read_only))throw new Error('自动汇总的版本行只读，请展开单代际维护成员计划');
   changes=changes.map(change=>{const p=allProducts().find(p=>p.id===change.id);return p&&change.model===p.model?{...change,model:catalogModel(p)}:change;});
-  const result=await api('/api/products',{changes,owner:newOwner});
+  const result=await api('/api/products',{changes,owner:newOwner,...(modelGroups?{model_groups:modelGroups}:{})});
   owner=newOwner;localStorage.setItem('sop-owner',owner);
   closeDialog();brand='';model='';query='';
   try {await load();productManager();}
@@ -1111,8 +1156,10 @@ function catalogModel(p) { return p.catalog_model??p.model; }
 function editProduct(id='') {
   const p=allProducts().find(x=>x.id===id)||{brand:brand||'',model:model||'',version:'',active:true,start_month:state.current_month};
   if(p.read_only)return toast('自动汇总的版本行只读，请展开单代际维护成员计划',true);
+  const identityLocked=id&&!access.canManageModels;
+  const lastActive=identityLocked&&p.active!==false&&!allProducts().some(other=>other.id!==p.id&&modelGroupKey(other)===modelGroupKey(p)&&other.active!==false);
   const knownBrands=[...new Set([...brands,...state.products.map(x=>x.brand)])];
-  openDialog(`<form id="catalog-form"><h2>${id?'维护版本':'新增版本'}</h2><div id="catalog-error" class="inline-error" role="alert" tabindex="-1"></div><div class="form-grid"><label class="field">品牌<input id="catalog-brand" list="catalog-brands" value="${esc(p.brand)}" required maxlength="100"><datalist id="catalog-brands">${knownBrands.map(b=>`<option value="${esc(b)}">`).join('')}</datalist></label><label class="field">车型<input id="catalog-model" list="catalog-models" value="${esc(id?catalogModel(p):p.model)}" required maxlength="100"><datalist id="catalog-models">${[...new Set(state.products.map(x=>id?catalogModel(x):x.model))].map(m=>`<option value="${esc(m)}">`).join('')}</datalist></label><label class="field full">版本名称<input id="catalog-version" value="${esc(p.version)}" required maxlength="200"></label><label class="field">开始计划月份<input id="catalog-start" type="month" value="${esc(p.start_month&&p.start_month!=='1900-01'?p.start_month:'')}"></label><label class="field">结束计划月份（可留空）<input id="catalog-end" type="month" value="${esc(p.end_month||'')}"></label><label class="field">状态<select id="catalog-active">${opt('active','使用中',p.active===false?'inactive':'active')}${opt('inactive','已停用',p.active===false?'inactive':'active')}</select></label><label class="field">维护人<input id="catalog-owner" value="${esc(owner)}" required maxlength="100"></label></div>${id?`<p class="form-help">销量来源　${esc(catalogSourceLookup()(p))}</p>`:''}<div class="dialog-actions">${button('返回目录','manage-products')}<button type="submit" class="button primary">保存并更新模板</button></div></form>`);
+  openDialog(`<form id="catalog-form"><h2>${id?'维护版本':'新增版本'}</h2><div id="catalog-error" class="inline-error" role="alert" tabindex="-1"></div><div class="form-grid"><label class="field">品牌<input id="catalog-brand" ${identityLocked?'readonly':''} list="catalog-brands" value="${esc(p.brand)}" required maxlength="100"><datalist id="catalog-brands">${knownBrands.map(b=>`<option value="${esc(b)}">`).join('')}</datalist></label><label class="field">车型<input id="catalog-model" ${identityLocked?'readonly':''} list="catalog-models" value="${esc(id?catalogModel(p):p.model)}" required maxlength="100"><datalist id="catalog-models">${[...new Set(state.products.map(x=>id?catalogModel(x):x.model))].map(m=>`<option value="${esc(m)}">`).join('')}</datalist></label><label class="field full">版本名称<input id="catalog-version" value="${esc(p.version)}" required maxlength="200"></label><label class="field">开始计划月份<input id="catalog-start" type="month" value="${esc(p.start_month&&p.start_month!=='1900-01'?p.start_month:'')}"></label><label class="field">结束计划月份（可留空）<input id="catalog-end" type="month" value="${esc(p.end_month||'')}"></label><label class="field">状态<select id="catalog-active" ${lastActive?'disabled title="停用整个车型需要车型管理员权限"':''}>${opt('active','使用中',p.active===false?'inactive':'active')}${opt('inactive','已停用',p.active===false?'inactive':'active')}</select></label><label class="field">维护人<input id="catalog-owner" value="${esc(owner)}" required maxlength="100"></label></div>${id?`<p class="form-help">销量来源　${esc(catalogSourceLookup()(p))}</p>`:''}<div class="dialog-actions">${button('返回目录','manage-products')}<button type="submit" class="button primary">保存并更新模板</button></div></form>`);
   $('#catalog-active').onchange=()=>{if($('#catalog-active').value==='active'&&p.active===false)$('#catalog-end').value='';};
   $('#catalog-form').onsubmit=async e=>{e.preventDefault();const save=$('button[type="submit"]',e.target);save.disabled=true;try{
     const change={...(id?{id,revision:p.revision||0}:{}),brand:$('#catalog-brand').value.trim(),model:$('#catalog-model').value.trim(),version:$('#catalog-version').value.trim(),active:$('#catalog-active').value==='active',start_month:$('#catalog-start').value||null,end_month:$('#catalog-end').value||null};
@@ -1121,6 +1168,7 @@ function editProduct(id='') {
   }catch(err){productFormError(err);save.disabled=false;}};
 }
 function renameModel() {
+  if(!access.canManageModels)return;
   const groups=[...new Set(allProducts().filter(p=>!p.read_only&&!p.summary_generation).map(p=>`${p.brand}\t${p.model}`))];
   if(!groups.length)return editProduct();
   openDialog(`<form id="rename-model-form"><h2>车型及版本统一改名</h2><div id="catalog-error" class="inline-error" role="alert" tabindex="-1"></div><div class="form-grid"><label class="field full">当前车型<select id="rename-from">${groups.map(g=>opt(g,g.replace('\t',' · '),`${brand}\t${model}`)).join('')}</select></label><label class="field">新车型名称<input id="rename-to" required maxlength="100"></label><label class="field">维护人<input id="rename-owner" value="${esc(owner)}" required maxlength="100"></label></div><div class="dialog-actions">${button('返回目录','manage-products')}<button type="submit" class="button primary">保存并更新模板</button></div></form>`);
@@ -1130,7 +1178,7 @@ function renameModel() {
   $('#rename-model-form').onsubmit=async e=>{e.preventDefault();const save=$('button[type="submit"]',e.target);save.disabled=true;try{
     const ps=selectedProducts(),newModel=$('#rename-to').value.trim(),unchanged=newModel===catalogModel(ps[0]);
     const changes=ps.map(p=>({id:p.id,revision:p.revision||0,brand:p.brand,model:unchanged?catalogModel(p):newModel,version:p.version,active:p.active!==false}));
-    await saveCatalog(changes,$('#rename-owner').value.trim());
+    await saveCatalog(changes,$('#rename-owner').value.trim(),[ps.map(p=>p.id)]);
   }catch(err){productFormError(err);save.disabled=false;}};
 }
 function bulkPlan() {
@@ -1143,7 +1191,7 @@ function bulkPlan() {
   const chosen=[...visible,...childProducts(visible)].filter(p=>!p.read_only);
   const selectedKeys=new Set(chosen.map(modelGroupKey));
   const ps=allProducts().filter(p=>!p.read_only&&selectedKeys.has(modelGroupKey(p)));
-  for(const p of ps){const id=modelGroupKey(p);if(!groups.has(id))groups.set(id,{id,brand:p.brand,model:p.model,originalModel:p.model,parent_generation:p.parent_generation,summary_generation:p.summary_generation});}
+  for(const p of ps){const id=modelGroupKey(p);if(!groups.has(id))groups.set(id,{id,brand:p.brand,model:p.model,originalBrand:p.brand,originalModel:p.model,parent_generation:p.parent_generation,summary_generation:p.summary_generation});}
   for(const p of ps){const group=modelGroupKey(p),baselines=Object.fromEntries(allPlans().filter(r=>r.product_id===p.id).map(r=>[r.month,{...r}]));rows.set(p.id,{id:p.id,group,original:{...p},isModel:isModelPlan(p),brand:p.brand,model:catalogModel(p),version:p.version,parent_generation:p.parent_generation,baselines,values:{},deleted:false,isNew:false});if(isModelPlan(p))modelRows.set(group,p.id);}
   for(const p of ps){const group=modelGroupKey(p);if(modelRows.has(group))continue;const id='model_'+gridUUID();modelRows.set(group,id);rows.set(id,{id,group,isNew:true,isModel:true,virtual:true,brand:p.brand,model:p.model,parent_generation:p.parent_generation,version:modelPlanLabel,baselines:{},values:{},deleted:false});}
   const committee=Array.isArray(state.committee?.plan_months)?{
@@ -1387,6 +1435,9 @@ async function pollDataStatus() {
 document.addEventListener('click',async e=>{
   const el=e.target.closest('button');if(!el)return;
   try {
+    if(el.hasAttribute('data-close'))return closeDialog();
+    if(el.closest('#retire-model-form')){if(el.hasAttribute('data-cancel-retirement'))closeDialog();return;}
+    if(el.dataset.gridRemoveModel){gridRemoveModel(el.dataset.gridRemoveModel);return;}
     if(el.dataset.gridRemove){gridRemoveRow(el.dataset.gridRemove);return;}
     if('gridAddBrand' in el.dataset){gridAddRow(el.dataset.gridAddBrand,el.dataset.gridAddModel,el.dataset.gridAnchor);return;}
     if(el.dataset.optionExpand){const scroll=$('.option-sheet .table-scroll'),left=scroll?.scrollLeft||0,top=scroll?.scrollTop||0,id=el.dataset.optionExpand;if(optionExpanded.has(id))optionExpanded.delete(id);else optionExpanded.add(id);optionPageRender();const next=$('.option-sheet .table-scroll');if(next){next.scrollLeft=left;next.scrollTop=top;}$(`[data-option-expand="${CSS.escape(id)}"]`)?.focus({preventScroll:true});return;}
@@ -1426,7 +1477,6 @@ document.addEventListener('click',async e=>{
       if(page!=='matching'||request!==activeRequest)return;
       currentCommitteeDecision=detail;currentSnapshot=null;page='history';await renderPage();return;
     }
-    if(el.hasAttribute('data-close'))return closeDialog();
     if(el.dataset.action)await handleAction(el.dataset.action,el);
   }catch(err){toast(err.message,true);}
 });
