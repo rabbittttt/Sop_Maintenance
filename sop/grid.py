@@ -6,6 +6,7 @@ import uuid
 
 from . import committee
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan
+from .receipt_actuals import confirmed_quantity, receipt_indexes
 
 from .source_rules import generation_display_model, normalize_generation, project_generation_sources, generation_parent
 from .store import (ConflictError, TZ, ValidationError, catalog_name_key, display_version,
@@ -113,9 +114,29 @@ def save_grid_batch(store, body, *, can_manage_models=True):
                 trusted = {"id": pid, "baseline": {field: prior.get(field) for field in values}, **values}
                 trusted_edits.append(trusted)
 
+            receipt_data = None
+
+            def check_receipt(cell, product, month):
+                nonlocal receipt_data
+                if not receipt_month or month >= current_month:
+                    if "receipt_revision" in cell:
+                        raise ValidationError("仅历史入库修正可携带实绩修订号。")
+                    return None
+                if receipt_data is None:
+                    receipt_data = receipt_indexes(store, sales)
+                models, versions = receipt_data
+                if is_model_plan(product):
+                    record = models.get((committee._model_key(product), month))
+                else:
+                    record = versions.get((product.get("id"), month))
+                if "receipt_revision" in cell and _revision(cell["receipt_revision"]) != (record["revision"] if record else 0):
+                    raise ConflictError([{"kind": "receipt", "month": month, "current": record,
+                                          "message": "入库实绩已更新，请刷新后核对。"}])
+                return confirmed_quantity(record)
+
             ordinary, seen = [], set()
             for change in changes:
-                if not isinstance(change, dict) or set(change) != {"product_id", "month", "sop", "revision"}:
+                if not isinstance(change, dict) or set(change) - {"receipt_revision"} != {"product_id", "month", "sop", "revision"}:
                     raise ValidationError("计划单元格修改格式无效。")
                 pid = change.get("product_id")
                 editable(pid)
@@ -131,8 +152,10 @@ def save_grid_batch(store, body, *, can_manage_models=True):
                 previous = dict(previous) if previous else {}
                 if revision != previous.get("revision", 0):
                     conflicts.append({"product_id": pid, "month": month, "current": previous or None})
-                if sop != previous.get("sop"):
-                    ordinary.append({**change, "forecast": previous.get("forecast"), "notes": previous.get("notes", notes)})
+                actual = check_receipt(change, visible[pid], month)
+                if sop != previous.get("sop") or (receipt_month and month < current_month and sop is not None and sop != actual):
+                    ordinary.append({"product_id": pid, "month": month, "sop": sop, "revision": revision,
+                                     "forecast": previous.get("forecast"), "notes": previous.get("notes", notes)})
             if conflicts:
                 raise ConflictError(conflicts)
 
@@ -188,14 +211,15 @@ def save_grid_batch(store, body, *, can_manage_models=True):
                 values, months = [], set()
                 model_products = existing_models.get((name[:2], parent), ()) if is_model_plan(labels) else ()
                 for cell in entry.get("plans", []):
-                    if not isinstance(cell, dict) or set(cell) != {"month", "sop"}:
+                    if not isinstance(cell, dict) or set(cell) - {"receipt_revision"} != {"month", "sop"}:
                         raise ValidationError("新增行计划格式无效。")
                     month, sop = validate_month(cell["month"]), quantity(cell["sop"])
                     if month > plan_end or month in months:
                         raise ValidationError("新增行月份重复或超出当前开放计划范围。")
                     months.add(month)
+                    actual = check_receipt(cell, {**labels, "parent_generation": parent}, month)
                     if sop is not None:
-                        if receipt_month and month < current_month and not any(
+                        if receipt_month and month < current_month and actual is None and not any(
                                 store._plan_month_applies(product, month, current_month) for product in model_products):
                             raise ValidationError(f"{month} 的实际入库量只能在已有车型或版本行修正。")
                         values.append((month, sop))
@@ -216,7 +240,7 @@ def save_grid_batch(store, body, *, can_manage_models=True):
 
             store._check_model_catalog(model_baseline)
             prepared, _, _, _ = store._changes({"changes": ordinary, "owner": owner, "reason": reason, "notes": notes},
-                                               "plan", products=catalog, allow_empty=True)
+                                               "plan", products=catalog, allow_empty=True, correcting_receipts=bool(receipt_month))
             operation_id = uuid.uuid4().hex
             saved = store._apply_changes(prepared, "plan", owner, reason, notes, operation_id=operation_id,
                                          historical_receipt_correction=receipt_month)

@@ -178,6 +178,44 @@ class CommitteeDecisionsTest(unittest.TestCase):
                 self.store.state()["receipt_actuals"] if r["model_key"]==self.s9),"quantity":777},change]})
         self.assertEqual(self.store.matching(self.target, model="S9 2026款")["actual"], 17)
 
+    def test_version_receipt_can_be_corrected_to_original_sop_after_a_concurrent_receipt(self):
+        from sop.import_guard import snapshot as import_snapshot
+        from sop.reconcile_baseline import capture_baseline
+
+        self.now = datetime(2027, 1, 1, tzinfo=TZ)
+        pid = "r7-pro"
+        period = self.target
+        change = {"product_id": pid, "month": period, "quantity": 0, "status": "settled", "revision": 0}
+        preview = import_snapshot(self.store)
+        self.store.save_receipts({"owner": "test", "changes": [change]})
+        self.assertNotEqual(preview, import_snapshot(self.store))
+        state = self.store.state()
+        record = next(r for r in state["version_receipt_actuals"] if r["product_id"] == pid)
+        self.assertEqual((record["quantity"], record["status"]), (0, "settled"))
+
+        def reconciled():
+            return next(r["quantity"] for r in capture_baseline(self.store, period, period)["records"]
+                        if r["metric"] == "inbound_actual" and r["target_id"] == pid)
+
+        self.assertEqual(reconciled(), 0)
+        restore = {**self.edit(pid, self.saved_plan(pid)), "receipt_revision": 0}
+        with self.assertRaises(ConflictError):
+            self.store.save_grid_batch(self.body(changes=[restore], historical_receipt_correction="2027-01"))
+        restore["receipt_revision"] = record["revision"]
+        saved = self.store.save_grid_batch(self.body(changes=[restore], historical_receipt_correction="2027-01"))
+        self.assertEqual(saved["saved_count"], 1)
+        self.assertEqual(reconciled(), 80)
+
+    def test_model_receipt_change_invalidates_a_virtual_model_correction(self):
+        self.now = datetime(2027, 1, 1, tzinfo=TZ)
+        self.store.save_receipts({"scope": "model", "owner": "test", "changes": [{
+            "model_key": self.older_r7, "month": self.target, "quantity": 45, "revision": 0}]})
+        entry = {"client_id": "new", "plan_level": "model", "brand": "智界", "model": "R7 2026款",
+                 "plans": [{"month": self.target, "sop": 55, "receipt_revision": 0}]}
+        with self.assertRaises(ConflictError):
+            self.store.save_grid_batch(self.body(entries=[entry], historical_receipt_correction="2027-01"))
+        self.assertEqual(self.store.matching(self.target, model="R7 2026款")["actual"], 45)
+
     def test_latest_scope_only_replaces_its_models_in_the_same_period_and_level(self):
         state = self.store.state()["committee"]
         self.assertEqual((state["current_period"], state["previous_period"]), (self.current, self.previous))

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 
+from .committee import _model_key
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan
+from .receipt_actuals import actuals, confirmed_quantity
 from .source_rules import normalize_generation
 from .store import TZ, ValidationError, catalog_name_key, horizon
 
@@ -23,6 +25,7 @@ def import_model_table(store, entries, *, choice, actor, fingerprint, before_com
     rules = store._generation_rules()
     summaries = {normalize_generation(name) for name in rules["groups"]}
     sales = store.read_sales()
+    receipts = actuals(store, sales) if receipt_month else {}
     roots = list(sales["products"])
     root_ids = {p["id"] for p in roots}
     roots.extend(p for p in store.read_sales(include_excluded=True)["products"]
@@ -64,21 +67,24 @@ def import_model_table(store, entries, *, choice, actor, fingerprint, before_com
                 raise ValidationError("该车型已停用，请先在车型设置中恢复启用后填写当前或未来计划。")
             row = store.db.execute("SELECT * FROM plans WHERE product_id=? AND month=?", (product["id"], month)).fetchone() if product else None
             previous = dict(row) if row else {}
-            database = previous.get("sop")
+            receipt = receipts.get((_model_key(group[0]), month)) if group and month < current else None
+            actual = confirmed_quantity(receipt)
+            database = actual if actual is not None else previous.get("sop")
             if read_only_group:
                 raise ValidationError("该车型目前只有自动汇总参考行，请刷新看板后使用车型计划表。")
             targets.append({"name": name, "month": month, "product_id": product["id"] if product else None,
                             "revision": previous.get("revision", 0), "sop": database,
+                            "receipt_revision": receipt["revision"] if receipt else 0,
                             "catalog": [(p["id"], p.get("revision", 0), p.get("active", True)) for p in group]})
-            if product:
-                if database == value and (month >= current or previous.get("actual_receipt") == value):
+            if database == value and (month >= current or actual == value):
+                continue
+            if database is not None and database != value:
+                conflicts.append({"product_id": product["id"] if product else None, "month": month, "baseline": None,
+                                  "baseline_unknown": True, "workbook": value, "database": database,
+                                  "current": previous, "cell": plan["cell"], **labels})
+                if choice == "db":
                     continue
-                conflict = None
-                if database is not None and database != value:
-                    conflict = {"product_id": product["id"], "month": month, "baseline": None,
-                                "baseline_unknown": True, "workbook": value, "database": database,
-                                "current": previous, "cell": plan["cell"], **labels}
-                    conflicts.append(conflict)
+            if product:
                 changes.append({"product_id": product["id"], "month": month, "sop": value,
                                 "forecast": previous.get("forecast"), "revision": previous.get("revision", 0),
                                 "notes": previous.get("notes", "")})
@@ -94,9 +100,6 @@ def import_model_table(store, entries, *, choice, actor, fingerprint, before_com
             store.db.execute("INSERT OR REPLACE INTO plan_model_import_previews VALUES (?,?)", (fingerprint, snapshot))
             return {"ok": False, "status": "conflict", "source": "model_table", "conflicts": conflicts,
                     "imported": 0, "created": 0}
-        if choice == "db":
-            blocked = {(c["product_id"], c["month"]) for c in conflicts}
-            changes = [c for c in changes if (c["product_id"], c["month"]) not in blocked]
     elif choice is not None and cached is not None and cached["snapshot"] != snapshot and (changes or new_entries):
         # The preview can cease to conflict when somebody clears a total. Require
         # a fresh read instead of treating that as permission to overwrite it.

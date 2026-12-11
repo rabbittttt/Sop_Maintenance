@@ -928,7 +928,7 @@ class SOPStore:
     def state(self):
         from . import committee
         from . import demand
-        from .receipt_actuals import actuals
+        from .receipt_actuals import receipt_indexes
 
         with self.lock:
             self.ensure_daily_snapshots()
@@ -946,9 +946,12 @@ class SOPStore:
             end = horizon(month, settings["bridge_m6"])
             visible_ids = {p["id"] for p in data["products"]}
             plans = self.view_plans(data)
+            model_receipts, version_receipts = receipt_indexes(self, data)
             data.update({
                 **demand.state(self),
-                "receipt_actuals": list(actuals(self, data).values()),
+                "receipt_actuals": list(model_receipts.values()),
+                "version_receipt_actuals": [{**record, "product_id": pid, "month": period}
+                                           for (pid, period), record in version_receipts.items()],
                 "plans": plans,
                 "receipts": [dict(row) for row in self.db.execute("SELECT * FROM receipts ORDER BY product_id,month,source,batch") if row["product_id"] in visible_ids],
                 "settings": settings, "now": stamp(current), "current_month": month, "plan_end": end,
@@ -968,7 +971,7 @@ class SOPStore:
             (product["id"], month),
         ).fetchone() is not None
 
-    def _changes(self, body, entity, products=None, allow_empty=False):
+    def _changes(self, body, entity, products=None, allow_empty=False, *, correcting_receipts=False):
         if not isinstance(body, dict) or not isinstance(body.get("changes"), list) or not (0 if allow_empty else 1) <= len(body["changes"]) <= 20000:
             raise ValidationError("请提供 1 至 20000 条变更。")
         owner = text_field(body.get("owner"), "负责人", 100)
@@ -981,6 +984,7 @@ class SOPStore:
             products = {str(p["id"]): p for p in sales["products"] + sales.get("generation_members", {}).get("products", [])}
         seen = set()
         result = []
+        confirmed_cells = None
         for change in body["changes"]:
             if not isinstance(change, dict):
                 raise ValidationError("变更格式无效。")
@@ -996,7 +1000,12 @@ class SOPStore:
                 if not product.get("active", True) and month >= current_month:
                     raise ValidationError("已停用产品不能维护当前或未来计划，请先启用产品。")
                 if not self._plan_month_applies(product, month, current_month):
-                    raise ValidationError("该月份不在产品计划起止范围内。")
+                    historical_correction = correcting_receipts and month < current_month
+                    if historical_correction and confirmed_cells is None:
+                        from .receipt_actuals import confirmed_plan_cells
+                        confirmed_cells = confirmed_plan_cells(self, self._catalog_sales(self._read_source_sales()))
+                    if not historical_correction or (pid, month) not in confirmed_cells:
+                        raise ValidationError("该月份不在产品计划起止范围内。")
             revision = change.get("revision", 0)
             if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
                 raise ValidationError("版本号必须为非负整数。")

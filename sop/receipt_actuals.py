@@ -22,7 +22,14 @@ def combined(rows):
     }
 
 
-def actuals(store, sales, month=None):
+def confirmed_quantity(record):
+    if record and record["status"] in {"settled", "corrected"}:
+        return record["quantity"]
+    return None
+
+
+def receipt_indexes(store, sales, month=None):
+    """Read the latest model and version receipts from the same ledger snapshot."""
     groups = _model_groups(sales)
     by_id = {p["id"]: p for ps in groups.values() for p in ps}
     versions, totals = {}, {}
@@ -68,7 +75,24 @@ def actuals(store, sales, month=None):
                 value = combined(rows)
             if value["revision"]:
                 result[key, period] = {**value, "model_key": key, "month": period}
-    return result
+    return result, versions
+
+
+def actuals(store, sales, month=None):
+    models, _ = receipt_indexes(store, sales, month)
+    return models
+
+
+def confirmed_plan_cells(store, sales):
+    """Stable product IDs with confirmed receipts, even outside their current lifecycle."""
+    models, versions = receipt_indexes(store, sales)
+    cells = {key for key, record in versions.items() if confirmed_quantity(record) is not None}
+    anchors = {key: [p["id"] for p in products if is_model_plan(p)]
+               for key, products in _model_groups(sales).items()}
+    for (model, month), record in models.items():
+        if confirmed_quantity(record) is not None:
+            cells.update((pid, month) for pid in anchors.get(model, ()))
+    return cells
 
 
 def save_models(store, body):

@@ -215,6 +215,18 @@ assert.equal(run("rowHidden('model',parentKey)"),false);
 assert.equal(run("rowHidden('model',memberKey)"),true);
 assert.equal(run("sumPlan(products(),'2026-10','sop').value"),110);
 
+// Confirmed member actuals and unconfirmed members' plans share the historical SOP cells.
+run(`state.receipt_actuals=[{model_key:memberKey,month:'2026-09',quantity:0,status:'corrected',revision:12}];
+  state.version_receipt_actuals=[{product_id:'a1',month:'2022-12',quantity:4,status:'settled',revision:2}];
+  state.generation_members.plans.push({product_id:'b1',month:'2026-09',sop:14,revision:1});
+  indexData()`);
+assert.equal(run("displayedSop([parent],'2026-09').value"),14);
+assert.ok(run("planMonths().includes('2022-12')"),'A historical receipt can be the only record in its year');
+assert.equal(run("displayedSop([parent],'2022-12').value"),4);
+run("state.receipt_actuals.push({model_key:parentKey,month:'2026-09',quantity:6,status:'settled',revision:13});indexData()");
+assert.equal(run("displayedSop(products(),'2026-09').value"),6);
+assert.equal(run("displayedSop(allProducts().filter(p=>p.parent_generation),'2026-09').value"),14);
+
 // Previously saved single-generation views remain usable after unifying the hierarchy.
 context.legacyHidden=JSON.stringify(['detail','brand','智界']);
 run("tableViews={active:'legacy',views:[{id:'legacy',name:'原有视图',config:{generation_mode:'detail',hidden:{[legacyHidden]:'智界'},range:'rolling',showWenjie:true,showLocks:true,expanded:[]}}]};applyLoadedView('legacy');planning()");

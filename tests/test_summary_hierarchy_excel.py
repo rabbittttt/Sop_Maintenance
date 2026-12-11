@@ -60,6 +60,35 @@ class SummaryHierarchyExcelTest(unittest.TestCase):
         finally:
             book.close()
 
+    def test_old_month_uses_model_and_version_receipts_at_their_own_levels(self):
+        from datetime import datetime
+        from sop.committee import _model_key
+        from sop.receipt_actuals import actuals
+        from sop.store import TZ
+
+        self.store.clock = lambda: datetime(2026, 11, 2, tzinfo=TZ)
+        products, _ = self.products_and_plans()
+        child = next(p for p in products if p["id"] == "a")
+        def fields(month, quantity, status="settled"):
+            return {"month": month, "quantity": quantity, "status": status, "source": "SP", "batch": "", "revision": 0}
+        self.store.save_receipts({"owner": "test", "changes": [
+            {"product_id": "a", **fields("2026-10", 4)}, {"product_id": "b", **fields("2026-10", 39, "pending")}]})
+        self.store.save_receipts({"scope": "model", "owner": "test", "changes": [
+            {"model_key": _model_key(child), **fields("2026-10", 0),
+             "revision": actuals(self.store, self.store.read_sales())[_model_key(child), "2026-10"]["revision"]},
+            {"model_key": _model_key(child), **fields("2026-12", 99)}]})
+        _, path, _, _ = self.export()
+        book = openpyxl.load_workbook(path, data_only=True)
+        try:
+            sheet = book["SOP计划"]
+            model_row = next(row for row in sheet if row[1].value == child["model"] + " 合计")
+            self.assertEqual((model_row[4].value, model_row[5].value, model_row[6].value), (0, None, 0))
+            self.assertEqual(sheet[self.input_address(path, "a")].value, 4)
+            self.assertEqual(sheet[self.input_address(path, "b")].value, 20)
+            self.assertEqual(next(row for row in sheet if row[1].value == "智界 合计")[4].value, 20)
+        finally:
+            book.close()
+
     def test_parent_blank_is_raw_and_noop_roundtrip_does_not_create_override(self):
         parent = self.parent()
         service, path, clean, context = self.export()

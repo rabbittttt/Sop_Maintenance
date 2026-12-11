@@ -78,8 +78,16 @@ assert.throws(()=>run('gridPayload()'),/实际入库量必须填写非负整数/
 run("gridRow('a').values['2026-09']='0';gridRow(gridDraft.modelRows.get('享界|S9 2025款')).values['2026-09']='25'");
 const correction=plain(run('gridPayload()'));
 assert.equal(correction.historical_receipt_correction,'2026-10');
-assert.deepEqual(correction.changes,[{product_id:'a',month:'2026-09',sop:0,revision:3}]);
-assert.deepEqual(correction.entries[0].plans,[{month:'2026-09',sop:25}]);
+assert.deepEqual(correction.changes,[{product_id:'a',month:'2026-09',sop:0,revision:3,receipt_revision:0}]);
+assert.deepEqual(correction.entries[0].plans,[{month:'2026-09',sop:25,receipt_revision:0}]);
+run("gridRow('a').values['2026-09']='15'");
+assert.equal(run("gridPayload().changes[0].sop"),15,'An explicitly reentered historical quantity can confirm the old plan');
+run("state.version_receipt_actuals=[{product_id:'a',month:'2026-09',quantity:9,status:'settled',revision:8}]; state.receipt_actuals=[{model_key:'享界|S9 2025款',month:'2026-09',quantity:9,status:'settled',revision:9}]; indexData()");
+assert.deepEqual(plain(run("gridPayload().changes")),[{product_id:'a',month:'2026-09',sop:15,revision:3,receipt_revision:8}]);
+run("gridRow('a').values['2026-09']='9';gridRow(gridDraft.modelRows.get('享界|S9 2025款')).values['2026-09']='9'");
+assert.deepEqual(plain(run("gridPayload().changes")),[]);
+assert.deepEqual(plain(run("gridPayload().entries")),[]);
+run("state.receipt_actuals=[];state.version_receipt_actuals=[];indexData();gridRow('a').values['2026-09']='0';gridRow(gridDraft.modelRows.get('享界|S9 2025款')).values['2026-09']='25'");
 run("gridDraft.historicalReceiptCorrection=false;gridRender()");
 assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-month="2026-09"/);
 assert.throws(()=>run('gridPayload()'),/已修改，请勾选/);

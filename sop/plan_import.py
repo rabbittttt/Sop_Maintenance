@@ -151,7 +151,7 @@ def import_workbook_plans(store, body, *, before_commit=None, can_manage_models=
             catalog = {p["id"]: p for p in store._catalog_items()}
             prepared, owner, reason, notes = store._changes(
                 {"changes": combined, "owner": owner, "reason": reason, "notes": notes},
-                "plan", products=catalog, allow_empty=True)
+                "plan", products=catalog, allow_empty=True, correcting_receipts=bool(body.get("receipt_month")))
             operation_id = uuid.uuid4().hex
             saved = store._apply_changes(prepared, "plan", owner, reason, notes, operation_id=operation_id,
                                          historical_receipt_correction=body.get("receipt_month"))

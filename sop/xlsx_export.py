@@ -11,6 +11,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from .brand import brand_order_key
+from .committee import _model_key
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan
 from .plan_scope import generation_model_groups
 from .xlsx_style import PLAN_TITLE, plan_guidance, setup_plan_sheet, style_plan_row, write_formula_caches
@@ -154,22 +155,26 @@ def _layout(data):
         rows.append(row)
         return row
 
-    def sum_into(row, children):
+    def sum_into(row, children, receipts=None, versions_only=()):
         model_inputs = [child for child in children if child.get("version") == MODEL_PLAN_LABEL]
-        if row["kind"] == "model_total" and row["metric"] == "SOP计划量" and model_inputs:
+        if row["kind"] == "model_total" and row["metric"] == "SOP计划量" and (model_inputs or receipts):
             versions = [child for child in children if child not in model_inputs]
             for item in columns:
                 column, number = item["column"], row["row"]
                 letter = _column(column)
                 if item["kind"] == "month":
-                    known = [c for c in model_inputs if c["values"][column] is not None]
+                    if not model_inputs and item["month"] in (receipts or {}):
+                        # A confirmed model total cannot be allocated to individual versions.
+                        continue
+                    applicable_inputs = [] if item["month"] in versions_only else model_inputs
+                    known = [c for c in applicable_inputs if c["values"][column] is not None]
                     expected = _sum_known(c["values"][column] for c in (known or versions))
                     if row["values"][column] != expected:
                         raise ValueError("车型总量与有效计划口径不一致。")
-                    direct = ",".join(f"{letter}{c['row']}" for c in model_inputs)
+                    direct = ",".join(f"{letter}{c['row']}" for c in applicable_inputs)
                     detail = ",".join(f"{letter}{c['row']}" for c in versions)
                     fallback = f'IF(COUNT({detail})=0,"",SUM({detail}))' if detail else '""'
-                    row["formulas"][column] = f'=IF(COUNT({direct})>0,SUM({direct}),{fallback})'
+                    row["formulas"][column] = f'=IF(COUNT({direct})>0,SUM({direct}),{fallback})' if direct else "=" + fallback
                 else:
                     year = next(y for y in years if y["year"] == item["year"])
                     if not year["full"] and not data.get("roundtrip"):
@@ -269,7 +274,10 @@ def _layout(data):
                     if summary:
                         summary_totals[summary] = (row, detail_rows[field])
                     else:
-                        sum_into(row, detail_rows[field])
+                        context = data.get("roundtrip", {})
+                        key = _model_key({"brand": brand, "model": model, "parent_generation": parent_generation})
+                        sum_into(row, detail_rows[field], context.get("model_receipts", {}).get(key),
+                                 context.get("versions_only", {}).get(key, ()))
                 merge_total(row)
                 if is_member:
                     child_totals.setdefault((parent_generation, field), []).append(row)

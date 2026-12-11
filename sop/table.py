@@ -279,13 +279,14 @@ def parse_inline_sheet(sheet, manifest):
             "removed_ids": sorted(set(products) - set(retained))}
 
 
-def parse_model_input_sheet(sheet, manifest, *, receipt_cutoff=""):
+def parse_model_input_sheet(sheet, manifest, *, receipt_cutoff="", skip_unchanged=None):
     """Read model-only inputs without turning automatic totals into overrides.
 
     Existing rows retain their server-owned identity. Model and version catalogs
     are intentionally not inferred from absent detail rows in this view.
     """
     from openpyxl.utils import get_column_letter
+    from .committee import _model_key
 
     width = manifest["last_column"]
     if not 6 <= width <= 200 or not isinstance(manifest.get("model_inputs"), dict):
@@ -351,6 +352,7 @@ def parse_model_input_sheet(sheet, manifest, *, receipt_cutoff=""):
             seen.add(key)
             if key in inputs:
                 allowed = set(item["editable_months"])
+                known_months = (skip_unchanged or {}).get(_model_key(item), ())
                 changed = []
                 for col in months:
                     month = col["month"]
@@ -360,7 +362,7 @@ def parse_model_input_sheet(sheet, manifest, *, receipt_cutoff=""):
                     if month not in allowed:
                         if amount != displayed:
                             raise ValidationError(f"第 {number} 行 {month} 不可维护，请恢复原计划值。")
-                    elif amount != displayed or (amount is not None and month < receipt_cutoff):
+                    elif amount != displayed or (amount is not None and month < receipt_cutoff and month not in known_months):
                         if item["product_id"] is not None:
                             values.append({"product_id": item["product_id"], "month": month, "sop": amount})
                         else:

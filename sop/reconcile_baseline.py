@@ -5,7 +5,7 @@ import json
 
 from .brand import brand_order_key
 from .committee import _model_key
-from .receipt_actuals import actuals
+from .receipt_actuals import confirmed_quantity, receipt_indexes
 from .plan_scope import effective_products, is_model_plan, plan_value
 from .source_rules import normalize_generation, project_generation_hierarchy, project_generation_sources
 from .store import month_range, stamp
@@ -32,11 +32,11 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
     months = month_range(start, end) if months is None else sorted(set(months))
     if months:
         start, end = months[0], months[-1]
-    receipts_by_model = {}
+    receipts_by_model, receipts_by_version = {}, {}
     if snapshot_id is None:
         if sales is None:
             sales = store.read_sales()
-        receipts_by_model = actuals(store, sales)
+        receipts_by_model, receipts_by_version = receipt_indexes(store, sales)
         plans = store.view_plans(sales) + sales.get("generation_members", {}).get("plans", [])
         demand_rows = store.db.execute("SELECT brand,model,month,quantity,updated_at FROM demand_plans WHERE month BETWEEN ? AND ?", (start, end))
         captured = stamp(store.clock())
@@ -185,8 +185,7 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
             known_receipts = [amount for amount in receipts if amount is not None]
             receipt = receipts_by_model.get((_model_key(group[0]), month))
             if receipt and receipt["quantity"] is not None:
-                if receipt["status"] != "pending":
-                    add(model_target, month, "inbound_actual", receipt["quantity"], f"实际入库量 / {base_label} / {month}")
+                add(model_target, month, "inbound_actual", confirmed_quantity(receipt), f"实际入库量 / {base_label} / {month}")
             elif known_receipts:
                 partial_receipt = (len(known_receipts) < len(expected) or
                                    (parent_row.get("actual_receipt") is None and
@@ -211,7 +210,9 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                     as_of=plan_dates([product], month, "sop"))
                 add(target, month, "rep_forecast", row.get("forecast"), f"计划代表预测销量 / {target['label']} / {month}",
                     as_of=plan_dates([product], month, "forecast"))
-                add(target, month, "inbound_actual", row.get("actual_receipt"), f"已确认实际入库量 / {target['label']} / {month}")
+                receipt = receipts_by_version.get((product["id"], month))
+                amount = confirmed_quantity(receipt) if receipt else row.get("actual_receipt")
+                add(target, month, "inbound_actual", amount, f"已确认实际入库量 / {target['label']} / {month}")
                 add_lock(target, month, version_locks[product["id"], month])
     targets.sort(key=lambda t: (brand_order_key(t["brand"]), t["level"] == "version", t["label"], t["id"]))
     return {"captured_at": captured, "targets": targets, "records": records}

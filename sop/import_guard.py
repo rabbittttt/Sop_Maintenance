@@ -12,6 +12,9 @@ def snapshot(store):
     # using an earlier preview. Revisions also detect a value changed and restored.
     data = {table: [dict(row) for row in store.db.execute(f'SELECT * FROM {table} ORDER BY 1, 2')]
             for table in ('plans', 'product_catalog')}
+    # A settled model receipt may only exist in the event ledger.
+    data['receipt_revision'] = store.db.execute(
+        "SELECT COALESCE(MAX(id),0) FROM business_events WHERE entity='receipt'").fetchone()[0]
     data['rules'] = store._generation_rules()
     data['settings'] = store.settings()
     data['month'] = store.clock().astimezone(TZ).strftime('%Y-%m')
@@ -35,7 +38,7 @@ class ImportGuard:
         # Called AFTER BEGIN IMMEDIATE: another connection cannot slip a write
         # between this check and the atomic catalog/plan commit.
         if snapshot(self.store) != self.snapshot:
-            raise ValidationError('核对期间计划或车型规则已有变化，请重新导入并核对当前值。')
+            raise ValidationError('核对期间计划、入库实绩或车型规则已有变化，请重新导入并核对当前值。')
 
     def preview(self, result):
         token = uuid.uuid4().hex

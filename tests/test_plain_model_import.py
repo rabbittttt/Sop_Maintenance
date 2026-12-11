@@ -91,6 +91,22 @@ class PlainModelImportTest(unittest.TestCase):
         self.assertEqual(receipts(before), [])
         self.assertEqual(receipts(self.f.store.manual_snapshot('确认后')['snapshot']['id']), [0, 30])
 
+    def test_historical_model_only_receipt_is_reviewed_before_creating_a_plan_total(self):
+        self.f.store.clock = lambda: datetime(2026, 12, 1, tzinfo=TZ)
+        self.f.store.save_receipts({"scope": "model", "owner": "test", "changes": [{
+            "model_key": "智界|C 2026款", "month": "2026-10", "quantity": 0, "revision": 0}]})
+        upload = self.f.service.import_content
+        content = self.table([["智界", "C 2026款", 0]])
+        confirmed = upload(content, receipt_token=upload(content)["confirmation_token"])
+        self.assertEqual((confirmed["created"], confirmed["imported"]), (0, 0))
+        content = self.table([["智界", "C 2026款", 12]])
+        token = upload(content)["confirmation_token"]
+        conflict = upload(content, receipt_token=token)
+        self.assertEqual(conflict["conflicts"][0]["database"], 0)
+        kept = upload(content, "db", receipt_token=token, confirmation_token=conflict["confirmation_token"])
+        self.assertEqual((kept["created"], kept["imported"]), (0, 0))
+        self.assertIsNone(self.f.model_id("C 2026款"))
+
     def test_outdated_plans_only_import_current_and_future(self):
         self.f.store.clock = lambda: datetime(2026, 12, 1, tzinfo=TZ)
         upload = self.f.service.import_content

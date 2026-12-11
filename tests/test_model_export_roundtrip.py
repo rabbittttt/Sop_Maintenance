@@ -131,6 +131,56 @@ class ModelExportRoundtripTest(unittest.TestCase):
             self.assertIn(pid, active)
             self.assertEqual(self.value(pid, "2027-03"), expected)
 
+    def test_confirmed_model_receipt_displays_in_plan_cell_and_old_copy_cannot_overwrite_it(self):
+        from sop.receipt_actuals import actuals
+
+        model_key = "智界|C 2026款"
+        month = "2026-10"
+        self.store.clock = lambda: datetime(2026, 11, 2, tzinfo=TZ)
+        def receipt(value, revision):
+            self.store.save_receipts({"scope": "model", "owner": "actuals", "changes": [
+                {"model_key": model_key, "month": month, "quantity": value, "status": "settled",
+                 "source": "SP", "batch": "", "revision": revision}]})
+        receipt(0, 0)
+        self.export(selected={"c"})
+        addr = self.address("C 2026款")
+        book = openpyxl.load_workbook(self.path, data_only=True)
+        try:
+            self.assertEqual(book["SOP计划"][addr].value, 0)
+        finally:
+            book.close()
+        receipt(12, actuals(self.store, self.store.read_sales())[model_key, month]["revision"])
+        self.assertEqual(self.import_file()["imported"], 0)
+        self.assertEqual(self.value("c"), 5)
+        self.assertIsNone(self.model_id("C 2026款"))
+        edit_cell(self.path, addr, 9)
+        content = self.path.read_bytes()
+        preview = self.service.import_content(content)
+        review = self.service.import_content(content, receipt_token=preview["confirmation_token"])
+        self.assertEqual(review["status"], "conflict")
+        self.assertEqual((review["conflicts"][0]["baseline"], review["conflicts"][0]["database"]), (0, 12))
+        imported = self.service.import_content(content, "workbook", confirmation_token=review["confirmation_token"],
+                                               receipt_token=preview["confirmation_token"])
+        self.assertEqual(imported["imported"], 1)
+        self.assertEqual(actuals(self.store, self.store.read_sales())[model_key, month]["quantity"], 9)
+
+    def test_partial_model_scope_only_exports_selected_versions_and_preserves_model_total(self):
+        anchor = self.create_model(value=80)
+        self.store.save_products({"changes": [{"brand": "智界", "model": "C 2026款", "version": "Extra"}]})
+        self.store.clock = lambda: datetime(2026, 11, 2, tzinfo=TZ)
+        self.store.save_receipts({"scope": "model", "owner": "test", "changes": [{"model_key": "智界|C 2026款",
+            "month": "2026-10", "quantity": 55, "status": "settled", "source": "SP", "revision": 0}]})
+        self.store.save_receipts({"owner": "test", "changes": [{"product_id": "c", "month": "2026-10",
+            "quantity": 3, "status": "settled", "source": "SP", "revision": 0}]})
+        self.export(selected={anchor, "c"})
+        book = openpyxl.load_workbook(self.path, data_only=True)
+        try:
+            self.assertEqual(book["SOP计划"][self.address("C 2026款")].value, 3)
+        finally:
+            book.close()
+        self.assertEqual(self.import_file()["imported"], 0)
+        self.assertEqual(self.value(anchor), 80)
+
     def test_noop_does_not_create_overrides_or_undo_new_web_values_after_refresh(self):
         self.export()
         before = [tuple(row) for row in self.store.db.execute("SELECT * FROM plans ORDER BY product_id,month")]

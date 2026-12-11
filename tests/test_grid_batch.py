@@ -276,6 +276,23 @@ class GridBatchTest(unittest.TestCase):
                         ))
                     self.assertEqual(self.tables(), before)
 
+    def test_only_confirmed_historical_receipts_extend_the_correction_period(self):
+        self.store.save_products({"changes": [{"id": "c", "revision": self.product("c")["revision"],
+                                               "start_month": "2027-03"}]})
+        with patch.object(self.store, "clock", return_value=datetime(2026, 11, 1, tzinfo=TZ)):
+            self.store.save_receipts({"owner": "test", "changes": [
+                {"product_id": "c", "month": month, "quantity": 0, "status": status}
+                for month, status in [("2026-09", "pending"), ("2026-10", "settled"), ("2026-12", "settled")]]})
+            confirmed = self.edit(pid="c", month="2026-10", sop=4)
+            for invalid in ("2026-09", "2026-12"):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValidationError, "起止范围"):
+                    self.store.save_grid_batch(self.body(historical_receipt_correction="2026-11",
+                        changes=[confirmed, self.edit(pid="c", month=invalid, sop=10)]))
+                self.assertIsNone(self.plan("c", "2026-10"))
+            result = self.store.save_grid_batch(self.body(historical_receipt_correction="2026-11", changes=[confirmed]))
+            self.assertEqual(result["saved_count"], 1)
+            self.assertEqual(self.plan("c", "2026-10")["actual_receipt"], 4)
+
     def test_confirmed_receipt_correction_can_materialize_an_existing_models_total(self):
         october = "2026-10"
         self.store.save_plans({"owner": "original", "changes": [

@@ -153,7 +153,9 @@ const committeeLevels = ['普通保存','一级计委','二级计委','三级计
 let bulkExpansion = {versions:null,generations:null}, rowExpansion = new Map();
 let selected = null, snapshotList = [], currentSnapshot = null;
 const expansionActions = {'expand-versions':'versions','expand-generations':'generations'};
-let planIndex = new Map(), salesIndex = new Map(), modelReceipts = new Map();
+let planIndex = new Map(), salesIndex = new Map();
+let modelReceipts = new Map(), versionReceipts = new Map();
+let receiptMonths = new Set(), earliestReceiptMonth = '', planCatalogGroups = new Map();
 let committeeIndex = new Map(), currentCommitteeDecision = null;
 let owner = frameAccount ? '' : localStorage.getItem('sop-owner') || '';
 let matchMonth = '', activeRequest = 0;
@@ -424,11 +426,31 @@ function togglePlanExpansion(action){
   gridRender();
   $(`[data-action="${action}"]`)?.focus({preventScroll:true});
 }
+function gridReceipt(row,month){
+  return month<state.current_month?(row.isModel?modelReceipts.get(key(row.group,month)):versionReceipts.get(key(row.id,month))):null;
+}
+function gridBaseline(row,month){
+  return confirmedReceipt(gridReceipt(row,month))??row.baselines[month]?.sop??null;
+}
+function gridCellChanged(row,month,value){
+  if(String(value??'')!==String(gridBaseline(row,month)??''))return true;
+  return !!(gridDraft.historicalReceiptCorrection && month<state.current_month && value!=null && value!==''
+    && confirmedReceipt(gridReceipt(row,month))==null);
+}
 function gridCell(row,month){
-  const value=Object.hasOwn(row.values,month)?row.values[month]:(row.baselines[month]?.sop??''),old=row.baselines[month]?.sop??'';
+  const edited=Object.hasOwn(row.values,month),value=edited?row.values[month]:gridBaseline(row,month)??'';
   const label=month<state.current_month?'实际入库量':'SOP计划量';
-  const fallback=row.isModel?(row.original?.summary_generation?row.baselines[month]?.auto_sop:sumPlan(allProducts().filter(p=>!isModelPlan(p)&&modelGroupKey(p)===row.group),month,'sop').value):null;
-  return `<input class="grid-quantity${String(value)!==String(old)?' changed':''}" data-grid-id="${esc(row.id)}" data-grid-month="${month}"${row.isModel?` data-grid-model="${esc(row.model)}"`:''} inputmode="numeric" value="${esc(value)}" aria-label="${esc(row.isModel?row.model:row.version||'新增版本')} ${month} ${label}" placeholder="${fallback==null?'—':`汇总${fmt(fallback)}`}" ${gridLocked()?'disabled':''}>`;
+  let fallback=null;
+  if(row.isModel){
+    if(row.original?.summary_generation){
+      const members=childProducts([row.original]);
+      fallback=members.length?displayedSop(members,month).value:row.baselines[month]?.auto_sop;
+    }else{
+      const versions=allProducts().filter(p=>!isModelPlan(p)&&modelGroupKey(p)===row.group);
+      fallback=displayedSop(versions,month,false).value;
+    }
+  }
+  return `<input class="grid-quantity${edited&&gridCellChanged(row,month,value)?' changed':''}" data-grid-id="${esc(row.id)}" data-grid-month="${month}"${row.isModel?` data-grid-model="${esc(row.model)}"`:''} inputmode="numeric" value="${esc(value)}" aria-label="${esc(row.isModel?row.model:row.version||'新增版本')} ${month} ${label}" placeholder="${fallback==null?'—':`汇总${fmt(fallback)}`}" ${gridLocked()?'disabled':''}>`;
 }
 function committeeScopeModels(){
   const options=new Map();
@@ -534,7 +556,7 @@ function gridDraftStats(){
       }
     }
     for(const [m,v] of Object.entries(row.values)){
-      if(String(v)!==String(row.baselines[m]?.sop??''))editedCells++;
+      if(gridCellChanged(row,m,v))editedCells++;
     }
   }
   return {editedCells,editedLabels,newRows,total:editedCells+editedLabels+newRows};
@@ -592,7 +614,7 @@ function gridPayload(){
     const plans=[];
     for(const [month,value] of Object.entries(row.values)){
       let sop;try{sop=gridQuantity(value);}catch(error){fail(row,month,error.message);}
-      if(sop===(row.baselines[month]?.sop??null))continue;
+      if(!gridCellChanged(row,month,sop))continue;
       if(month<state.current_month){
         if(!gridDraft.historicalReceiptCorrection){
           $('#grid-historical-receipt-correction')?.focus();
@@ -600,9 +622,12 @@ function gridPayload(){
         }
         if(sop===null)fail(row,month,'实际入库量必须填写非负整数');
       }
-      if(row.isNew)plans.push({month,sop});
-      else changes.push({product_id:row.id,month,sop,revision:row.baselines[month]?.revision||0});
+      const cell={month,sop};
+      if(month<state.current_month)cell.receipt_revision=gridReceipt(row,month)?.revision??0;
+      if(row.isNew)plans.push(cell);
+      else changes.push({...cell,product_id:row.id,revision:row.baselines[month]?.revision||0});
     }
+    if(row.virtual&&!plans.length)continue;
     if(row.isNew)entries.push({client_id:row.id,brand:row.brand.trim(),model:row.model.trim(),version:row.isModel?modelPlanLabel:row.version.trim(),...(row.isModel?{plan_level:'model'}:{}),...(row.parent_generation?{parent_generation:row.parent_generation}:{}),plans});
     else {const c={id:row.id,revision:row.original.revision||0};for(const field of ['brand','model','version']){const original=field==='model'?catalogModel(row.original):row.original[field];if(row[field].trim()!==original)c[field]=row[field].trim();}if(Object.keys(c).length>2)catalog_changes.push(c);}
   }
@@ -656,10 +681,22 @@ async function api(path, body) {
 function indexData() {
   planIndex = new Map(allPlans().map(p=>[key(p.product_id,p.month),p]));
   salesIndex = new Map(allSales().map(p=>[`${key(p.product_id,p.month)}|${p.metric}`,p.value]));
-  modelReceipts = new Map();
-  for(const record of state.receipt_actuals||[]){
-    if(!modelReceipts.has(record.model_key))modelReceipts.set(record.model_key,new Map());
-    modelReceipts.get(record.model_key).set(record.month,record);
+  modelReceipts = new Map((state.receipt_actuals||[]).map(r=>[key(r.model_key,r.month),r]));
+  versionReceipts = new Map((state.version_receipt_actuals||[]).map(r=>[key(r.product_id,r.month),r]));
+  receiptMonths = new Set();
+  earliestReceiptMonth = '';
+  for(const records of [modelReceipts,versionReceipts]){
+    for(const record of records.values()){
+      if(record.month>=state.current_month)continue;
+      if(!earliestReceiptMonth||record.month<earliestReceiptMonth)earliestReceiptMonth=record.month;
+      if(confirmedReceipt(record)!=null)receiptMonths.add(record.month);
+    }
+  }
+  planCatalogGroups = new Map();
+  for(const p of allProducts().filter(p=>!p.read_only)){
+    const id=modelGroupKey(p);
+    if(!planCatalogGroups.has(id))planCatalogGroups.set(id,[]);
+    planCatalogGroups.get(id).push(p.id);
   }
   committeeIndex = new Map((state.committee?.amounts||[]).map(r=>[
     committeeKey(r.level,r.model_key||modelGroupKey(r),r.month),r.sop,
@@ -773,7 +810,7 @@ function normalizePlanningFilters() {
   if(selected&&!ps.some(p=>p.id===selected))selected=null;
 }
 function planMonths() {
-  const known=[...new Set([state.current_month,state.plan_end,...allSales().map(s=>s.month),...allModelSales().map(s=>s.month),...allPlans().map(p=>p.month),...(state.history_months||[]),...(state.months||[])])].filter(Boolean).sort();
+  const known=[...new Set([state.current_month,state.plan_end,earliestReceiptMonth,...allSales().map(s=>s.month),...allModelSales().map(s=>s.month),...allPlans().map(p=>p.month),...(state.history_months||[]),...(state.months||[])])].filter(Boolean).sort();
   if(!known.length)return [];
   const first=`${known[0].slice(0,4)}-01`,last=known.at(-1),result=[];
   for(let month=first;month<=last;month=shift(month,1))result.push(month);
@@ -785,7 +822,8 @@ function productPlanAvailable(p,month) {
   if(p.read_only)return false;
   const past=month<state.current_month;
   const row=past?planIndex.get(key(p.id,month)):null;
-  return (p.active!==false||past)&&(productApplies(p,month)||row?.sop!=null||row?.forecast!=null);
+  const receipt=past&&(isModelPlan(p)?modelReceipts.get(key(modelGroupKey(p),month)):versionReceipts.get(key(p.id,month)));
+  return (p.active!==false||past)&&(productApplies(p,month)||row?.sop!=null||row?.forecast!=null||confirmedReceipt(receipt)!=null);
 }
 function canEditProduct(p,month) {
   return month>=state.current_month&&isPlanMonthOpen(month)&&productPlanAvailable(p,month);
@@ -842,6 +880,46 @@ function sumPlan(ps,month,field,data=planIndex) {
   const partial=ps.some(p=>{const r=data.get(key(p.id,month));return p.summary_generation&&isModelPlan(p)?r?.sop==null&&!!(r?.auto_partial||r?.partial):r?.partial;});
   return {value:known.length?known.reduce((a,b)=>a+b,0):null, known:known.length, total:ps.length,...(partial?{partial:true}:{})};
 }
+function confirmedReceipt(record){
+  return record?.status==='settled'||record?.status==='corrected'?record.quantity??null:null;
+}
+function displayedSop(ps,month,includeModelTotals=true){
+  if(month>=state.current_month||!receiptMonths.has(month))return sumPlan(ps,month,'sop');
+  const displayPlans={get(id){
+    const sop=confirmedReceipt(versionReceipts.get(id));
+    return sop==null?planIndex.get(id):{sop};
+  }};
+  if(!includeModelTotals)return sumPlan(ps,month,'sop',displayPlans);
+  const groups=new Map();
+  for(const p of ps){
+    const id=modelGroupKey(p);
+    if(!groups.has(id))groups.set(id,[]);
+    groups.get(id).push(p);
+  }
+  const quantities=[];
+  for(const [id,group] of groups){
+    const ids=new Set(group.map(p=>p.id)),catalog=planCatalogGroups.get(id);
+    const complete=catalog?.length&&catalog.every(pid=>ids.has(pid));
+    const actual=complete?confirmedReceipt(modelReceipts.get(key(id,month))):null;
+    if(actual!=null){
+      quantities.push({value:actual,known:1,total:1});
+      continue;
+    }
+    const parent=complete&&group.find(p=>p.summary_generation&&isModelPlan(p)&&!p.read_only);
+    const children=parent&&planIndex.get(key(parent.id,month))?.sop==null?childProducts([parent]):[];
+    if(children.length){
+      const q=displayedSop(children,month);
+      if(parent.missing_member_generations?.length)q.partial=true;
+      quantities.push(q);
+    }else{
+      quantities.push(sumPlan(complete?group:group.filter(p=>!isModelPlan(p)),month,'sop',displayPlans));
+    }
+  }
+  const known=quantities.filter(q=>q.value!=null);
+  return {value:known.length?known.reduce((n,q)=>n+q.value,0):null,
+    known:quantities.reduce((n,q)=>n+q.known,0),total:quantities.reduce((n,q)=>n+q.total,0),
+    ...(quantities.some(q=>q.partial)?{partial:true}:{})};
+}
 function quantity(q, pending='待维护') {
   if(q.value==null)return q.reference_conflict?'<span class="missing" title="关联的新旧来源在同月都有车型锁单，请核对来源">来源冲突</span>':`<span class="missing">${pending}</span>`;
   const note=[q.model_reference?'源表交车锁单数量行，车型原值':'',q.reference_conflict?'同一版本的新旧来源同月冲突，冲突部分未汇总':'',q.partial||q.known<q.total?'仅已知项合计，仍有缺项':''].filter(Boolean).join('；');
@@ -862,7 +940,7 @@ function selectedPanel(ps) {
     return `<div class="progress-row"><strong>${b}</strong><div><div class="progress-label"><span>${done}/${bp.length} 已维护</span><span>${latest?esc(latest.owner):'等待维护'}</span></div><div class="progress-track"><i style="width:${bp.length?done/bp.length*100:0}%"></i></div></div><span class="badge ${done===bp.length&&bp.length?'good':'warn'}">${done===bp.length&&bp.length?'已齐全':'待补齐'}</span></div>`;
   }).join('')}</div></section></div>`;
 }
-function annualQuantity(ps,visibleMonths,field,allowModelTotals=ps.length>1,quantityAt=m=>field==='locks'?sumSales(ps,m,salesIndex,allowModelTotals):sumPlan(ps,m,'sop')) {
+function annualQuantity(ps,visibleMonths,field,allowModelTotals=ps.length>1,quantityAt=m=>field==='locks'?sumSales(ps,m,salesIndex,allowModelTotals):displayedSop(ps,m,allowModelTotals)) {
   const quantities=visibleMonths.map(quantityAt).filter(q=>q.total>0);
   const known=quantities.filter(q=>q.value!=null),partial=known.some(q=>q.partial||q.known<q.total);
   return {value:known.length?known.reduce((sum,q)=>sum+q.value,0):null,knownMonths:known.length,totalMonths:quantities.length,partial,complete:quantities.length>0&&known.length===quantities.length&&!partial,model_reference:known.some(q=>q.model_reference)};
@@ -918,7 +996,7 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
       const modelOnly=one&&state.meta?.version_lock_basis==='model_lock_row'&&allModelSales().some(r=>r.generation===p.generation&&r.month===m&&r.value!=null);
       cell=`<td class="history-cell number${past}" title="${m>state.current_month?'尚未发生':modelOnly?'源表仅提供车型锁单数，未分配至版本':actual.value==null?one?'源表暂无该月版本锁单数':'源表暂无该月车型锁单数':one?'源表“版本／数量”行，版本原值':actual.model_reference?'源表“交车锁单／数量”行，车型原值':'当月来源锁单数'}">${quantity(actual,'—')}</td>`;
     } else {
-      const q=sumPlan(ps,m,'sop');
+      const q=displayedSop(ps,m,!one);
       const open=isPlanMonthOpen(m)&&(!one||productPlanAvailable(p,m));
       const closedLabel=one&&p.read_only?'—':one&&!productApplies(p,m)?'未适用':one&&p.active===false?'—':'未开放';
       const title=past?'已过去月份，计划量只读':open?'':one&&p.read_only?'自动汇总的版本行只读，请展开单代际维护成员计划':one&&p.active===false?'版本已停用，已有计划保留':one&&!productApplies(p,m)?'此月不在版本适用月份内':'此月份不在已开放计划范围内';
@@ -928,7 +1006,7 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
       const editable=past
         ? canCorrectHistory&&isPlanMonthOpen(m)&&(draftRow.original
           ? productPlanAvailable(draftRow.original,m)
-          : contributors.some(product=>productPlanAvailable(product,m)))
+          : confirmedReceipt(gridReceipt(draftRow,m))!=null || contributors.some(product=>productPlanAvailable(product,m)))
         : modelDraft?isPlanMonthOpen(m)&&(!draftRow.original||canEditProduct(draftRow.original,m)):canEditProduct(p,m);
       if(editable)cell=`<td class="sop-cell number${past}">${gridCell(draftRow,m)}</td>`;
     }
@@ -970,24 +1048,11 @@ function demandRow(ps,level,visibleMonths,nameCell='',rowClass='') {
 }
 function planRow(ps,label,level,id,visibleMonths,isOpen=false) {
   const committeeLevelRows=level==='model'&&ps.length&&state.committee?visibleCommitteeLevels():[];
-  const receipts=level==='model'?modelReceipts.get(id):null;
-  const rowSpan=(showLocks?2:1)+(showDemand?1:0)+committeeLevelRows.length+(receipts?1:0);
+  const rowSpan=(showLocks?2:1)+(showDemand?1:0)+committeeLevelRows.length;
   const locks=showLocks?planMetricRow(ps,label,level,id,visibleMonths,'locks',{isOpen,rowSpan}):'';
   return locks+(showDemand?planMetricRow(ps,label,level,id,visibleMonths,'demand',{isOpen,showName:!showLocks,rowSpan}):'')+
     planMetricRow(ps,label,level,id,visibleMonths,'sop',{isOpen,showName:!showLocks&&!showDemand,rowSpan})+
-    (receipts?receiptRow(receipts,visibleMonths):'')+
     (committeeLevelRows.length?committeeRows(id,visibleMonths,committeeLevelRows):'');
-}
-function receiptRow(records,visibleMonths){
-  const yearCell=year=>{
-    const values=yearMonths(year).map(m=>records.get(m)?.quantity).filter(v=>v!=null);
-    return `<td class="annual-total number" title="已录入月份合计">${values.length?fmt(values.reduce((a,b)=>a+b,0)):'—'}</td>`;
-  };
-  const cells=visibleMonths.map(m=>{
-    const r=records.get(m);
-    return `<td class="number" title="${esc(r?.source||'')}">${fmt(r?.quantity)}</td>${range==='rolling'&&m.endsWith('-12')?yearCell(m.slice(0,4)):''}`;
-  }).join('');
-  return `<tr class="model-row" data-plan-metric="receipt"><td class="sticky-metric">实际入库量</td>${cells}${range==='rolling'?'':yearCell(planYear)}</tr>`;
 }
 function planVersionRows(ps,visibleMonths) {
   return (showLocks?['locks','sop']:['sop']).map(field=>ps.filter(p=>!isModelPlan(p)&&!productHidden(p)).map((p,i)=>
@@ -1597,7 +1662,7 @@ document.addEventListener('change',async e=>{
 });
 if(typeof MutationObserver!=='undefined'){const accessObserver=new MutationObserver(()=>applyAccessControls());for(const selector of ['#app','#dialog-content']){const region=$(selector);if(region)accessObserver.observe(region,{childList:true,subtree:true});}}
 document.addEventListener('input',e=>{
-  if(gridDraft){if(gridLocked())return;if(e.target.dataset.gridGroup){gridChangeModel(e.target.dataset.gridGroup,e.target.dataset.gridGroupField,e.target.value);const group=gridDraft.groups.get(e.target.dataset.gridGroup);const orig=e.target.dataset.gridGroupField==='brand'?group?.originalBrand:group?.originalModel;e.target.classList.toggle('changed',!!group&&e.target.value!==orig);updateGridDraftSummary();return;}const row=gridRow(e.target.dataset.gridId);if(row){if(e.target.dataset.gridMonth){row.values[e.target.dataset.gridMonth]=e.target.value;const baseline=String(row.baselines[e.target.dataset.gridMonth]?.sop??'');e.target.classList.toggle('changed',String(e.target.value)!==baseline);}else if(e.target.dataset.gridField){row[e.target.dataset.gridField]=e.target.value;const orig=row.original?(e.target.dataset.gridField==='model'?catalogModel(row.original):row.original[e.target.dataset.gridField]):'';e.target.classList.toggle('changed',row.isNew||e.target.value!==orig);}e.target.removeAttribute('aria-invalid');gridDraft.request=null;updateGridDraftSummary();return;}if(e.target.id==='grid-owner'){if(!hasTrustedOperator())gridDraft.owner=e.target.value;return;}if(e.target.id==='grid-reason'){gridDraft.reason=e.target.value;return;}return;}
+  if(gridDraft){if(gridLocked())return;if(e.target.dataset.gridGroup){gridChangeModel(e.target.dataset.gridGroup,e.target.dataset.gridGroupField,e.target.value);const group=gridDraft.groups.get(e.target.dataset.gridGroup);const orig=e.target.dataset.gridGroupField==='brand'?group?.originalBrand:group?.originalModel;e.target.classList.toggle('changed',!!group&&e.target.value!==orig);updateGridDraftSummary();return;}const row=gridRow(e.target.dataset.gridId);if(row){if(e.target.dataset.gridMonth){row.values[e.target.dataset.gridMonth]=e.target.value;e.target.classList.toggle('changed',gridCellChanged(row,e.target.dataset.gridMonth,e.target.value));}else if(e.target.dataset.gridField){row[e.target.dataset.gridField]=e.target.value;const orig=row.original?(e.target.dataset.gridField==='model'?catalogModel(row.original):row.original[e.target.dataset.gridField]):'';e.target.classList.toggle('changed',row.isNew||e.target.value!==orig);}e.target.removeAttribute('aria-invalid');gridDraft.request=null;updateGridDraftSummary();return;}if(e.target.id==='grid-owner'){if(!hasTrustedOperator())gridDraft.owner=e.target.value;return;}if(e.target.id==='grid-reason'){gridDraft.reason=e.target.value;return;}return;}
   if(e.target.id==='table-view-name'){viewNameDraft=e.target.value;return;}
 });
 $('#edit-dialog')?.addEventListener('click',e=>{

@@ -307,6 +307,43 @@ async function main() {
       return;
     }
     await page.goto(origin+'/');
+    if(process.argv.includes('--check-history-sop')){
+      for(const width of [1440,390]){
+        state=fixture();
+        state.plans.push({product_id:'x',month:'2026-08',sop:12,revision:1});
+        state.receipt_actuals=[
+          {model_key:'智界|R7 2026款',month:'2026-08',quantity:0,status:'settled',revision:5},
+          {model_key:'智界|R7 2026款',month:'2026-09',quantity:88,status:'pending',revision:7},
+          {model_key:'智界|R7 2026款',month:'2026-10',quantity:77,status:'settled',revision:9},
+        ];
+        state.version_receipt_actuals=[{product_id:'x',month:'2026-08',quantity:7,status:'corrected',revision:3}];
+        await page.setViewportSize({width,height:900});
+        await page.reload();
+        const model=page.locator('[data-expand="智界|R7 2026款"]');
+        await model.waitFor();
+        const modelSop=model.locator('xpath=ancestor::tr/following-sibling::tr[1]');
+        assert.equal(await page.locator('tr[data-plan-metric="receipt"]').count(),0,'SOP table contains no distinct receipt metric row');
+        const amount=(row,index)=>row.locator('.sop-cell').nth(index).innerText();
+        assert.equal(await amount(modelSop,3),'0');   // M-2 settled actual, including an explicit zero.
+        assert.equal(await amount(modelSop,4),'—');   // Pending has no effect.
+        assert.equal(await amount(modelSop,5),'20');  // The current month still shows SOP.
+        assert.equal(await modelSop.locator('[data-plan-year="2026"]').innerText(),'20');
+        const brandSop=page.locator('tr.group-row[data-plan-metric="sop"]').first();
+        assert.equal(await amount(brandSop,3),'0');
+        await model.click();
+        const version=page.locator('tr[data-version="x"][data-plan-metric="sop"]');
+        assert.equal(await amount(version,3),'7');
+        assert.equal(await amount(page.locator('tr[data-version="x2"][data-plan-metric="sop"]'),3),'—');
+        await page.locator('#scope-model-search').fill('Pro');
+        await modelSop.getByText('7',{exact:true}).first().waitFor();
+        assert.equal(await amount(modelSop,3),'7');
+        await page.locator('#scope-model-search').fill('');
+        await page.locator('#scope-model-search').press('Escape');
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      }
+      console.log('PASS: settled historical actual on the SOP row, filtered versions and totals on desktop and narrow screens.');
+      return;
+    }
     if(process.argv.includes('--check-model-admin')){
       const key='享界|S9 2026款';
       for(const width of [1440,390]){

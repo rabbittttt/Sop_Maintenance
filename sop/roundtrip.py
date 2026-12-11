@@ -16,7 +16,10 @@ import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from pathlib import Path
 
+from .committee import _model_key
 from .export import validate_export
+from .workbook_quantities import WorkbookQuantities
+from .receipt_actuals import confirmed_quantity, receipt_indexes
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan, plan_total
 from .store import ConflictError, TZ, ValidationError, catalog_name_key, horizon, stamp, text_field
 from .table import _quantity as _cell_quantity
@@ -291,6 +294,8 @@ class PlanRoundtrip:
             clean["current_month"] = current
             metric_col = 4 if clean["include_versions"] else 3
             metrics = ["SOP计划量"] + (["锁单数"] if clean["include_locks"] else [])
+            projected = WorkbookQuantities(self.store, plan_scope, plans, current)
+            model_displays, model_receipts, detail_receipts = {}, {}, {}
             seen_summary, seen_details = set(), set()
             counts = []
             for index, (row, pid) in enumerate(zip(clean["rows"], ids)):
@@ -312,13 +317,28 @@ class PlanRoundtrip:
                     members = [pid]
                 row_counts = {}
                 if metric == "SOP计划量":
+                    items = [selected[p] for p in members]
                     def amount(month):
-                        # Editable rows are raw inputs, never an automatic fallback.
-                        return plans.get((pid, month), {}).get("sop") if pid is not None else plan_total([selected[p] for p in members], month, plans)
+                        return projected.amount(items, month, detail=pid is not None)
+                    model_key = _model_key(items[0])
                     for offset, month in enumerate(clean["months"]):
-                        row[metric_col + 1 + offset] = amount(month)
+                        value = amount(month)
+                        row[metric_col + 1 + offset] = value
+                        receipt = projected.receipt(items, month, detail=pid is not None)
+                        if pid is None:
+                            model_displays.setdefault(model_key, {})[month] = value
+                            if receipt is not None:
+                                model_receipts.setdefault(model_key, {})[month] = receipt
+                        elif receipt is not None:
+                            detail_receipts.setdefault(pid, {})[month] = receipt
                     for year in clean["annual_plans"][index]:
-                        values = [amount(f"{year}-{m:02d}") for m in range(1, 13)]
+                        annual_months = [f"{year}-{m:02d}" for m in range(1, 13)]
+                        values = [amount(m) for m in annual_months]
+                        if pid is None:
+                            for m in annual_months:
+                                receipt = projected.receipt(items, m)
+                                if receipt is not None:
+                                    model_receipts.setdefault(model_key, {})[m] = receipt
                         clean["annual_plans"][index][year] = _sum_known(values)
                         row_counts[year] = sum(v is not None for v in values)
                 else:
@@ -330,22 +350,32 @@ class PlanRoundtrip:
                     (pid, metric) for pid in selected for metric in metrics
                     if metric != "锁单数" or not is_model_plan(selected[pid])}:
                 raise ValidationError("导出版本明细不完整，请刷新后重试。")
+            versions_only = {_model_key(selected[ids[0]]): sorted(projected.receipt_months)
+                             for ids in groups.values() if not projected.complete([selected[pid] for pid in ids])}
             editable, baseline = {}, {}
             for pid, product in selected.items():
                 allowed = []
                 for month in clean["months"]:
                     row = plans.get((pid, month), {})
                     applicable = (not product.get("start_month") or month >= product["start_month"]) and (not product.get("end_month") or month <= product["end_month"])
-                    correction = month < current and (row.get("sop") is not None or row.get("forecast") is not None)
+                    correction = month < current and (row.get("sop") is not None or row.get("forecast") is not None
+                                                       or projected.receipt([product], month, detail=True) is not None)
                     if (not product.get("read_only") and month <= end and (product.get("active", True) or month < current) and (applicable or correction)):
                         allowed.append(month)
                         baseline[_key(pid, month)] = {"product_id": pid, "month": month,
                                                      "baseline_sop": row.get("sop"), "revision": row.get("revision", 0)}
                 editable[pid] = allowed
-            context = {"token": uuid.uuid4().hex, "row_product_ids": ids, "inline_schema": 2,
+            # Model-only rows can address an existing model-plan ID without detail rows.
+            if not clean["include_versions"]:
+                for pid, product in selected.items():
+                    if is_model_plan(product):
+                        detail_receipts[pid] = model_receipts.get(_model_key(product), {})
+            context = {"versions_only": versions_only, "model_displays": model_displays, "model_receipts": model_receipts,
+                       "detail_receipts": detail_receipts, "token": uuid.uuid4().hex, "row_product_ids": ids, "inline_schema": 2,
                        "include_inactive": include_inactive,
                        "row_parent_generations": row_parents,
-                       "automatic_plan_values_by_product": {pid: {month: plans.get((pid, month), {}).get("auto_sop") for month in clean["months"]} for pid in selected},
+                       "automatic_plan_values_by_product": {pid: {month: projected.automatic(product, month) for month in clean["months"]}
+                                                            for pid, product in selected.items()},
                        "include_versions": clean["include_versions"], "months": clean["months"],
                        "selected_product_ids": selected_ids, "products": list(selected.values()),
                        "editable_months_by_product": editable,
@@ -426,7 +456,10 @@ class PlanRoundtrip:
                     raise ValidationError("主表隐藏行标识与生成记录不一致。")
             if row["kind"] == "product" and row.get("metric", "SOP计划量") == "SOP计划量":
                 pid = row["product_id"]
-                if pid in seen or pid not in roundtrip["selected_product_ids"] or row.get("values") != roundtrip["plan_values_by_product"][pid]:
+                raw = roundtrip["plan_values_by_product"].get(pid, {})
+                receipts = roundtrip.get("detail_receipts", {}).get(pid, {})
+                displayed = {month: receipts.get(month, value) for month, value in raw.items()}
+                if pid in seen or pid not in roundtrip["selected_product_ids"] or row.get("values") != displayed:
                     raise ValidationError("主表版本计划基准与服务器数据不一致。")
                 seen.add(pid)
         if roundtrip["include_versions"]:
@@ -436,7 +469,8 @@ class PlanRoundtrip:
             if parsed["catalog_changes"] or parsed["entries"] or parsed["removed_ids"]:
                 raise ValidationError("导出主表中的名称或版本行与服务器记录不一致。")
             for item in parsed["values"]:
-                if item["sop"] != roundtrip["baseline"][_key(item["product_id"], item["month"])]["baseline_sop"]:
+                pid, month = item["product_id"], item["month"]
+                if item["sop"] != roundtrip.get("detail_receipts", {}).get(pid, {}).get(month, roundtrip["plan_values_by_product"][pid][month]):
                     raise ValidationError("主表导出计划量与服务器基准不一致。")
         elif seen:
             raise ValidationError("车型汇总导出不应包含可回填的版本明细。")
@@ -496,7 +530,9 @@ class PlanRoundtrip:
             pid = item.get("product_id")
             baseline = {month: context["plan_values_by_product"][pid][month] if pid else None
                         for month in context["months"]}
-            display = {month: plan_total(members, month, plans) for month in context["months"]}
+            display = context.get("model_displays", {}).get(_model_key(members[0]))
+            if display is None:
+                display = {month: plan_total(members, month, plans) for month in context["months"]}
             if item.get("baseline_values") != baseline or item.get("display_values") != display or rows[key]["values"] != display:
                 raise ValidationError("车型总量原始值或显示合计与服务器记录不一致。")
             allowed = item.get("editable_months")
@@ -538,11 +574,22 @@ class PlanRoundtrip:
                     for address in set(actual[PLAN_SHEET]["cells"]) | set(expected["snapshot"][PLAN_SHEET]["cells"]):
                         if re.search(r"[A-Z]+[12]$", address) and actual[PLAN_SHEET]["cells"].get(address) != expected["snapshot"][PLAN_SHEET]["cells"].get(address):
                             raise ValidationError("主表标题或说明已被改动，请保留原导出格式。")
-                    parsed = parse_model_input_sheet(workbook[PLAN_SHEET], expected["manifest"], receipt_cutoff=receipt_cutoff)
+                    # Confirmed quantities and partial-version sums are display values:
+                    # an unchanged cell must not create a new whole-model override.
+                    skip = {key: set(months) for key, months in expected.get("model_receipts", {}).items()}
+                    for key, months in expected.get("versions_only", {}).items():
+                        skip.setdefault(key, set()).update(months)
+                    parsed = parse_model_input_sheet(workbook[PLAN_SHEET], expected["manifest"], receipt_cutoff=receipt_cutoff,
+                                                     skip_unchanged=skip)
                     expected["_model_only"] = True
                     expected["_model_entries"] = parsed["model_entries"]
                 else:
                     parsed = parse_inline_sheet(workbook[PLAN_SHEET], expected["manifest"])
+                # Previously confirmed cells do not ask for another confirmation, create
+                # synthetic plan rows or overwrite receipts saved since the download.
+                parsed["values"] = [r for r in parsed["values"]
+                                    if r["month"] not in expected.get("detail_receipts", {}).get(r["product_id"], {})
+                                    or r["sop"] != expected["detail_receipts"][r["product_id"]][r["month"]]]
                 expected["_catalog_changes"] = parsed["catalog_changes"]
                 values = {_key(r["product_id"], r["month"]): r["sop"] for r in parsed["values"]}
                 return token, expected, values, parsed["entries"]
@@ -675,6 +722,13 @@ class PlanRoundtrip:
             # A model row without an override at export time may now have a
             # total created by a previous import or a concurrent web edit.
             # Resolve only that complete model identity, never member versions.
+            model_receipts, version_receipts = {}, {}
+            current_products = {}
+            if receipt_month:
+                sales = self.store.read_sales()
+                model_receipts, version_receipts = receipt_indexes(self.store, sales)
+                current_products = {p["id"]: p for p in [*sales["products"], *sales.get("generation_members", {}).get("products", [])]}
+            changes, conflicts = [], []
             for entry in exported.get("_model_entries", []):
                 name = catalog_name_key(entry)
                 candidates = [p for p in catalog.values() if is_model_plan(p) and not p.get("summary_generation")
@@ -682,8 +736,24 @@ class PlanRoundtrip:
                 if len(candidates) > 1:
                     raise ValidationError("车型总量对应多个记录，请重新导出最新车型计划表。")
                 if not candidates:
-                    if any(plan["sop"] is not None for plan in entry["plans"]):
-                        entries.append({field: entry[field] for field in ("brand", "model", "version", "parent_generation", "plans")})
+                    key = _model_key(entry)
+                    pending = []
+                    for plan in entry["plans"]:
+                        month, value = plan["month"], plan["sop"]
+                        latest = confirmed_quantity(model_receipts.get((key, month))) if receipt_month and month < receipt_month else None
+                        saved = exported.get("model_receipts", {}).get(key, {}).get(month)
+                        if latest is not None and latest == value:
+                            continue
+                        if latest != saved and value is not None:
+                            conflicts.append({**{field: entry[field] for field in ("brand", "model", "version")},
+                                              "month": month, "cell": plan["cell"], "baseline": saved,
+                                              "workbook": value, "database": latest})
+                            if choice != "workbook":
+                                continue
+                        pending.append(plan)
+                    if any(plan["sop"] is not None for plan in pending):
+                        entries.append({**{field: entry[field] for field in ("brand", "model", "version", "parent_generation")},
+                                        "plans": pending})
                     continue
                 product = candidates[0]
                 if generation_parent(product, self.store._generation_rules()) != entry.get("parent_generation"):
@@ -691,12 +761,14 @@ class PlanRoundtrip:
                 pid = product["id"]
                 for plan in entry["plans"]:
                     key = _key(pid, plan["month"])
+                    saved = exported.get("model_receipts", {}).get(_model_key(entry), {}).get(plan["month"])
+                    if saved is not None:
+                        exported.setdefault("detail_receipts", {}).setdefault(pid, {})[plan["month"]] = saved
                     exported["baseline"][key] = {"product_id": pid, "month": plan["month"], "baseline_sop": None, "revision": 0}
                     exported["mappings"].append({"kind": "plan", "product_id": pid, "month": plan["month"], "cell": plan["cell"]})
                     values[key] = plan["sop"]
             old_products = {p["id"]: p for p in exported["products"]}
             cells = {_key(m["product_id"], m["month"]): m["cell"] for m in exported["mappings"] if m["kind"] == "plan"}
-            changes, conflicts = [], []
             for key, value in values.items():
                 base = exported["baseline"][key]
                 pid, month, original = base["product_id"], base["month"], base["baseline_sop"]
@@ -710,7 +782,17 @@ class PlanRoundtrip:
                 current = self.store.db.execute("SELECT * FROM plans WHERE product_id=? AND month=?", (pid, month)).fetchone()
                 current = dict(current) if current else {}
                 database = current.get("sop")
-                if value == database and (not historical or current.get("actual_receipt") == value):
+                if historical and receipt_month:
+                    product = current_products.get(pid, catalog[pid])
+                    record = (model_receipts.get((_model_key(product), month)) if is_model_plan(product)
+                              else version_receipts.get((pid, month)))
+                    latest = confirmed_quantity(record)
+                    if latest is not None and value == latest:
+                        continue
+                    original = exported.get("detail_receipts", {}).get(pid, {}).get(month, original)
+                    if latest is not None:
+                        database = latest
+                elif value == database:
                     continue
                 if database != original and database != value:
                     product = catalog.get(pid) or old_products[pid]
