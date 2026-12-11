@@ -38,7 +38,7 @@ export function createReconcilePage({
   let rounds = [], weekly = [], monthly = [], manual = [], currentMonth = '', currentDate = '', detail = null;
   let selectedReport = 'workspace';
   let view = 'results', status = 'pending', resultFilter = 'all', sourceFilter = '', resultTarget = '', resultMonth = '';
-  let onlyIssues = false;
+  let onlyIssues = false, showEmpty = false, cellEntries = [], cellContext = null;
   let request = 0, pageNumber = 0, selectedRecords = new Set();
   let nextDraftCheck = 0, checkingDraft = false;
 
@@ -70,8 +70,9 @@ export function createReconcilePage({
     if (pageToggle) pageToggle.textContent = checks.length && checks.every(check => check.checked) ? '取消本页' : '全选本页';
   }
 
-  function emptyState(label, control = '') {
-    return '<div class="empty-state rec-empty"><span>' + esc(label) + '</span>' + control + '</div>';
+  function emptyState(label, control = '', hint = '') {
+    return '<div class="empty-state rec-empty"><strong>' + esc(label) + '</strong>' +
+      (hint ? '<span>' + esc(hint) + '</span>' : '') + control + '</div>';
   }
 
   async function download(url, fallbackName, control) {
@@ -96,18 +97,12 @@ export function createReconcilePage({
     }
   }
 
-  function table(headers, rows, emptyLabel, {pinActions = false, stickyFirst = false} = {}) {
-    const subcolumns = headers.flatMap(header => header.columns || []);
-    const columns = headers.map(header => header.columns
-      ? '<th scope="colgroup" colspan="' + header.columns.length + '">' + esc(header.label) + '</th>'
-      : '<th scope="col"' + (subcolumns.length ? ' rowspan="2"' : '') + '>' + esc(header) + '</th>').join('');
-    const columnCount = headers.reduce((count, header) => count + (header.columns?.length || 1), 0);
+  function table(headers, rows, emptyLabel, {pinActions = false} = {}) {
     const body = rows.length ? rows.join('') : '<tr><td class="empty-state compact" colspan="' +
-      columnCount + '">' + esc(emptyLabel) + '</td></tr>';
-    return '<div class="table-scroll" tabindex="0"><table class="rec-table' +
-      (pinActions ? ' rec-table-actions' : '') + (stickyFirst ? ' rec-table-sticky' : '') + '"><thead><tr>' +
-      columns + '</tr>' + (subcolumns.length ? '<tr>' + subcolumns.map(label => '<th scope="col">' + esc(label) +
-        '</th>').join('') + '</tr>' : '') + '</thead><tbody>' + body + '</tbody></table></div>';
+      headers.length + '">' + esc(emptyLabel) + '</td></tr>';
+    return '<div class="table-scroll" tabindex="0"><table class="rec-table' + (pinActions ? ' rec-table-actions' : '') +
+      '"><thead><tr>' + headers.map(header => '<th scope="col">' + esc(header) + '</th>').join('') +
+      '</tr></thead><tbody>' + body + '</tbody></table></div>';
   }
 
   function visiblePage(records) {
@@ -148,7 +143,8 @@ export function createReconcilePage({
   }
 
   function inbox() {
-    return detail?.sources.length ? sourcesTable() : emptyState('暂无导入资料');
+    return detail?.sources.length ? sourcesTable() : emptyState('暂无导入资料', '',
+      '点击右上角「资料导入」，可导入 Excel、消息、截图或旧版备份；识别出的记录先进入待确认。');
   }
 
   function filteredRecords() {
@@ -226,7 +222,7 @@ export function createReconcilePage({
         if (!matches.length && (resultMonth || resultTarget || (scope && !issueView))) continue;
         const record = matches[0] || {};
         unmatched.push({group:{target_id:record.target_id, model:record.model || '未归组',
-          period:record.period || '—', location:record.location || '—'}, issues:[issue]});
+          period:record.period || '—', location:record.location || '—'}, issues:[issue], unmatched:true});
       }
     }
     const groups = detail.result.groups.filter(group =>
@@ -256,20 +252,15 @@ export function createReconcilePage({
       return '合计范围不一致';
     }
     const showPlanChange = formulas.plan_change?.basis === 'committee_plans' && ['all','locks'].includes(resultFilter);
-    const metricHeaders = metricKeys.flatMap(key => key === 'sop_plan' && showPlanChange
-      ? [labels[key], {label:formulas.plan_change.label, columns:planComparisons.map(([,label]) => label)}] : [labels[key]]);
     const extra = resultFilter === 'all' ? Object.keys(formulas).filter(key => !['supply_gap', 'expected_closing'].includes(key) &&
       !(showPlanChange && key === 'plan_change')) :
       resultFilter === 'locks' ? forecastResults.filter(key => key in formulas) : [];
-    function sliceDates(group, key) {
+    function sliceItems(group, key) {
       const series = group.time_slices?.[key], slices = series?.slices || [];
-      const canGetHistory = selectedReport === 'workspace' && group.key && group.target_id && observedMetrics.includes(key);
-      if (!slices.length && !canGetHistory) return '';
       const used = new Set(series?.record_ids || []);
       const selected = slices.filter(item => item.record_ids?.some(id => used.has(id)));
       const dates = new Set(selected.map(item => item.as_of || '未注明'));
       const selectedDate = series?.as_of || (dates.size > 1 ? '多个日期' : [...dates][0] || '—');
-      const summary = slices.length ? '取数日期 ' + selectedDate : '快照观测';
       const rows = slices.map(item => {
         const lines = new Set();
         const records = item.observations || (item.record_ids || []).flatMap(id => evidence.get(id) || []);
@@ -283,53 +274,96 @@ export function createReconcilePage({
           (item.conflict ? ' <span class="badge warn">待核对</span>' : '') +
           [...lines].map(line => '<small>' + esc(line) + '</small>').join('') + '</li>';
       });
-      return '<details class="rec-slices"' + (canGetHistory ? ' data-observe-metric="' + esc(key) +
-        '" data-observe-group="' + esc(group.key) + '"' : '') + '><summary>' + esc(summary) + '</summary>' +
-        (rows.length ? '<ul>' + rows.join('') + '</ul>' : '') +
-        (canGetHistory ? '<div data-observations aria-live="polite"></div>' : '') + '</details>';
+      return {selectedDate, rows};
     }
-    function planChangeCells(group) {
-      return planComparisons.map(([key]) => {
-        const item = group.plan_change?.[key];
-        if (!item) return numericCell(null);
-        const difference = item.delta > 0 ? '+' + fmt(item.delta) : fmt(item.delta);
-        const deltaClass = item.delta > 0 ? ' rec-delta-up' : item.delta < 0 ? ' rec-delta-down' : ' rec-delta-flat';
-        const level = {1:'一级计委', 2:'二级计委', 3:'三级计委'}[item.level] || item.level;
-        const context = [item.meeting_date ? '会议日 ' + item.meeting_date : item.month, level].filter(Boolean);
-        return '<td class="rec-number' + deltaClass + '">' + esc(difference) +
-          (context.length ? '<small>' + esc(context.join(' · ')) + '</small>' : '') +
-          '<small>本次 ' + esc(fmt(group.current_sop_plan)) + ' − 结论 ' + esc(fmt(item.plan)) + '</small></td>';
-      }).join('');
-    }
-    function calculatedCell(group, key) {
+    const forecastNote = (group, key) => {
       const basis = group.forecast_basis?.[key];
-      const week = basis?.forecast != null && basis.week_of;
-      return '<td class="rec-number">' + esc(fmt(group.calculated?.[key])) +
-        (week ? '<small>预测基准 ' + esc(week) + ' 周报</small>' : '') + '</td>';
+      return basis?.forecast != null && basis.week_of ? '预测基准 ' + basis.week_of + ' 周报' : '';
+    };
+    const defs = [];
+    for (const key of metricKeys) {
+      defs.push({key, label:labels[key], value:group => group.values?.[key],
+        badge:group => group.conflicts?.includes(key) ? '<span class="badge warn">冲突</span>' : '',
+        note:group => group.partial_baseline_metrics?.includes(key) ? '基准部分覆盖' :
+          group.values?.[key] == null && group.baseline_values?.[key] != null ? '基准 ' + fmt(group.baseline_values[key]) : ''});
+      if (key === 'sop_plan' && showPlanChange) {
+        for (const [id, label] of planComparisons) {
+          defs.push({key:'sop_plan', change:id, label:'较' + label, derived:true, signed:true,
+            value:group => group.plan_change?.[id]?.delta});
+        }
+      }
     }
-    const rows = visiblePage(entries).map(({group, issues}) => '<tr>' +
-      cell(byTarget.get(group.target_id) || group.model) +
-      (showIssues ? '<td class="rec-result-issues">' + (issues.map(issue => action('issue', issue.title, {id:issue.id,
-        title:issue.detail, cls: Object.hasOwn(businessAlertViews, issue.type) ? 'rec-issue-severe' : 'rec-issue-warn'})).join('') || '—') + '</td>' : '') +
-      '<td>' + esc(group.period) + (detail.period_cutoffs?.[group.period] ?
-        '<small>' + esc(detail.period_cutoffs[group.period]) + '</small>' : '') + '</td>' +
-      cell(group.location || '全部仓库') +
-      metricKeys.map(key => {
-        const value = group.values?.[key], baseline = group.baseline_values?.[key];
-        const partial = group.partial_baseline_metrics?.includes(key);
-        const note = partial ? '基准部分覆盖' : value == null && baseline != null ? '基准 ' + fmt(baseline) : '';
-        const display = group.conflicts?.includes(key) ? '<span class="badge warn">冲突</span>' : esc(fmt(value));
-        return '<td class="rec-number">' + display + (note ? '<small>' + esc(note) + '</small>' : '') +
-          sliceDates(group, key) + '</td>' + (key === 'sop_plan' && showPlanChange ? planChangeCells(group) : '');
-      }).join('') +
-      (showGap ? '<td class="rec-number' + (group.supply_gap > 0 ? ' rec-shortfall' : '') + '">' +
-      esc(fmt(group.supply_gap)) + (gapNote(group) ? '<small>' + esc(gapNote(group)) + '</small>' : '') + '</td>' : '') +
-      (showStock ? numericCell(group.balance?.expected_closing) + numericCell(group.balance?.difference) : '') +
-      extra.map(key => calculatedCell(group, key)).join('') + '</tr>');
-    return table(['车型', ...(showIssues ? ['异常'] : []), detail.period_cutoffs ? '月份 / 统计截止' : '月份', '库区',
-      ...metricHeaders, ...(showGap ? [formulas.supply_gap?.label || '供应缺口'] : []),
-      ...(showStock ? [legacyStock.label, '库存差额'] : []), ...extra.map(key => formulas[key].label)], rows,
-      onlyIssues ? '当前筛选下暂无异常' : '当前筛选下暂无对账数据', {stickyFirst:true}) + pager(entries.length);
+    if (showGap) defs.push({key:'supply_gap', label:formulas.supply_gap?.label || '供应缺口', derived:true,
+      value:group => group.supply_gap, tone:group => group.supply_gap > 0 ? ' rec-shortfall' : '', note:gapNote});
+    if (showStock) defs.push({key:'expected_closing', label:legacyStock.label, derived:true, value:group => group.balance?.expected_closing},
+      {key:'stock_difference', label:'库存差额', derived:true, value:group => group.balance?.difference});
+    for (const key of extra) defs.push({key, label:formulas[key].label, derived:true,
+      value:group => group.calculated?.[key], note:group => forecastNote(group, key)});
+
+    const matched = entries.filter(entry => !entry.unmatched);
+    const orphans = entries.filter(entry => entry.unmatched);
+    cellEntries = matched;
+    cellContext = {defs:new Map(defs.filter(def => !def.change).map(def => [def.key, def])), sliceItems, showPlanChange, formulas, byTarget};
+    if (!matched.length && !orphans.length) {
+      return emptyState(onlyIssues ? '当前筛选下暂无异常' : '当前筛选下暂无对账数据', '',
+        onlyIssues ? '取消「仅看异常」可查看全部对账数据。' : '调整月份、车型或对账项目，或先导入并确认资料。');
+    }
+    const periods = [...new Set(matched.map(entry => entry.group.period))].sort();
+    const blocks = [], blockByKey = new Map();
+    matched.forEach((entry, index) => {
+      const {group} = entry;
+      const base = (group.target_id || group.model || '') + '\u001f' + (group.location || '');
+      let key = base;
+      for (let copy = 1; blockByKey.get(key)?.cells.has(group.period); copy++) key = base + '#' + copy;
+      if (!blockByKey.has(key)) {
+        const block = {label:byTarget.get(group.target_id) || group.model || '未关联车型', location:group.location || '', cells:new Map()};
+        blockByKey.set(key, block);
+        blocks.push(block);
+      }
+      blockByKey.get(key).cells.set(group.period, index);
+    });
+    const severity = issue => Object.hasOwn(businessAlertViews, issue.type) ? 'rec-issue-severe' : 'rec-issue-warn';
+    const chips = issues => issues.map(issue => action('issue', issue.title,
+      {id:issue.id, title:issue.detail, cls:'rec-chip ' + severity(issue)})).join('');
+    const filled = (def, group) => def.value(group) != null || !!def.badge?.(group) || !!def.note?.(group);
+    function valueCell(def, index, blockLabel, period) {
+      if (index === undefined) return '<td class="rec-void"></td>';
+      const group = matched[index].group, value = def.value(group);
+      const badge = def.badge?.(group) || '', note = def.note?.(group) || '';
+      const text = def.signed && value > 0 ? '+' + fmt(value) : fmt(value);
+      const tone = def.signed ? (value > 0 ? ' rec-delta-up' : value < 0 ? ' rec-delta-down' : value === 0 ? ' rec-delta-flat' : '') :
+        def.tone?.(group) || '';
+      const label = [blockLabel, period, def.label, badge ? '冲突' : text, note].filter(Boolean).join(' ');
+      return '<td class="rec-number' + tone + (value == null && !badge ? ' rec-blank' : '') + '"><button type="button" class="rec-cell' +
+        (note ? ' has-note' : '') + '" data-rec="cell" data-id="' + index + ':' + esc(def.key) + '" aria-label="' + esc(label) + '"' +
+        (note ? ' title="' + esc(note) + '"' : '') + '>' + (badge || esc(text)) + '</button></td>';
+    }
+    const visibleBlocks = visiblePage(blocks);
+    const body = visibleBlocks.map(block => {
+      const indexes = periods.map(period => block.cells.get(period));
+      const hasIssues = indexes.some(index => index !== undefined && matched[index].issues.length);
+      let rows = defs.filter(def => showEmpty || indexes.some(index => index !== undefined && filled(def, matched[index].group)));
+      if (!rows.length) rows = defs.slice(0, 1);
+      const lines = [...(hasIssues ? [{issue:true, label:'异常'}] : []), ...rows];
+      const location = block.location && block.location !== '全部仓库' ? '<small>' + esc(block.location) + '</small>' : '';
+      return '<tbody class="rec-block' + (hasIssues ? ' has-issues' : '') + '">' + lines.map((line, row) => '<tr' +
+        (line.issue ? ' class="rec-issue-row"' : line.derived ? ' class="rec-derived"' : '') + '>' +
+        (row ? '' : '<th scope="rowgroup" rowspan="' + lines.length + '" class="rec-col-model">' + esc(block.label) + location + '</th>') +
+        '<th scope="row" class="rec-col-metric">' + esc(line.label) + '</th>' +
+        indexes.map((index, column) => line.issue
+          ? '<td class="rec-issue-cell">' + (index === undefined ? '' : chips(matched[index].issues)) + '</td>'
+          : valueCell(line, index, block.label, periods[column])).join('') + '</tr>').join('') + '</tbody>';
+    }).join('');
+    const orphanList = orphans.length ? '<div class="rec-orphans"><strong>未归入车型月份的异常</strong>' +
+      orphans.map(({group, issues}) => '<div class="rec-orphan">' + chips(issues) + '<span>' +
+        esc([byTarget.get(group.target_id) || group.model, group.period, group.location].filter(value => value && value !== '—').join(' · ')) +
+        '</span></div>').join('') + '</div>' : '';
+    const head = '<thead><tr><th scope="col" class="rec-col-model">车型</th><th scope="col" class="rec-col-metric">指标</th>' +
+      periods.map(period => '<th scope="col" class="rec-col-period' + (period.slice(0, 7) === currentMonth ? ' is-current' : '') + '">' +
+        esc(period) + (detail.period_cutoffs?.[period] ? '<small>' + esc(detail.period_cutoffs[period]) + '</small>' : '') + '</th>').join('') +
+      '</tr></thead>';
+    return (blocks.length ? '<div class="table-scroll rec-matrix-scroll" tabindex="0"><table class="rec-matrix">' + head + body +
+      '</table></div>' + pager(blocks.length) : '') + orphanList;
   }
 
   function coveredMonths(issueRecords) {
@@ -362,42 +396,66 @@ export function createReconcilePage({
     const monthPicker = '<label class="field inline-field">覆盖月份<select data-rec-change="result-month">' +
       option('', '全部月份', resultMonth) + months.map(month => option(month, month, resultMonth)).join('') +
       '</select></label>';
+    const check = (key, checked, label) => '<label class="rec-check"><input type="checkbox" data-rec-change="' + key + '"' +
+      (checked ? ' checked' : '') + '>' + label + '</label>';
     return '<div class="rec-row rec-filter">' + monthPicker + picker + toggles +
-      '<label class="rec-issue-filter"><input type="checkbox" data-rec-change="only-issues"' +
-      (onlyIssues ? ' checked' : '') + '>仅看异常</label>' +
-      '<div class="rec-actions">' + action('summary', '例会摘要') + '</div></div>' + groupsTable(evidence);
+      '<div class="rec-filter-checks">' + check('only-issues', onlyIssues, '仅看异常') + check('show-empty', showEmpty, '显示空指标') + '</div>' +
+      '<span class="rec-hint">点击数字查看取数来源与计委对比</span></div>' + groupsTable(evidence);
   }
 
   function workflow(activeView) {
     const pending = detail?.records.filter(record => record.status === 'pending').length || 0;
-    const issueCount = detail?.result?.issues?.length || 0;
     const steps = [
-      ['results', '对账结果', detail?.result?.groups?.length || 0, '组'],
-      ['records', '待确认', pending, '条'],
-      ['sources', '资料', detail?.sources.length || 0, '份'],
+      ['sources', '资料', detail?.sources.length || 0, false],
+      ['records', '待确认', pending, true],
+      ['results', '对账结果', 0, false],
     ];
-    return '<div class="rec-steps" role="tablist" aria-label="资料对账">' + steps.map(([key, label, count, unit]) => {
+    return '<div class="rec-steps" role="tablist" aria-label="资料对账流程">' + steps.map(([key, label, count, attention], index) => {
       const isCurrent = key === activeView;
-      const extraBadge = key === 'results' && issueCount ? '<span class="rec-step-count attention">' + issueCount + ' 项异常</span>' : '';
       return '<button type="button" class="rec-step" data-rec="view" data-id="' + key +
         '" role="tab" id="rec-tab-' + key + '" aria-controls="rec-panel" aria-selected="' + isCurrent +
-        '" tabindex="' + (isCurrent ? '0' : '-1') + '"' + '>' +
-        '<span>' + label +
-        '</span><span class="rec-step-count' + (count && key === 'records' ? ' attention' : '') +
-        '">' + count + ' ' + unit + '</span>' + extraBadge + '</button>';
+        '" tabindex="' + (isCurrent ? '0' : '-1') + '"><span class="rec-step-index" aria-hidden="true">' + (index + 1) +
+        '</span><span>' + label + '</span>' + (count ? '<span class="rec-step-count' + (attention ? ' attention' : '') + '">' +
+        count + '</span>' : '') + '</button>';
     }).join('') + '</div>';
   }
 
-  function monthStatus() {
-    if (!isMonthly() || !detail) return '';
-    const final = detail.status === 'final';
-    const stamp = final ? ['定稿于 ' + date(detail.finalized_at), detail.finalized_by].filter(Boolean).join(' · ') :
-      '生成于 ' + date(detail.created_at);
-    return '<section class="rec-month-status" aria-label="月末对账状态"><div class="rec-row"><strong>' +
-      esc(detail.month_of) + ' 月末对账</strong><span class="badge ' + (final ? 'good' : 'warn') + '">' +
-      (final ? '已定稿' : '待补数') + '</span><small>' + esc(stamp) + '</small></div>' +
-      (final ? '' : '<div class="rec-actions">' + action('supplement', '去补数', {disabled:!serviceWritable()}) +
-        action('retry', '刷新草案') + action('finalize', '定稿', {primary:true, disabled:!canFinalize()}) + '</div>') + '</section>';
+  function reportKind() {
+    if (selectedReport === 'workspace') return ['blue', '实时资料'];
+    if (isMonthly()) return detail?.status === 'final' ? ['good', '已定稿'] : ['warn', '待补数'];
+    if (selectedReport.startsWith('weekly/')) return ['neutral', '周报存档'];
+    if (selectedReport.startsWith('manual/')) return ['neutral', '手动存档'];
+    return ['neutral', '历史记录'];
+  }
+
+  function batchMeta() {
+    if (!detail) return '';
+    const parts = [];
+    if (isMonthly()) parts.push(detail.status === 'final'
+      ? ['定稿于 ' + date(detail.finalized_at), detail.finalized_by].filter(Boolean).join(' · ') : '生成于 ' + date(detail.created_at));
+    const months = coveredMonths([]);
+    if (months.length) parts.push('覆盖 ' + months[0] + (months.length > 1 ? ' 至 ' + months.at(-1) : ''));
+    return parts.map(part => '<span>' + esc(part) + '</span>').join('');
+  }
+
+  function overview() {
+    if (!detail) return '';
+    const issues = detail.result?.issues?.length || 0;
+    const pending = detail.records.filter(record => record.status === 'pending').length;
+    const models = new Set((detail.result?.groups || []).map(group => group.target_id || group.model)).size;
+    const latest = detail.sources.map(source => source.as_of || source.created_at?.slice(0, 10)).filter(Boolean).sort().at(-1);
+    const stat = (label, value, unit, attention, rec, id) => {
+      const body = '<span class="rec-stat-label">' + label + '</span><span class="rec-stat-value">' + esc(value) +
+        (unit ? '<small>' + unit + '</small>' : '') + '</span>';
+      const cls = 'rec-stat' + (attention ? ' attention' : '');
+      return rec ? '<button type="button" class="' + cls + '" data-rec="' + rec + '"' + (id ? ' data-id="' + id + '"' : '') + '>' +
+        body + '</button>' : '<div class="' + cls + '">' + body + '</div>';
+    };
+    return '<div class="rec-stats">' +
+      stat('异常', issues, '项', issues > 0, issues ? 'show-issues' : '') +
+      stat('待确认记录', pending, '条', pending > 0, 'view', 'records') +
+      stat('对账车型', models, '个', false, 'view', 'results') +
+      stat('最近资料日期', latest || '—', '', false, 'view', 'sources') + '</div>';
   }
 
   function manualReportOptions() {
@@ -426,18 +484,26 @@ export function createReconcilePage({
       item.month + ' 月末 · ' + (item.status === 'final' ? '已定稿' : '待补数'), selectedReport)).join('');
     const manualOptions = manualReportOptions();
     const history = rounds.map(item => option(item.id, item.name, selectedReport)).join('');
-    const picker = '<label class="field inline-field">对账批次<select data-rec-change="report">' +
+    const picker = '<label class="rec-batch-picker"><span class="rec-caption">对账批次</span><select data-rec-change="report">' +
       option('workspace', '当前资料', selectedReport) + (monthlyOptions ? '<optgroup label="月末对账">' + monthlyOptions + '</optgroup>' : '') +
       (manualOptions ? '<optgroup label="手动对账">' + manualOptions + '</optgroup>' : '') +
       (weeklyOptions ? '<optgroup label="周一对账">' + weeklyOptions + '</optgroup>' : '') +
       (history ? '<optgroup label="历史记录">' + history + '</optgroup>' : '') + '</select></label>';
-    const activeView = view;
-    const primary = '<div class="rec-toolbar"><div class="rec-row rec-batch">' + picker +
-      '</div><div class="rec-actions">' + action('import', '资料导入', {disabled:!serviceWritable()}) + action('metrics', '指标维护', {write:true}) +
-      action('export', '导出 Excel', {disabled:!detail}) +
-      action('save-batch', '保存当前对账批次', {disabled:!serviceWritable()}) + '</div></div>';
+    const [tone, kind] = reportKind();
+    const monthActions = isMonthly() && detail && detail.status !== 'final'
+      ? action('supplement', '去补数', {disabled:!serviceWritable()}) + action('retry', '刷新草案') +
+        action('finalize', '定稿', {primary:true, disabled:!canFinalize()}) : '';
+    const more = '<details class="rec-more"><summary class="button small">更多</summary><div class="rec-menu">' +
+      action('metrics', '指标维护', {write:true}) + action('summary', '例会摘要', {disabled:!detail}) +
+      action('save-batch', '保存当前对账批次', {disabled:!serviceWritable()}) + '</div></details>';
+    const head = '<section class="rec-head" aria-label="对账批次"><div class="rec-head-top"><div class="rec-head-title">' + picker +
+      '<div class="rec-head-meta"><span class="badge ' + tone + '">' + kind + '</span>' + batchMeta() + '</div></div>' +
+      '<div class="rec-actions">' + monthActions + action('import', '资料导入', {primary:!monthActions, disabled:!serviceWritable()}) +
+      action('export', '导出 Excel', {disabled:!detail}) + more + '</div></div>' + overview() + '</section>';
     const panels = {sources:inbox, records:recordsTable, results:resultsTable};
-    host.innerHTML = primary + monthStatus() + workflow(activeView) + '<section class="card rec-card" role="tabpanel" id="rec-panel" tabindex="0" aria-labelledby="rec-tab-' + activeView + '">' + panels[activeView]() + '</section>';
+    host.innerHTML = head + '<section class="card rec-card">' + workflow(view) +
+      '<div class="rec-panel" role="tabpanel" id="rec-panel" tabindex="0" aria-labelledby="rec-tab-' + view + '">' +
+      panels[view]() + '</div></section>';
   }
 
   function resetResults() {
@@ -779,7 +845,7 @@ export function createReconcilePage({
       const response = await serviceFetch(url);
       if (!response.ok) throw new Error('读取摘要失败，请重试。');
       const text = await response.text();
-      if (!isActive() || detail?.id !== selected || view !== 'results') return;
+      if (!isActive() || detail?.id !== selected) return;
       openDialog('<h2>例会摘要</h2><pre class="rec-evidence rec-summary">' + esc(text) +
         '</pre><div class="dialog-actions"><button type="button" class="button" data-rec-summary-download>下载摘要</button></div>');
       document.querySelector('[data-rec-summary-download]').addEventListener('click', async event => {
@@ -820,6 +886,57 @@ export function createReconcilePage({
     }
   }
 
+  function cellDialog(index, key) {
+    const entry = cellEntries[Number(index)], def = cellContext?.defs.get(key);
+    if (!entry || !def) return;
+    const {group, issues} = entry;
+    const {sliceItems, showPlanChange, formulas, byTarget} = cellContext;
+    const value = def.value(group), badge = def.badge?.(group) || '', note = def.note?.(group) || '';
+    const scope = [group.period, group.location || '全部仓库',
+      detail.period_cutoffs?.[group.period] && '截止 ' + detail.period_cutoffs[group.period]].filter(Boolean).join(' · ');
+    const sections = [];
+    if (key === 'sop_plan' && showPlanChange && group.plan_change) {
+      sections.push('<section class="rec-detail-section"><h3>' + esc(formulas.plan_change?.label || '计划量改动') + '</h3><ul class="rec-detail-list">' +
+        planComparisons.map(([id, label]) => {
+          const item = group.plan_change[id];
+          if (!item) return '<li><span>' + esc(label) + '</span><strong class="rec-delta-flat">—</strong></li>';
+          const difference = item.delta > 0 ? '+' + fmt(item.delta) : fmt(item.delta);
+          const tone = item.delta > 0 ? 'rec-delta-up' : item.delta < 0 ? 'rec-delta-down' : 'rec-delta-flat';
+          const level = {1:'一级计委', 2:'二级计委', 3:'三级计委'}[item.level] || item.level;
+          const context = [item.meeting_date ? '会议日 ' + item.meeting_date : item.month, level].filter(Boolean).join(' · ');
+          return '<li><span>' + esc(label) + '<small>' + esc(context) + '</small></span><strong class="' + tone + '">' + esc(difference) +
+            '</strong><small>本次 ' + esc(fmt(group.current_sop_plan)) + ' − 结论 ' + esc(fmt(item.plan)) + '</small></li>';
+        }).join('') + '</ul></section>');
+    }
+    const {selectedDate, rows} = sliceItems(group, key);
+    if (rows.length) sections.push('<section class="rec-detail-section"><h3>取数日期 ' + esc(selectedDate) + '</h3><ul class="rec-detail-slices">' +
+      rows.join('') + '</ul></section>');
+    const observable = selectedReport === 'workspace' && group.key && group.target_id && observedMetrics.includes(key);
+    if (observable) sections.push('<section class="rec-detail-section" data-observe-metric="' + esc(key) + '" data-observe-group="' +
+      esc(group.key) + '"><h3>快照观测</h3><div data-observations aria-live="polite"></div></section>');
+    if (issues.length) sections.push('<section class="rec-detail-section"><h3>关联异常</h3><div class="rec-detail-issues">' +
+      issues.map(issue => '<button type="button" class="button small rec-chip ' +
+        (Object.hasOwn(businessAlertViews, issue.type) ? 'rec-issue-severe' : 'rec-issue-warn') + '" data-rec-cell-issue="' +
+        esc(issue.id) + '" title="' + esc(issue.detail) + '">' + esc(issue.title) + '</button>').join('') + '</div></section>');
+    const text = def.signed && value > 0 ? '+' + fmt(value) : fmt(value);
+    openDialog('<div class="rec-detail"><h2>' + esc(byTarget.get(group.target_id) || group.model) + '</h2><div class="rec-count">' +
+      esc(scope) + '</div><div class="rec-detail-value' + (def.tone?.(group) || '') + '"><span>' + esc(def.label) + '</span><strong>' +
+      (badge || esc(text)) + '</strong>' + (note ? '<small>' + esc(note) + '</small>' : '') + '</div>' +
+      (sections.join('') || '<p class="rec-count">暂无取数来源明细。</p>') + '</div>');
+    const root = globalThis.document?.querySelector('.rec-detail');
+    root?.addEventListener('click', event => {
+      const target = event.target.closest('button');
+      if (target?.dataset.recCellIssue) {
+        closeDialog();
+        issueDialog(target.dataset.recCellIssue);
+      } else if (target?.dataset.rec === 'retry-observations') {
+        loadObservations(target.closest('[data-observe-metric]'));
+      }
+    });
+    const box = root?.querySelector('[data-observe-metric]');
+    if (box) loadObservations(box);
+  }
+
   async function addSource() {
     if (!serviceWritable()) return;
     const report = selectedReport, previous = detail;
@@ -855,6 +972,12 @@ export function createReconcilePage({
   }
 
   host.addEventListener('keydown', event => {
+    const menu = event.key === 'Escape' && event.target.closest?.('details.rec-more[open]');
+    if (menu) {
+      menu.removeAttribute('open');
+      menu.querySelector('summary').focus();
+      return;
+    }
     const tab = event.target.closest('[role="tab"]');
     if (!tab || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
     event.preventDefault();
@@ -902,11 +1025,11 @@ export function createReconcilePage({
           [...origins].map(origin => '<small>' + esc(origin) + '</small>').join('') + '</li>');
       }
     }
-    return '<strong>快照观测</strong><ul>' + rows.join('') + '</ul>';
+    return '<ul>' + rows.join('') + '</ul>';
   }
 
   async function loadObservations(box) {
-    if (!box?.open || !isActive() || selectedReport !== 'workspace' || ['ready','loading'].includes(box.dataset.observationState)) return;
+    if (!box || box.open === false || !isActive() || selectedReport !== 'workspace' || ['ready','loading'].includes(box.dataset.observationState)) return;
     const current = detail, ticket = request, metric = box.dataset.observeMetric;
     const group = current?.result.groups.find(item => item.key === box.dataset.observeGroup);
     if (!group || !observedMetrics.includes(metric)) return;
@@ -927,15 +1050,11 @@ export function createReconcilePage({
     }
   }
 
-  host.addEventListener('toggle', event => {
-    const box = event.target;
-    if (box.dataset?.observeMetric) return loadObservations(box);
-  }, true);
-
   host.addEventListener('click', async event => {
     const button = event.target.closest('button[data-rec]');
     if (!button || !isActive()) return;
     const {rec, id} = button.dataset;
+    button.closest?.('details.rec-more')?.removeAttribute('open');
     try {
       if (rec === 'retry') await load();
       else if (rec === 'retry-observations') await loadObservations(button.closest('[data-observe-metric]'));
@@ -946,6 +1065,7 @@ export function createReconcilePage({
       else if (rec === 'import') await addSource();
       else if (rec === 'source') await sourceDialog(id);
       else if (rec === 'source-pending') openSourceRecords(id, 'pending');
+      else if (rec === 'cell') cellDialog(...id.split(':'));
       else if (rec === 'record') recordDialog(detail.records.find(record => record.id === id));
       else if (rec === 'issue') issueDialog(id);
       else if (rec === 'export') await download(roundPath() + '/export', 'SOP资料对账.xlsx', button);
@@ -1006,6 +1126,7 @@ export function createReconcilePage({
         clearSelection();
         if (recChange === 'status') status = event.target.value;
         else if (recChange === 'only-issues') onlyIssues = event.target.checked;
+        else if (recChange === 'show-empty') showEmpty = event.target.checked;
         else if (recChange === 'result-target') resultTarget = event.target.value;
         else if (recChange === 'result-month') resultMonth = event.target.value;
         else sourceFilter = event.target.value;
