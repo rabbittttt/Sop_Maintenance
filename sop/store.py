@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import unicodedata
 import uuid
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
@@ -125,6 +126,18 @@ def catalog_name_key(product):
         return " ".join(unicodedata.normalize("NFKC", str(value or "")).split()).casefold()
     return tuple(normalize(display_version(product.get(key), "") if key == "version" else product.get(key))
                  for key in ("brand", "model", "version"))
+
+
+def _mark_name_conflicts(products, *, projected=False):
+    by_name = defaultdict(list)
+    for product in products:
+        # Raw source rows may store the model year only in the generation.
+        labels = product if projected else {**product, "model": product_display_model(product)}
+        key = (product.get("parent_generation"), product.get("summary_generation"), catalog_name_key(labels))
+        by_name[key].append(product)
+    for group in by_name.values():
+        for product in group:
+            product["name_conflict"] = len(group) > 1
 
 
 class SOPStore:
@@ -345,12 +358,7 @@ class SOPStore:
                     generations.update(json.loads(linked["source_generations_json"]))
             item["source_generations"] = sorted(generations)
             items.append(item)
-        counts = {}
-        for item in items:
-            name = (item.get("summary_generation", ""), catalog_name_key(item))
-            counts[name] = counts.get(name, 0) + 1
-        for item in items:
-            item["name_conflict"] = counts[(item.get("summary_generation", ""), catalog_name_key(item))] > 1
+        _mark_name_conflicts(items)
         return sorted(items, key=lambda p: (brand_order_key(p.get("brand", "")), p.get("model", ""), p.get("version", ""), p["id"]))
 
     def source_aliases(self):
@@ -452,12 +460,8 @@ class SOPStore:
             raise ValidationError(str(error)) from error
         result["products"] = sorted(result["products"], key=lambda p: (brand_order_key(p.get("brand", "")),
                                     p.get("model", ""), p.get("version", ""), p["id"]))
-        visible_names = {}
-        for product in result["products"]:
-            name = catalog_name_key(product)
-            visible_names[name] = visible_names.get(name, 0) + 1
-        for product in result["products"]:
-            product["name_conflict"] = visible_names[catalog_name_key(product)] > 1
+        _mark_name_conflicts(result["products"], projected=True)
+        _mark_name_conflicts(result.get("generation_members", {}).get("products", []), projected=True)
         result["generation_view"] = {"mode": mode, "rule_signature": rules["signature"],
             "signature": mode + ":" + rules["signature"], "config_path": rules["config_path"],
             "warnings": warnings, "derived": False, "hierarchy": mode == "summary"}

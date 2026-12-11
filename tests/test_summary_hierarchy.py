@@ -60,6 +60,20 @@ class SummaryHierarchyTest(unittest.TestCase):
         state = state or self.store.state()
         return plan_total(state["products"], month, {(r["product_id"], r["month"]): r for r in state["plans"]})
 
+    def test_name_conflicts_use_model_year_and_complete_version_within_each_generation(self):
+        products = [{"id": f"{year}-{power}", "brand": "智界", "model": "R7",
+                     "generation": f"智界 R7 {year}款", "version": f"{power} 四驱 Ultra"}
+                    for year in (2025, 2026) for power in ("增程", "纯电")]
+        data = {"meta": {}, "products": products, "sales": []}
+        self.source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        def conflicts():
+            state = self.store.state()
+            return {p["id"] for p in state["generation_members"]["products"] if p["name_conflict"]}
+        self.assertEqual(conflicts(), set())
+        products.append({**products[-1], "id": "another-source"})
+        self.source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(conflicts(), {"2026-纯电", "another-source"})
+
     def test_default_has_one_summary_layer_and_separate_editable_members(self):
         state = self.store.state()
         self.assertEqual(state["generation_view"]["mode"], "summary")

@@ -106,7 +106,7 @@ if ($sopHealth -and $sopHealth.app_id -eq 'hima-sop' -and $sopHealth.workspace -
 }
 
 # Run in this console. No detached or hidden Python service is created.
-$sopArguments = @('-u', $sopServer, '--port', $Port)
+$sopArguments = @('-u', $sopServer, '--port', $Port, '--local-debug')
 if (-not $NoBrowser) { $sopArguments += '--open-browser' }
 & $sopRuntime @sopArguments
 exit $LASTEXITCODE

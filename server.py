@@ -6,6 +6,7 @@ import base64
 import binascii
 import gzip
 import importlib
+import ipaddress
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -90,8 +91,10 @@ def open_workbench(url):
 
 
 def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=None,
-                 source_refresh=None, plan_roundtrip=None, gateway=None, console_user=None, reconciliation=None):
+                 source_refresh=None, plan_roundtrip=None, gateway=None, console_user=None, reconciliation=None,
+                 local_debug=False):
     plan_export = plan_export or PlanExport()
+    debug_models = gateway.local_debug if gateway else local_debug
     frame_origin = os.environ.get("SOP_PARENT_ORIGIN", "")
     if frame_origin:
         frame_origin = canonical_origin(frame_origin)
@@ -338,7 +341,13 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             return value
 
         def _can_manage_models(self):
-            if not gateway or not gateway.allow_writes or not self.actor:
+            if gateway and (not gateway.allow_writes or not self.actor):
+                return False
+            if debug_models:
+                listener = ipaddress.ip_address(self.server.server_address[0])
+                peer = ipaddress.ip_address(self.client_address[0])
+                return listener.is_loopback and peer.is_loopback
+            if not gateway:
                 return False
             db_path = getattr(store, "db_path", None)
             return bool(db_path and can_manage_models(db_path.parent, self.headers, self.identity.get("account")))
@@ -631,12 +640,15 @@ def runtime_options(argv=None):
     parser.add_argument("--web-dir", type=Path, default=ROOT / "web")
     parser.add_argument("--plan-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--open-browser", action="store_true", help="就绪后自动打开工作台网页")
+    parser.add_argument("--local-debug", action="store_true", help="本机独立调试时启用车型管理")
     parser.add_argument("--gateway-config", type=Path, help="IIS代理配置，显式启用子路径和可信身份模式")
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("端口必须为 1 至 65535。")
     gateway = None
     if args.gateway_config:
+        if args.local_debug:
+            parser.error("--local-debug 仅用于本机独立调试。")
         try:
             gateway = GatewayConfig.load(args.gateway_config)
             gateway.configure_environment()
@@ -725,7 +737,7 @@ def main():
         server.launch_mode = "gateway" if gateway else "console"
         server.RequestHandlerClass = make_handler(store, args.web_dir, args.port,
                                                   snapshot_backup=snapshot_backup, source_refresh=source_refresh, gateway=gateway,
-                                                  reconciliation=reconciliation)
+                                                  reconciliation=reconciliation, local_debug=args.local_debug)
         print(f"\nSOP管理已就绪：{url}\n保持此窗口打开；关闭窗口或按 Ctrl+C 即停止。\n关闭浏览器页面不会停止工作台。\n", flush=True)
         if args.open_browser:
             threading.Thread(target=open_workbench, args=(url,), name="open-browser", daemon=True).start()

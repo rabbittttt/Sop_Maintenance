@@ -58,6 +58,7 @@ class GatewayConfig:
     proxy_secret: str = field(repr=False)
     allow_writes: bool = False
     paths: dict = field(default_factory=dict)
+    local_debug: bool = False
 
     @classmethod
     def load(cls, path):
@@ -86,7 +87,9 @@ class GatewayConfig:
                 if not isinstance(value, str) or not Path(value).is_absolute():
                     raise ValueError(f"{name} must be an absolute local filesystem path.")
                 paths[name] = Path(value)
-        return cls(base, origin, secret, writes, paths)
+        # The source workbench uses its own proxy credential and a loopback-only frontend.
+        local_debug = env_name == "SOP_DEV_PROXY_SECRET" and urlsplit(origin).hostname in {"127.0.0.1", "localhost", "::1"}
+        return cls(base, origin, secret, writes, paths, local_debug=local_debug)
 
     def configure_environment(self):
         for field_name, env_name in (("data_dir", "SOP_DATA_DIR"), ("source_dir", "SOP_SOURCE_DIR"),
