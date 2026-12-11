@@ -12,3 +12,7 @@
 - Do not apply IIS/security configuration or deploy automatically. Portal preview uses the configured persistent database by default; saved changes survive restart. Only explicit --snapshot testing uses an isolated copy without writing back to original business data. Server-side maintenance workbooks are legacy files; current plan Excel edits go through page export/import.
 
 - Do not show a full-width current-user or permission-success banner during normal portal use. Keep audit identity internally; show service-access problems only when needed.
+
+## GitHub 同步完成条件
+
+本次修改（含文档和配置）通过相应验证后，只提交本任务应纳入版本控制的文件，并推送到当前分支配置的 GitHub 上游。结束任务前逐个核对本次涉及的仓库：用 git ls-remote 查询实际上游分支，确认远端包含本次提交。仅有本地提交或工作区干净不能作为已同步的依据。同步失败时保留本地提交，并报告仓库、提交号和原因。
