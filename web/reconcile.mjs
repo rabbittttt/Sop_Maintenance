@@ -280,6 +280,13 @@ export function createReconcilePage({
       const basis = group.forecast_basis?.[key];
       return basis?.forecast != null && basis.week_of ? '预测基准 ' + basis.week_of + ' 周报' : '';
     };
+    const expression = key => {
+      const rule = formulas[key];
+      if (!rule) return '';
+      if (rule.basis === 'committee_plans') return '本次' + (labels.sop_plan || 'SOP计划量') + ' − 计委结论计划量';
+      return rule.terms.map((term, index) => (index === 0 && term[0] === '+' ? '' : ' ' + (term[0] === '-' ? '−' : '+') + ' ') +
+        (rule.basis === 'pre_month_weekly' && index === 0 ? '月前周报的' : '') + (labels[term.slice(1)] || term.slice(1))).join('');
+    };
     const defs = [];
     for (const key of metricKeys) {
       defs.push({key, label:labels[key], value:group => group.values?.[key],
@@ -288,16 +295,19 @@ export function createReconcilePage({
           group.values?.[key] == null && group.baseline_values?.[key] != null ? '基准 ' + fmt(group.baseline_values[key]) : ''});
       if (key === 'sop_plan' && showPlanChange) {
         for (const [id, label] of planComparisons) {
-          defs.push({key:'sop_plan', change:id, label:'较' + label, derived:true, signed:true,
+          defs.push({key:'sop_plan', change:id, label:'较' + label, derived:true, formula:expression('plan_change'), signed:true,
             value:group => group.plan_change?.[id]?.delta});
         }
       }
     }
     if (showGap) defs.push({key:'supply_gap', label:formulas.supply_gap?.label || '供应缺口', derived:true,
+      formula:expression('supply_gap') || 'SOP计划量 − 供应计划',
       value:group => group.supply_gap, tone:group => group.supply_gap > 0 ? ' rec-shortfall' : '', note:gapNote});
-    if (showStock) defs.push({key:'expected_closing', label:legacyStock.label, derived:true, value:group => group.balance?.expected_closing},
-      {key:'stock_difference', label:'库存差额', derived:true, value:group => group.balance?.difference});
-    for (const key of extra) defs.push({key, label:formulas[key].label, derived:true,
+    if (showStock) defs.push({key:'expected_closing', label:legacyStock.label, derived:true, formula:expression('expected_closing'),
+      value:group => group.balance?.expected_closing},
+      {key:'stock_difference', label:'库存差额', derived:true, formula:'实际期末库存 − ' + legacyStock.label,
+        value:group => group.balance?.difference});
+    for (const key of extra) defs.push({key, label:formulas[key].label, derived:true, formula:expression(key),
       value:group => group.calculated?.[key], note:group => forecastNote(group, key)});
 
     const matched = entries.filter(entry => !entry.unmatched);
@@ -342,14 +352,15 @@ export function createReconcilePage({
     const body = visibleBlocks.map(block => {
       const indexes = periods.map(period => block.cells.get(period));
       const hasIssues = indexes.some(index => index !== undefined && matched[index].issues.length);
-      let rows = defs.filter(def => showEmpty || indexes.some(index => index !== undefined && filled(def, matched[index].group)));
+      let rows = defs.filter(def => def.formula || showEmpty || indexes.some(index => index !== undefined && filled(def, matched[index].group)));
       if (!rows.length) rows = defs.slice(0, 1);
       const lines = [...(hasIssues ? [{issue:true, label:'异常'}] : []), ...rows];
       const location = block.location && block.location !== '全部仓库' ? '<small>' + esc(block.location) + '</small>' : '';
       return '<tbody class="rec-block' + (hasIssues ? ' has-issues' : '') + '">' + lines.map((line, row) => '<tr' +
         (line.issue ? ' class="rec-issue-row"' : line.derived ? ' class="rec-derived"' : '') + '>' +
         (row ? '' : '<th scope="rowgroup" rowspan="' + lines.length + '" class="rec-col-model">' + esc(block.label) + location + '</th>') +
-        '<th scope="row" class="rec-col-metric">' + esc(line.label) + '</th>' +
+        '<th scope="row" class="rec-col-metric"' + (line.formula ? ' title="' + esc(line.label + ' = ' + line.formula) + '"' : '') + '>' +
+        esc(line.label) + (line.formula ? '<span class="rec-tag">计算</span>' : '') + '</th>' +
         indexes.map((index, column) => line.issue
           ? '<td class="rec-issue-cell">' + (index === undefined ? '' : chips(matched[index].issues)) + '</td>'
           : valueCell(line, index, block.label, periods[column])).join('') + '</tr>').join('') + '</tbody>';

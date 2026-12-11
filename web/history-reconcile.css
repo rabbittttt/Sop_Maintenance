@@ -184,6 +184,10 @@ button.rec-stat:focus-visible { outline: 2px solid var(--primary); outline-offse
 .rec-matrix thead th { vertical-align: bottom; }
 .rec-matrix thead .rec-col-model, .rec-matrix thead .rec-col-metric { z-index: 4; padding: 8px 12px; vertical-align: bottom; background: var(--sheet-header); text-align: left; }
 .rec-matrix .rec-derived .rec-col-metric { padding-left: 24px; color: var(--muted); font-weight: 400; }
+.rec-tag {
+  display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px;
+  background: var(--blue-soft); color: var(--primary); font-size: 11px; font-weight: 600; line-height: 1.6; vertical-align: 1px;
+}
 .rec-matrix .rec-block > tr:last-child > * { border-bottom-color: var(--border-strong); }
 .rec-matrix .rec-block.has-issues .rec-col-model { box-shadow: inset 3px 0 var(--amber); }
 .rec-matrix td.rec-number { min-width: 96px; text-align: right; }
