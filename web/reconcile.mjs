@@ -449,26 +449,6 @@ export function createReconcilePage({
     return parts.map(part => '<span>' + esc(part) + '</span>').join('');
   }
 
-  function overview() {
-    if (!detail) return '';
-    const issues = detail.result?.issues?.length || 0;
-    const pending = detail.records.filter(record => record.status === 'pending').length;
-    const models = new Set((detail.result?.groups || []).map(group => group.target_id || group.model)).size;
-    const latest = detail.sources.map(source => source.as_of || source.created_at?.slice(0, 10)).filter(Boolean).sort().at(-1);
-    const stat = (label, value, unit, attention, rec, id) => {
-      const body = '<span class="rec-stat-label">' + label + '</span><span class="rec-stat-value">' + esc(value) +
-        (unit ? '<small>' + unit + '</small>' : '') + '</span>';
-      const cls = 'rec-stat' + (attention ? ' attention' : '');
-      return rec ? '<button type="button" class="' + cls + '" data-rec="' + rec + '"' + (id ? ' data-id="' + id + '"' : '') + '>' +
-        body + '</button>' : '<div class="' + cls + '">' + body + '</div>';
-    };
-    return '<div class="rec-stats">' +
-      stat('异常', issues, '项', issues > 0, issues ? 'show-issues' : '') +
-      stat('待确认记录', pending, '条', pending > 0, 'view', 'records') +
-      stat('对账车型', models, '个', false, 'view', 'results') +
-      stat('最近资料日期', latest || '—', '', false, 'view', 'sources') + '</div>';
-  }
-
   function manualReportOptions() {
     const names = new Set(), repeatedNames = new Set(), saves = new Map();
     for (const {name} of manual) {
@@ -507,10 +487,10 @@ export function createReconcilePage({
     const more = '<details class="rec-more"><summary class="button small">更多</summary><div class="rec-menu">' +
       action('metrics', '指标维护', {write:true}) + action('summary', '例会摘要', {disabled:!detail}) +
       action('save-batch', '保存当前对账批次', {disabled:!serviceWritable()}) + '</div></details>';
-    const head = '<section class="rec-head" aria-label="对账批次"><div class="rec-head-top"><div class="rec-head-title">' + picker +
+    const head = '<section class="rec-head" aria-label="对账批次"><div class="rec-head-title">' + picker +
       '<div class="rec-head-meta"><span class="badge ' + tone + '">' + kind + '</span>' + batchMeta() + '</div></div>' +
       '<div class="rec-actions">' + monthActions + action('import', '资料导入', {primary:!monthActions, disabled:!serviceWritable()}) +
-      action('export', '导出 Excel', {disabled:!detail}) + more + '</div></div>' + overview() + '</section>';
+      action('export', '导出 Excel', {disabled:!detail}) + more + '</div></section>';
     const panels = {sources:inbox, records:recordsTable, results:resultsTable};
     host.innerHTML = head + '<section class="card rec-card">' + workflow(view) +
       '<div class="rec-panel" role="tabpanel" id="rec-panel" tabindex="0" aria-labelledby="rec-tab-' + view + '">' +

@@ -124,6 +124,7 @@ assert.match(markup, /暂无导入资料/);
 assert.equal((markup.match(/data-rec="import"/g) || []).length,1);
 emptyWorkspace = false;
 await page.load({showResults:true});
+assert.doesNotMatch(markup, /class="rec-stats"|最近资料日期|对账车型/);
 assert.doesNotMatch(markup, /data-rec-change="month"/);
 assert.match(markup, /2026-11-16 周报/);
 assert.match(markup, /data-rec="export"/,'Export is available before entering results.');
