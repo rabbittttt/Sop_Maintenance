@@ -8,7 +8,9 @@
   --muted: #606775;
   --border: #e5e7ed;
   --border-strong: #ccd1dc;
-  --control-border: #8490a2;
+  --control-border: #d8dee8;
+  --control-hover: #b7c4d8;
+  --control-contrast: #8490a2;
   --control-height: 36px;
   --focus: var(--primary);
   --sheet-header: #f4f7fb;
@@ -48,7 +50,10 @@
 }
 
 * { box-sizing: border-box; }
-:where(table) { --radius-control: var(--radius-small); }
+:where(table) { --radius-control: var(--radius-small); --control-border: var(--control-contrast); }
+@media (prefers-contrast: more) {
+  :root { --control-border: var(--control-contrast); --control-hover: var(--primary); --segment-border: var(--control-contrast); }
+}
 body {
   display: flex;
   flex-direction: column;
@@ -305,7 +310,9 @@ body:has(.grid-editing) #refresh-btn { display: none; }
 .inline-field select, .inline-field input { width: auto; }
 .inline-field select { max-width: 210px; }
 @media (hover: hover) {
-  .control:hover, .field input:hover, .field select:hover, .scope-model-input:hover { border-color: var(--primary); }
+  :where(.button, .control, .field input, .field select, .field textarea, .scope-model-input, .view-combobox, .match-year):hover:where(:not(:disabled, :focus-visible, table *)) {
+    --control-border: var(--control-hover);
+  }
 }
 input::placeholder, textarea::placeholder { color: var(--muted); }
 textarea { resize: vertical; min-height: 84px; }
@@ -355,22 +362,15 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 .badge.error { color: var(--red); background: var(--red-soft); }
 
 .segmented {
-  --edge-radius: calc(var(--radius-control) - 4px);
   display: inline-flex; padding: 3px; gap: 2px;
-  border: 1px solid var(--border); background: #f5f7fa; border-radius: var(--radius-control);
+  border: 1px solid var(--segment-border, var(--border)); background: #f6f8fb; border-radius: var(--radius-control);
 }
 .segmented button {
-  min-height: 28px; border: 0; padding: 4px 10px; border-radius: 0;
+  min-height: 28px; border: 0; padding: 4px 10px; border-radius: var(--radius-small);
   background: transparent; color: var(--muted); font-size: var(--type-note);
 }
-:is(.segmented, .match-year) button:first-of-type {
-  border-start-start-radius: var(--edge-radius); border-end-start-radius: var(--edge-radius);
-}
-:is(.segmented, .match-year) button:last-of-type {
-  border-start-end-radius: var(--edge-radius); border-end-end-radius: var(--edge-radius);
-}
 .segmented button.active, .segmented button[aria-pressed="true"] {
-  background: var(--surface); color: var(--primary);
+  background: var(--surface); color: var(--primary-hover);
   box-shadow: 0 1px 3px rgba(28, 49, 94, .1); font-weight: 600;
 }
 
@@ -893,13 +893,15 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .match-report .toolbar { gap: 8px; }
 .match-year {
   --edge-radius: calc(var(--radius-control) - 1px);
-  display: inline-flex; align-items: center; border: 1px solid var(--border-strong);
+  display: inline-flex; align-items: center; border: 1px solid var(--control-border);
   border-radius: var(--radius-control); font-size: var(--type-table); line-height: 1;
 }
 .match-year button {
   width: 30px; height: 30px; padding: 0; font-size: 20px; line-height: 1;
   background: transparent; border: 0; border-radius: 0; color: var(--muted);
 }
+.match-year button:first-of-type { border-radius: var(--edge-radius) 0 0 var(--edge-radius); }
+.match-year button:last-of-type { border-radius: 0 var(--edge-radius) var(--edge-radius) 0; }
 .match-year button:hover { background: var(--blue-soft); color: var(--primary); }
 .match-year strong { min-width: 58px; text-align: center; }
 .match-key { display: inline-flex; gap: 6px; align-items: center; font-size: var(--type-note); color: var(--muted); }
