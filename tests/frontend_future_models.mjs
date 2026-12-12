@@ -90,7 +90,7 @@ assert.equal(run('showWenjie'),true);assert.equal(storage.get('sop-show-wenjie')
 assert.match(nodes.get('#app').innerHTML,/筹备车型 2028款/);
 
 // A brand-row action stays with its brand when a single model is renamed in the draft.
-run("state={...initial};gridDraft=null;hiddenRows={};brand='';model='';query='';indexData();planning();access.canManageModels=true;bulkPlan();gridChangeModel('享界|已有车型 2026款','brand','尊界')");
+run("state={...initial};gridDraft=null;hiddenRows={};brand='';model='';query='';indexData();planning();access.canManageModels=true;bulkPlan();gridEditModel('享界|已有车型 2026款');gridChangeModel('享界|已有车型 2026款','brand','尊界')");
 await run("handleAction('grid-add',{dataset:{newModelBrand:'享界'}})");
 assert.equal(run("[...gridDraft.rows.values()].find(r=>r.isNew&&!r.virtual).brand"),'享界');
 

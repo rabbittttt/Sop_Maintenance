@@ -400,9 +400,23 @@ function gridModelLabel(id,isOpen,detailKind){
   const group=gridDraft.groups.get(id),disabled=gridLocked()||group.deleted;
   const toggle=detailKind?`<button type="button" class="button small" data-expand="${esc(id)}" aria-expanded="${isOpen}" ${gridLocked()?'disabled':''}>${isOpen?'收起':'展开'}${detailKind==='generations'?'单代际':'版本'}</button>`:'';
   if(group.summary_generation)return `<strong>${esc(group.model)}</strong>${toggle?`<div class="grid-row-actions">${toggle}</div>`:''}`;
-  const label=access.canManageModels?`<div class="grid-row-labels model-labels">${['brand','model'].map(field=>{const orig=field==='brand'?group.originalBrand:group.originalModel;const changed=group[field]!==orig;return `<label><span>${field==='brand'?'品牌':'车型＋年款'}</span><input${changed?' class="changed"':''} data-grid-group="${esc(id)}" data-grid-group-field="${field}" value="${esc(group[field])}" maxlength="200" aria-label="${field==='brand'?'品牌':'车型＋年款'} ${esc(id)}" ${disabled?'disabled':''}></label>`;}).join('')}</div>`:`<strong>${esc(group.model)}</strong>`;
+  let label=`<strong>${esc(group.model)}</strong>`;
+  if(access.canManageModels){
+    if(group.editingName){
+      label=`<div class="grid-row-labels model-labels">${['brand','model'].map(field=>{const orig=field==='brand'?group.originalBrand:group.originalModel;const changed=group[field]!==orig;return `<label><span>${field==='brand'?'品牌':'车型＋年款'}</span><input${changed?' class="changed"':''} data-grid-group="${esc(id)}" data-grid-group-field="${field}" value="${esc(group[field])}" maxlength="200" aria-label="${field==='brand'?'品牌':'车型＋年款'} ${esc(id)}" ${disabled?'disabled':''}></label>`;}).join('')}</div>`;
+    }else{
+      label=`<div class="grid-model-title">${label}<button type="button" class="grid-model-edit" data-grid-edit-model="${esc(id)}" aria-label="编辑车型 ${esc(group.brand)} ${esc(group.model)}" title="编辑车型" ${disabled?'disabled':''}>${planToolIcon('edit')}</button></div>`;
+    }
+  }
   const remove=access.canManageModels?`<button type="button" class="button small" data-grid-remove-model="${esc(id)}" ${gridLocked()?'disabled':''}>${group.deleted?'撤销删除':'删除车型'}</button>`:'';
   return `${label}<div class="grid-row-actions">${toggle}<button type="button" class="button small" data-grid-add-brand="${esc(group.brand)}" data-grid-add-model="${esc(group.model)}" data-grid-anchor="${esc(id)}" ${disabled?'disabled':''}>新增版本</button>${remove}</div>`;
+}
+function gridEditModel(id){
+  const group=gridDraft?.groups.get(id);
+  if(!access.canManageModels||!group||group.summary_generation||group.deleted||gridLocked())return;
+  group.editingName=true;
+  gridRender();
+  $$('[data-grid-group-field="model"]').find(el=>el.dataset.gridGroup===id)?.focus({preventScroll:true});
 }
 function gridRemoveModel(id){
   const group=gridDraft?.groups.get(id);
@@ -421,7 +435,7 @@ function gridRemoveModel(id){
   };
 }
 function gridChangeModel(id,field,value){
-  const group=gridDraft?.groups.get(id);if(!access.canManageModels||!group||group.summary_generation||group.deleted||gridLocked()||!['brand','model'].includes(field))return;
+  const group=gridDraft?.groups.get(id);if(!access.canManageModels||!group?.editingName||group.summary_generation||group.deleted||gridLocked()||!['brand','model'].includes(field))return;
   group[field]=value;
   for(const row of gridDraft.rows.values())if(row.group===id||row.anchor===id)row[field]=value;
   gridDraft.request=null;
@@ -1084,7 +1098,7 @@ function demandQuantity(ps,month) {
 function demandRow(ps,level,visibleMonths,nameCell='',rowClass='') {
   const yearly=year=>{const values=yearMonths(year).map(m=>demandQuantity(ps,m)).filter(v=>v!=null);return `<td class="annual-total number calendar-plan">${values.length?fmt(values.reduce((sum,v)=>sum+v,0)):''}</td>`;};
   const cls=rowClass||(level==='total'?'total-row':level==='brand'?'group-row':'model-row');
-  const cells=visibleMonths.map(m=>`<td class="number${m<state.current_month?' past-month':''}">${fmt(demandQuantity(ps,m))}</td>${range==='rolling'&&m.endsWith('-12')?yearly(m.slice(0,4)):''}`).join('');
+  const cells=visibleMonths.map(m=>`<td class="number${m<state.current_month?' past-month':''}">${quantity({value:demandQuantity(ps,m)},'—')}</td>${range==='rolling'&&m.endsWith('-12')?yearly(m.slice(0,4)):''}`).join('');
   return `<tr class="${cls} metric-demand-row${nameCell?' summary-start':''}" data-plan-metric="demand">${nameCell}<td class="sticky-metric"><span class="metric-label">要货计划</span></td>${cells}${range==='rolling'?'':yearly(planYear)}</tr>`;
 }
 function planRow(ps,label,level,id,visibleMonths,isOpen=false) {
@@ -1557,6 +1571,7 @@ document.addEventListener('click',async e=>{
   try {
     if(el.hasAttribute('data-close'))return closeDialog();
     if(el.closest('#delete-grid-model'))return;
+    if(el.dataset.gridEditModel){gridEditModel(el.dataset.gridEditModel);return;}
     if(el.dataset.gridRemoveModel){gridRemoveModel(el.dataset.gridRemoveModel);return;}
     if(el.dataset.gridRemove){gridRemoveRow(el.dataset.gridRemove);return;}
     if('gridAddBrand' in el.dataset){gridAddRow(el.dataset.gridAddBrand,el.dataset.gridAddModel,el.dataset.gridAnchor);return;}

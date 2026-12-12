@@ -820,6 +820,14 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 /* Grid Editing Mode */
 .annual-sheet.grid-editing { --plan-name-width: 260px; --plan-month-width: 78px; }
 .grid-editing .plan-table .version-row .sticky-name { padding: 3px 8px; }
+.grid-model-title { display: flex; align-items: center; gap: 4px; }
+.grid-model-title strong { min-width: 0; overflow-wrap: anywhere; }
+.grid-model-edit {
+  display: inline-grid; place-items: center; flex: none; width: 26px; height: 26px;
+  padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--muted);
+}
+.grid-model-edit:hover:not(:disabled), .grid-model-edit:focus-visible { color: var(--primary); background: var(--blue-soft); }
+.grid-model-edit .plan-tool-icon { width: 14px; height: 14px; }
 .grid-row-labels { display: grid; grid-template-columns: 60px 1fr 1fr; gap: 6px; }
 .grid-row-labels.model-labels { grid-template-columns: 60px 1fr; }
 .grid-row-labels.model-labels label { grid-column: auto; }

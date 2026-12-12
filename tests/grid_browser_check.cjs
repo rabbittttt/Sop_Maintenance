@@ -571,7 +571,13 @@ async function main() {
           const remove=page.locator(`[data-grid-remove-model="${key}"]`);
           assert.equal(await remove.count(),admin?1:0);
           assert.equal(await page.locator('[data-grid-remove]').count(),0);
+          const pencil=page.locator(`[data-grid-edit-model="${key}"]`);
+          assert.equal(await rename.count(),0);
+          assert.equal(await pencil.count(),admin?1:0);
           if(admin){
+            await pencil.click();
+            assert.equal(await rename.evaluate(el=>el===document.activeElement),true);
+            assert.equal(await page.locator('[data-grid-group-field="model"]').count(),1);
             await remove.click();
             const form=page.locator('#delete-grid-model');
             assert.match(await form.innerText(),/享界 S9 2026款/);
@@ -1019,6 +1025,7 @@ async function main() {
     assert.equal(await page.locator('#edit-dialog').evaluate(el=>el.open),false);
     assert.equal(await page.locator('#grid-level').count(),0);
     const groupId='享界|S9 2026款';
+    await page.locator(`[data-grid-edit-model="${groupId}"]`).click();
     await page.locator(`[data-grid-group="${groupId}"][data-grid-group-field="model"]`).fill('S9 更新 2026款');
     await page.locator(`[data-grid-anchor="${groupId}"]`).click();
     const inlineId=await page.locator('[data-new-row]').last().getAttribute('data-new-row');

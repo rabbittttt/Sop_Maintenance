@@ -9,6 +9,10 @@ assert.equal(run("demandQuantity(state.products,'2026-12')"),3000);
 assert.equal(run("demandQuantity(state.products,'2026-11')"),null);
 assert.doesNotMatch(run("planRow(state.products,'R7','model','g',['2026-12'])"),/metric-demand-row/);
 run('showDemand=true');
+for(const level of ['brand','model','total']){
+  const empty=run(`demandRow(state.products,'${level}',['2026-11'])`);
+  assert.ok(empty.includes(run("quantity({value:null},'—')")));
+}
 const row=run("planRow(state.products,'R7','model','g',['2026-12'])");
 assert.match(row,/rowspan="3"/);
 assert.match(row,/要货计划/);
@@ -25,5 +29,6 @@ run(`state.products=[{id:'s',brand:'享界',model:'X4 2026款',summary_generatio
 assert.equal(run("demandQuantity(state.products,'2026-12')"),30);
 run("state.demand_plans.push({brand:'享界',model:'X4 2026款',month:'2026-12',quantity:0})");
 assert.equal(run("demandQuantity(state.products,'2026-12')"),0);
+assert.match(run("demandRow(state.products,'model',['2026-12'])"),/<td class="number">0<\/td>/);
 assert.equal(run('viewConfig().showDemand'),true);
 console.log('PASS: demand visibility, model matching, blank/zero, parent precedence and annual locks.');
