@@ -159,18 +159,22 @@ async function checkStickyHeaders(page, state) {
         const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
         const top=el=>el.getBoundingClientRect().top;
         const first=table.querySelector('tbody tr'), start=top(first);
+        const headerStart=top(table.tHead.rows[0].cells[0]);
+        const period=document.querySelector('#range-filter, #option-range');
+        const periodStart=period && top(period);
         window.scrollTo(0,document.body.scrollHeight);
-        box.scrollTo(180,260);
+        box.scrollTo(180,box.scrollHeight);
         await paint();
         const edge=Math.max(nav.getBoundingClientRect().bottom,top(box));
         const pinned=[...table.tHead.rows[0].cells].every(cell=>Math.abs(top(cell)-edge)<1);
         const moved=top(first)<start-100;
+        const periodFollowsRows=!period || Math.abs((periodStart-top(period))-(start-top(first)))<1;
         window.scrollTo(0,0);
         box.scrollTo(0,0);
         await paint();
-        return {moved,pinned,restored:Math.abs(top(table.tHead.rows[0].cells[0])-top(box))<1};
+        return {moved,pinned,periodFollowsRows,restored:Math.abs(top(table.tHead.rows[0].cells[0])-headerStart)<1};
       });
-      assert.deepEqual(result,{moved:true,pinned:true,restored:true},key+' at '+width+'px');
+      assert.deepEqual(result,{moved:true,pinned:true,periodFollowsRows:true,restored:true},key+' at '+width+'px');
     }
   }
 }
