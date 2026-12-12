@@ -70,14 +70,10 @@ function committeeHistory(items,selectedId){
   const records=[...batches].map(([title,batch])=>`<section class="committee-batch"><h3>${esc(title)}</h3>${batch.map(item=>`<button class="snapshot-item${item.id===selectedId?' active':''}" type="button" data-committee-decision="${esc(item.id)}">
     <div><strong>记录 #${esc(item.id)}</strong><span class="badge neutral">${item.model_count} 个车型</span></div>
     <p>${esc(committeeScopeName(item)+committeeHistoryMonths(item))}</p><small>${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`).join('')}</section>`).join('');
-  return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2><button type="button" class="button small" id="open-adjustments" aria-controls="snapshot-detail" aria-pressed="false">需求偏差</button></div>${records?`<div class="snapshot-list">${records}</div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
+  return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2><button type="button" class="button small" id="open-adjustments" data-page="adjustments">计委调整复盘</button></div>${records?`<div class="snapshot-list">${records}</div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
 }
-let adjustmentView=null;
+const adjustmentView={model:'',month:'',expanded:new Set()};
 const adjustmentScope={model:'车型',member:'单代际',summary:'汇总代际'};
-function leaveAdjustments(){
-  adjustmentView=null;
-  $('#open-adjustments')?.setAttribute('aria-pressed','false');
-}
 function adjustmentTable(label,headers,rows){
   return `<div class="table-scroll adjustment-scroll" tabindex="0" aria-label="${label}"><table class="detail-table" aria-label="${label}"><thead><tr>${headers.map(title=>`<th scope="col">${title}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
@@ -132,10 +128,10 @@ function renderAdjustments(host,{series,summary},view){
   const months=[...new Set(series.map(row=>row.month))].sort().reverse();
   if(!models.includes(view.model))view.model='';
   if(!months.includes(view.month))view.month='';
-  host.innerHTML=`<section class="card adjustment-report"><div class="panel-head"><h2>需求偏差 · 事后对照</h2></div>
-    <div class="panel-head"><h3>全样本 · 同提前期对照</h3><span class="adjustment-note">车次按车型 × 目标月 × 会议计</span></div>
+  host.innerHTML=pageHeading('adjustments')+`<section class="card adjustment-report">
+    <div class="panel-head"><h2>需求偏差 · 事后对照</h2><span class="adjustment-note">全样本 · 同提前期 · 车次按车型 × 目标月 × 会议计</span></div>
     ${adjustmentSummary(summary)}
-    <div class="panel-head"><h3>车型调整明细</h3><div class="adjustment-filters">
+    <div class="panel-head"><h2>车型调整明细</h2><div class="adjustment-filters">
       <label class="field inline-field">车型<select id="adjustment-model">${opt('','全部车型',view.model)}${models.map(key=>opt(key,committeeModelName(key),view.model)).join('')}</select></label>
       <label class="field inline-field">目标月<select id="adjustment-month">${opt('','全部月份',view.month)}${months.map(month=>opt(month,month,view.month)).join('')}</select></label></div></div>
     <div id="adjustment-series"></div></section>`;
@@ -167,19 +163,14 @@ function renderAdjustments(host,{series,summary},view){
   $('#adjustment-month',host).onchange=e=>{view.month=e.target.value;showSeries();};
   showSeries();
 }
-async function openAdjustments(){
-  const request=++activeRequest,host=$('#snapshot-detail');
-  const view=adjustmentView??={model:'',month:'',expanded:new Set()};
-  currentSnapshot=null;
-  currentCommitteeDecision=null;
-  $('#open-adjustments').setAttribute('aria-pressed','true');
-  $$('[data-snapshot].active,[data-committee-decision].active').forEach(item=>item.classList.remove('active'));
-  host.innerHTML='<div class="loading-state compact" role="status">正在读取需求偏差…</div>';
+async function adjustmentsPage(){
+  const request=++activeRequest,host=$('#app');
+  host.innerHTML='<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><strong>正在读取需求偏差</strong></div>';
   try{
     const report=await api('/api/committee-adjustments');
-    if(page==='history'&&request===activeRequest)renderAdjustments(host,report,view);
+    if(page==='adjustments'&&request===activeRequest)renderAdjustments(host,report,adjustmentView);
   }catch(error){
-    if(page==='history'&&request===activeRequest)host.innerHTML=`<div class="empty-state compact" role="alert">${esc(error.message)}</div>`;
+    if(page==='adjustments'&&request===activeRequest)host.innerHTML=`<div class="empty-state" role="alert">${esc(error.message)}</div>`;
   }
 }
 function committeeBatchTable(rows){
@@ -200,7 +191,6 @@ function committeeBatchTable(rows){
     <thead><tr><th>品牌 / 车型</th><th>目标月</th><th>记录编号 · 计委量</th><th>核对结果</th></tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
 function renderCommitteeDecision(detail){
-  leaveAdjustments();
   const {decision,amounts,products=[],plans=[]}=detail;
   const byId=new Map(products.map(product=>[product.id,product]));
   const versions=plans.filter(row=>{const product=byId.get(row.product_id);return product&&!product.read_only&&!isModelPlan(product);});
@@ -279,8 +269,6 @@ async function historyPage(saved=null) {
       ${rows?`<div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
     </section>${committeeHistory(committees.items,decisionId)}</div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
   $('#open-snapshot-comparison').onclick=openSnapshotComparison;
-  const adjustments=$('#open-adjustments');
-  if(adjustments)adjustments.onclick=openAdjustments;
   const filterInput=$('#snapshot-filter');
   if(filterInput){
     filterInput.oninput=()=>{
@@ -290,7 +278,6 @@ async function historyPage(saved=null) {
       });
     };
   }
-  if(adjustments&&adjustmentView&&!saved&&!currentCommitteeDecision)return openAdjustments();
   currentCommitteeDecision=null;
   if(snapshotId!=null&&snapshotId===currentSnapshot?.snapshot.id){renderSnapshot(currentSnapshot);return;}
   currentSnapshot=null;
@@ -307,7 +294,6 @@ async function historyPage(saved=null) {
   }
 }
 function renderSnapshot(detail) {
-  leaveAdjustments();
   const snapshot=detail.snapshot, meta=detail.meta||snapshot.meta||{};
   const lookup=new Map(snapshotProducts(detail).map(product=>[product.id,product]));
   const rows=snapshotRows(detail).map(plan=>{

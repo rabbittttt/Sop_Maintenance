@@ -108,7 +108,7 @@ const conflictValue = c => v => c.kind==='catalog' ? esc(typeof v==='boolean'?(v
 const conflictField = c => c.kind==='catalog' ? ({brand:'品牌',model:'车型',version:'版本名称',active:'启用状态'})[c.field]||'目录' : c.month||'';
 const pct = v => v == null ? '—' : `${Number(v).toFixed(1)}%`;
 const brands = ['智界','享界','尊界','尚界','问界'];
-const titles = {planning:'SOP计划表', 'option-split':'选配拆分', reconcile:'资料对账', history:'历史快照', matching:'计划匹配率', 'operation-log':'操作记录'};
+const titles = {planning:'SOP计划表', 'option-split':'选配拆分', reconcile:'资料对账', history:'历史快照', matching:'计划匹配率', adjustments:'计委调整复盘', 'operation-log':'操作记录'};
 const statusText = v => ({official:'正式成绩',incomplete:'数据未齐全',missing:'实绩待维护',pending:'待结算',in_progress:'考核月未结束',settled:'已结算',corrected:'已更正',future:'未到取数日',missing_decision:'缺少计委结论',missing_plan:'计委确认量缺失',undefined_zero:'双零口径待确认',complete:'可计分'})[v] || v;
 let state, page = 'planning', brand = '', model = '', query = '', target = '', metric = '', range = 'rolling';
 let historyRange = 'recent';
@@ -772,7 +772,7 @@ function showGenerationError(message,kind=generationErrorKind) {
   syncProductScope();
   const title=kind==='connection'?'业务服务连接中断':'代际范围暂不可用';
   const guidance=kind==='connection'?'请确认计划工作台服务仍在运行，连接恢复后点击“刷新数据”；页面也会自动重试。确认当前口径前暂停编辑。':'请修正规则后点击“刷新数据”；页面也会自动重试。';
-  if(page==='history'||page==='operation-log')return;
+  if(page==='history'||page==='adjustments'||page==='operation-log')return;
   clearPageTools();
   $('#app').innerHTML=`<section class="card empty-state" role="alert"><h1>${title}</h1><p>${esc(message)}</p><p>${guidance}</p></section>`;
 }
@@ -1467,11 +1467,12 @@ async function renderReconcilePage(showResults) {
 async function renderPage({showResults = false} = {}) {
   if ($('#page-title').textContent !== titles[page]) clearPageTools();
   $('#page-title').textContent=titles[page];
-  $$('[data-page]').forEach(b=>{b.classList.toggle('active',b.dataset.page===page);b.setAttribute('aria-current',b.dataset.page===page?'page':'false');});
+  $$('.top-nav [data-page]').forEach(b=>{b.classList.toggle('active',b.dataset.page===page);b.setAttribute('aria-current',b.dataset.page===page?'page':'false');});
   if(!['planning','matching'].includes(page)||!state||generationViewError)syncProductScope();
   if (!state) return; // The selected tab will render when the initial state arrives.
   if(page==='operation-log')return operationLogPage();
   if(page==='reconcile')return renderReconcilePage(showResults);
+  if(page==='adjustments')return adjustmentsPage();
   if(generationViewError&&page!=='history')return showGenerationError(generationViewError);
   if(page==='planning')planning();else if(page==='option-split')await optionPage();else if(page==='history')await historyPage();else if(page==='matching')await matchingPage();
 }
@@ -1591,6 +1592,7 @@ document.addEventListener('click',async e=>{
       const previousPage=page;
       page=el.dataset.page;
       if(page!==previousPage)document.scrollingElement?.scrollTo(0,0);
+      if(!el.closest('.top-nav'))$('.top-nav [data-page="'+page+'"]')?.focus();
       clearTimeout(scopeRefreshTimer);
       if(productScopeControl)productScopeControl.close();
       if(page==='planning'&&previousPage!=='planning'&&!brandIncluded(brand,showWenjie,showShangjie))setOptionalBrandVisibility(brand,true);
