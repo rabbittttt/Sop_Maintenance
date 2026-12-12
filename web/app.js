@@ -1706,6 +1706,19 @@ $('#edit-dialog')?.addEventListener('click',e=>{
   if(e.target!==dialog||$('form',dialog)||$('[data-close]',dialog)?.disabled)return;
   closeDialog();
 });
+
+// Keep all date values available when the tab strip needs the full row.
+const sourceDatePanel = $('#source-dates');
+if (sourceDatePanel && 'showPopover' in sourceDatePanel) {
+  const compact = window.matchMedia('(max-width: 1250px)');
+  const updateDates = () => {
+    sourceDatePanel.toggleAttribute('popover', compact.matches);
+    $('#dates-btn').hidden = !compact.matches;
+  };
+  compact.addEventListener('change', updateDates);
+  updateDates();
+}
+
 let startupRequest;
 function startDashboard() {
   startupRequest ??= initializeAccess().then(() => load()).finally(() => { startupRequest = null; });

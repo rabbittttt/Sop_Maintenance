@@ -53,7 +53,7 @@ function applyScopeChoice(choice) {
 }
 
 function mountProductScope(host) {
-  host.innerHTML = `<label class="field inline-field">品牌<select id="brand-filter"></select></label>
+  host.innerHTML = `<label class="field inline-field"><span>品牌</span><select id="brand-filter"></select></label>
     <div class="field inline-field scope-model-field"><label for="scope-model-search">车型</label>
       <div class="scope-model-input"><input type="text" id="scope-model-search" role="combobox" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-controls="scope-model-list">
         <button type="button" class="scope-clear" aria-label="清空车型筛选" title="清空">×</button>
@@ -154,7 +154,8 @@ function mountProductScope(host) {
     const html = [opt('','全部品牌',brand), ...brands.map(b=>opt(b,b,brand))].join('');
     if (brandMarkup !== html) { brandSelect.innerHTML = html; brandMarkup = html; }
     brandSelect.value = brand;
-    input.placeholder = page === 'option-split' ? '全部车型 · 可输入车型或年款' : '全部车型 · 可输入车型或版本';
+    input.placeholder = '全部车型';
+    input.title = page === 'option-split' ? '全部车型 · 可输入车型或年款' : '全部车型 · 可输入车型或版本';
     const disabled = Boolean(gridDraft || generationSwitchPending || generationViewError);
     for (const control of [brandSelect,input,open,clear]) control.disabled = disabled;
     if (disabled) close();
