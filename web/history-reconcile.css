@@ -83,6 +83,10 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
   display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; padding: 0 12px;
   border-bottom: 1px solid var(--border);
 }
+.rec-modes { margin-block: 6px; flex: none; }
+.rec-modes button { font-size: var(--type-body); font-weight: 550; }
+.rec-modes button:hover { color: var(--primary-hover); }
+.rec-modes button[aria-pressed="true"] { background: var(--primary); color: #fff; box-shadow: none; }
 .rec-head-meta {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 36px;
   color: var(--muted); font-size: var(--type-note); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
@@ -263,6 +267,8 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   .history-archive-body { grid-template-columns: minmax(0, 1fr); }
   .history-archive .snapshot-list { max-height: 175px; }
   .rec-head { padding: 4px 8px 0; }
+  .rec-modes { width: 100%; margin-block: 4px; }
+  .rec-modes button { flex: 1; min-height: 36px; }
   .rec-steps[role="tablist"] { order: 1; width: 100%; }
   .rec-steps .rec-step { padding: 6px; gap: 4px; font-size: var(--type-table); }
   .rec-steps .rec-step:not(:last-child)::after { display: none; }

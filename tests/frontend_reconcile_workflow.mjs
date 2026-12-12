@@ -71,7 +71,7 @@ const monthlyUrl = '/api/reconcile/monthly/2026-11';
 let month = {...detail,id:'2026-11',month_of:'2026-11',status:'pending',revision:5,review_token:'draft-A',created_at:'2026-12-01'};
 let writes = true, dialog = '', savedRules, finalizeRequests = [], notices = [], submits = {};
 let emptyWorkspace = true, manualSnapshot, storedName, saveRequests = [], earlierSaves = [];
-let observationRequest, observationCalls = 0;
+let observationRequest, observationCalls = 0, batchUnavailable = false;
 const page = createReconcilePage({host, api:async (url, body) => {
   if (url === '/api/reconcile/lock-progress') {
     assert.equal(body, undefined);
@@ -110,6 +110,7 @@ const page = createReconcilePage({host, api:async (url, body) => {
     return month;
   }
   assert.equal(url, '/api/reconcile');
+  if (batchUnavailable) throw new Error('批次读取失败');
   if (emptyWorkspace) return {rounds:[],current_date:'2026-12-02'};
   return {rounds:[], weekly_results:[{week_of:'2026-11-16'}], monthly_results:[{month:month.month_of,status:month.status}],
     manual_results:manualSnapshot ? [{id:'example',name:storedName,created_at:'2026-12-02 09:01:05'},...earlierSaves] : [],
@@ -120,7 +121,20 @@ const page = createReconcilePage({host, api:async (url, body) => {
   getOwner:()=>'测试员',canWrite:()=>writes,rememberOwner(){}});
 const click = async (rec, id='') => listeners.click({target:{closest:()=>({dataset:{rec,id}})}});
 const change = async (recChange, value) => listeners.change({target:{dataset:{recChange},value,checked:value === true}});
+const pendingBatch = page.load();
+assert.match(markup, /正在读取对账/);
+assert.match(markup, /data-rec="mode" data-id="progress"/);
+await click('mode','progress');
+await pendingBatch;
+assert.match(markup, /剩余日均所需">120<\/td>/);
+batchUnavailable = true;
+await click('mode','batch');
+assert.match(markup, /批次读取失败/);
+await click('mode','progress');
 await page.load();
+assert.match(markup, /剩余日均所需">120<\/td>/);
+batchUnavailable = false;
+await click('mode','batch');
 assert.match(markup, /当前筛选下暂无对账数据/);
 assert.equal(controls.get('save-batch').disabled,false);
 assert.match(markup, /class="rec-actions"><button[^>]*primary[^>]*data-rec="import"[^>]*>资料导入<\/button><button[^>]*data-rec="export"[^>]*>导出 Excel<\/button><details class="rec-more"><summary[^>]*>更多<\/summary><div class="rec-menu"><button[^>]*data-rec="metrics"[^>]*>指标维护<\/button><button[^>]*data-rec="summary"[^>]*>例会摘要<\/button><button[^>]*data-rec="save-batch"[^>]*>保存当前对账批次<\/button><\/div><\/details><\/div>/);
@@ -129,7 +143,13 @@ assert.ok(markup.indexOf('id="rec-tab-sources"') < markup.indexOf('id="rec-tab-r
 assert.match(markup, /<span class="badge blue">实时资料<\/span><span>覆盖 2026-11 至 2027-01<\/span>/);
 assert.match(markup, /id="rec-tab-results"[^>]*aria-selected="true"/);
 assert.match(markup, /data-id="all" aria-pressed="true"/);
-await click('view','progress');
+assert.match(markup, /data-rec="mode" data-id="batch" aria-pressed="true">批次对账/);
+assert.match(markup, /data-rec="mode" data-id="progress" aria-pressed="false">月末锁单/);
+assert.equal((markup.match(/class="rec-step"/g) || []).length, 3);
+assert.doesNotMatch(markup, /rec-tab-progress/);
+await click('mode','progress');
+assert.match(markup, /data-id="progress" aria-pressed="true"/);
+assert.doesNotMatch(markup, /rec-steps|data-rec-change="report"|data-rec="import"/);
 assert.match(markup, /截至 2026-06-20 · 滞后 3 天/);
 assert.match(markup, /剩余日均所需">120<\/td>/);
 assert.match(markup, /还差 1,200/);
@@ -141,6 +161,8 @@ await change('lock-target','b');
 assert.match(markup, /超出 8/);
 assert.match(markup, /达成率">—<\/td>/);
 assert.doesNotMatch(markup, /还差 1,200/);
+await click('mode','batch');
+assert.match(markup, /id="rec-tab-results"[^>]*aria-selected="true"/);
 await click('view','sources');
 assert.match(markup, /暂无导入资料/);
 assert.equal((markup.match(/data-rec="import"/g) || []).length,1);
@@ -280,6 +302,10 @@ await change('result-month','2027-01');
 assert.match(markup, /2027-01-31 24:00/);
 assert.doesNotMatch(markup, /2026-11-30 24:00|>912</);
 await change('result-target','other');
+await click('mode','progress');
+await click('mode','batch');
+assert.match(markup, /<option value="2027-01" selected>/);
+assert.match(markup, /<option value="other" selected>/);
 assert.match(markup, />214</);
 assert.doesNotMatch(markup, />413</);
 await click('result-filter','stock');
@@ -293,6 +319,11 @@ await change('result-month','');
 assert.match(markup, />328</);
 await change('result-month','2027-01');
 await change('report','weekly/2026-11-16');
+assert.match(markup, /data-rec="mode" data-id="progress"/);
+await click('mode','progress');
+assert.doesNotMatch(markup, /周报存档|计算期末库存/);
+await click('mode','batch');
+assert.match(markup, /<option value="weekly\/2026-11-16" selected>/);
 assert.match(markup, /<option value="" selected>全部月份<\/option>/);
 assert.match(markup, /计算期末库存/);
 assert.match(markup, />80</);
