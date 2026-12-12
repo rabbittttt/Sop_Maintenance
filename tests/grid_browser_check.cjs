@@ -140,6 +140,41 @@ async function checkModuleControls(page) {
   await model.press('Escape');
 }
 
+async function checkStickyHeaders(page, state) {
+  for(let i=0;i<20;i++) {
+    const model='R'+(10+i);
+    state.products.push({...state.products[0],id:'scroll-'+i,model,catalog_model:model,generation:'智界 '+model});
+  }
+  const rows=Array.from({length:14},(_,i)=>({week:13-i,business_date:'2026-10-25',decision_ids:[i+1],weight:0.1,plan:100,actual:95}));
+  await page.route(origin+'/api/matching**',route=>route.fulfill({json:{rows,actual:95}}));
+  await page.goto(origin+'/');
+  for(const width of [1440,390]) {
+    await page.setViewportSize({width,height:760});
+    for(const [key,selector] of [['matching','.detail-table'],['planning','.plan-table'],['option-split','.option-sheet .plan-table']]) {
+      await page.locator('[data-page="'+key+'"]').click();
+      const table=page.locator('#app '+selector).first();
+      await table.waitFor();
+      const result=await table.evaluate(async table=>{
+        const box=table.closest('.table-scroll'), nav=document.querySelector('.app-header');
+        const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+        const top=el=>el.getBoundingClientRect().top;
+        const first=table.querySelector('tbody tr'), start=top(first);
+        window.scrollTo(0,document.body.scrollHeight);
+        box.scrollTo(180,260);
+        await paint();
+        const edge=Math.max(nav.getBoundingClientRect().bottom,top(box));
+        const pinned=[...table.tHead.rows[0].cells].every(cell=>Math.abs(top(cell)-edge)<1);
+        const moved=top(first)<start-100;
+        window.scrollTo(0,0);
+        box.scrollTo(0,0);
+        await paint();
+        return {moved,pinned,restored:Math.abs(top(table.tHead.rows[0].cells[0])-top(box))<1};
+      });
+      assert.deepEqual(result,{moved:true,pinned:true,restored:true},key+' at '+width+'px');
+    }
+  }
+}
+
 async function main() {
   await fs.mkdir(out,{recursive:true});
   let state=fixture(),failure='',savedRequests=[],exportRequest=null,stateRequests=0,loseResponse=false;
@@ -281,6 +316,12 @@ async function main() {
       return route.fulfill({body:await fs.readFile(path.join(root,'web',name)),contentType});
     };
     await page.route(`${origin}/**`,routeApp);
+    if(process.argv.includes('--check-sticky-headers')) {
+      await checkStickyHeaders(page,state);
+      assert.deepEqual(errors,[]);
+      console.log('PASS: desktop and narrow table headers during page and grid scrolling.');
+      return;
+    }
     if(process.argv.includes('--check-toolbar') || process.argv.includes('--update-toolbar')) {
       const update=process.argv.includes('--update-toolbar');
       const baseline=path.join(out,'toolbar-baseline');

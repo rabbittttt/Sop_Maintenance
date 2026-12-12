@@ -1720,6 +1720,36 @@ if (sourceDatePanel && 'showPopover' in sourceDatePanel) {
   updateDates();
 }
 
+// Sticky cells use the horizontal scroller as their containing scrollport.
+// Offset them when the page itself scrolls underneath the navigation.
+function trackTableHeaders() {
+  const app = $('#app'), header = $('.app-header');
+  let frame;
+  function update() {
+    frame = null;
+    const edge = header.getBoundingClientRect().bottom;
+    const heads = $$('.table-scroll > table > thead', app);
+    const offsets = heads.map(head => {
+      const box = head.closest('.table-scroll').getBoundingClientRect();
+      return box.bottom > edge ? Math.max(0, edge - box.top) : 0;
+    });
+    heads.forEach((head, i) => {
+      if (offsets[i]) head.style.setProperty('--table-head-top', offsets[i] + 'px');
+      else head.style.removeProperty('--table-head-top');
+    });
+  }
+  function schedule() {
+    frame ??= requestAnimationFrame(update);
+  }
+  window.addEventListener('scroll', schedule, {passive:true});
+  app.addEventListener('scroll', schedule, {passive:true});
+  new MutationObserver(schedule).observe(app, {childList:true, subtree:true});
+  const resize = new ResizeObserver(schedule);
+  resize.observe(header);
+  resize.observe(app);
+}
+trackTableHeaders();
+
 let startupRequest;
 function startDashboard() {
   startupRequest ??= initializeAccess().then(() => load()).finally(() => { startupRequest = null; });

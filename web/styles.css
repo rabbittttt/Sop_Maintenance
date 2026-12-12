@@ -581,6 +581,10 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 
 /* Main Planning & Option Tables */
 .table-scroll { overflow: auto; max-width: 100%; max-height: 760px; position: relative; }
+@media screen {
+  #app .table-scroll thead th { position: sticky; top: var(--table-head-top, 0px); }
+  #app .table-scroll tbody :focus { scroll-margin-top: 52px; }
+}
 .table-footer {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: 10px 16px; border-top: 1px solid var(--border); padding: 11px 16px;
@@ -633,7 +637,7 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
   text-align: center; color: var(--navy); background: var(--sheet-header);
   border-bottom: 1px solid var(--border-strong); font-size: var(--type-table); font-weight: 650;
 }
-.option-sheet .plan-table thead th { position: sticky; top: 0; z-index: 5; }
+.annual-sheet .plan-table thead th { z-index: 5; }
 .option-sheet .plan-table thead th.sticky-name,
 .option-sheet .plan-table thead th.sticky-metric { z-index: 9; }
 .annual-sheet .plan-table thead tr:first-child > th.selected-month { background: var(--blue-soft); color: var(--primary-hover); }
