@@ -165,8 +165,16 @@ async function checkModuleControls(page) {
   await page.getByRole('checkbox',{name:'仅看异常'}).waitFor();
   assert.equal(await scope.isVisible(),false);
   await capture('reconcile','[data-rec-change="result-month"]');
-  await header.getByRole('checkbox',{name:'仅看异常'}).check();
-  assert.ok(await header.getByRole('checkbox',{name:'仅看异常'}).isChecked());
+  const results=page.locator('#rec-panel');
+  const locks=results.getByRole('button',{name:'计划与锁单',exact:true});
+  assert.equal(await header.locator('[data-rec="result-filter"], .rec-filter-checks').count(),0);
+  await locks.click();
+  assert.equal(await locks.getAttribute('aria-pressed'),'true');
+  assert.ok(await locks.evaluate(el=>document.activeElement===el));
+  const onlyIssues=results.getByRole('checkbox',{name:'仅看异常'});
+  await onlyIssues.check();
+  assert.ok(await onlyIssues.isChecked());
+  assert.ok(await onlyIssues.evaluate(el=>document.activeElement===el));
   await page.locator('#rec-tab-sources').click();
   assert.equal(await header.locator('[data-rec-change="result-month"]').count(),0);
   await header.locator('[data-rec-change="report"]').waitFor();

@@ -68,8 +68,6 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 .rec-tools select { min-width: 0; text-overflow: ellipsis; }
 .rec-tools [data-rec-change="report"] { max-width: 202px; }
 .rec-tools [data-rec-change="result-target"] { max-width: 190px; }
-.rec-tools .rec-segmented { flex-wrap: nowrap; padding: 1px; }
-.rec-tools .rec-segmented button { white-space: nowrap; }
 #page-tools[popover] .rec-tools {
   display: grid; grid-template-columns: minmax(0, 1fr); width: 100%;
 }
@@ -77,7 +75,6 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
   display: grid; grid-template-columns: 4em minmax(0, 1fr);
 }
 #page-tools[popover] .rec-tools select { width: 100%; max-width: 100%; }
-#page-tools[popover] .rec-segmented button { flex: auto; padding-inline: 4px; }
 
 .rec-head {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; padding: 0 12px;
@@ -144,6 +141,10 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 .rec-steps .rec-step-count.attention { background: var(--amber-soft); color: var(--amber); font-weight: 600; }
 
 .rec-card .rec-filter { padding: 10px 14px; gap: 8px 14px; background: var(--surface); }
+.rec-card .rec-result-options { padding: 6px 12px; gap: 4px 16px; }
+.rec-result-options .rec-segmented { padding: 2px; }
+.rec-result-options .rec-segmented button { white-space: nowrap; font-size: var(--type-table); }
+.rec-result-options .rec-segmented button:hover { color: var(--primary-hover); background: var(--blue-soft); }
 .rec-filter-checks { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; }
 .rec-check {
   display: inline-flex; align-items: center; gap: 5px; min-height: 30px;
@@ -269,6 +270,9 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   .rec-head { padding: 4px 8px 0; }
   .rec-modes { width: 100%; margin-block: 4px; }
   .rec-modes button { flex: 1; min-height: 36px; }
+  .rec-card .rec-result-options { padding: 6px 8px; gap: 2px 12px; }
+  .rec-result-options .rec-segmented { flex: 1 1 auto; }
+  .rec-result-options .rec-segmented button { flex: auto; min-height: 36px; padding-inline: 4px; }
   .rec-steps[role="tablist"] { order: 1; width: 100%; }
   .rec-steps .rec-step { padding: 6px; gap: 4px; font-size: var(--type-table); }
   .rec-steps .rec-step:not(:last-child)::after { display: none; }

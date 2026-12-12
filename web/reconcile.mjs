@@ -26,10 +26,10 @@ const planComparisons = [
 ];
 const preferredMetrics = ['sop_plan', 'demand_plan', 'rep_forecast', 'locked_orders', 'supply_plan', 'supply_actual', 'inbound_actual', 'monthly_stock'];
 const resultViews = {
+  all: {label:'全部指标'},
   locks: {label:'计划与锁单', metrics:['sop_plan', 'demand_plan', 'rep_forecast', 'locked_orders', 'inbound_actual']},
   supply: {label:'计划与供应', metrics:['sop_plan', 'supply_plan', 'supply_actual']},
   stock: {label:'库存', metrics:['monthly_stock']},
-  all: {label:'全部指标'},
 };
 const path = id => ROOT + '/' + encodeURIComponent(id);
 
@@ -46,7 +46,6 @@ export function createReconcilePage({
   let lockReport = null, lockError = '', lockTarget = '', lockMonth = '', lockRequest = 0;
   const beijingDay = () => Math.floor((Date.now() + 8 * 3600000) / 86400000);
   let progressDay = beijingDay();
-  const filterHost = tools || host;
 
   const canWrite = () => selectedReport === 'workspace' && serviceWritable();
   const option = (value, label, chosen) =>
@@ -417,9 +416,10 @@ export function createReconcilePage({
       '</select></label>';
     const check = (key, checked, label) => '<label class="rec-check"><input type="checkbox" data-rec-change="' + key + '"' +
       (checked ? ' checked' : '') + '>' + label + '</label>';
-    const filters = monthPicker + picker + toggles +
-      '<div class="rec-filter-checks">' + check('only-issues', onlyIssues, '仅看异常') + check('show-empty', showEmpty, '显示空指标') + '</div>';
-    return {filters, content:groupsTable(evidence)};
+    const options = '<div class="rec-row rec-filter rec-result-options">' + toggles +
+      '<div class="rec-filter-checks">' + check('only-issues', onlyIssues, '仅看异常') +
+      check('show-empty', showEmpty, '显示空指标') + '</div></div>';
+    return {filters:monthPicker + picker, content:options + groupsTable(evidence)};
   }
 
   function workflow(activeView) {
@@ -1152,7 +1152,7 @@ export function createReconcilePage({
         resetResults();
         onlyIssues = true;
         render();
-        filterHost.querySelector('[data-rec-change="only-issues"]')?.focus();
+        host.querySelector('[data-rec-change="only-issues"]')?.focus();
       } else if (rec === 'view' || rec === 'result-filter') {
         if (rec === 'view') {
           if (id === 'records') {
@@ -1164,8 +1164,7 @@ export function createReconcilePage({
         else resultFilter = id;
         clearSelection();
         render();
-        const root = rec === 'view' ? host : filterHost;
-        root.querySelector('[data-rec="' + rec + '"][data-id="' + id + '"]')?.focus();
+        host.querySelector('[data-rec="' + rec + '"][data-id="' + id + '"]')?.focus();
       } else if (rec === 'next' || rec === 'previous') {
         pageNumber += rec === 'next' ? 1 : -1;
         render();
@@ -1178,6 +1177,7 @@ export function createReconcilePage({
 
   async function onChange(event) {
     if (!isActive()) return;
+    const root = event.currentTarget || host;
     const {recChange, recSelect} = event.target.dataset;
     if (recSelect) {
       if (event.target.checked) selectedRecords.add(recSelect);
@@ -1202,7 +1202,7 @@ export function createReconcilePage({
         else sourceFilter = event.target.value;
         render();
       }
-      if (isActive()) filterHost.querySelector('[data-rec-change="' + recChange + '"]')?.focus();
+      if (isActive()) root.querySelector('[data-rec-change="' + recChange + '"]')?.focus();
     }
   }
 

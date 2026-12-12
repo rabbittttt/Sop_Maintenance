@@ -143,6 +143,10 @@ assert.ok(markup.indexOf('id="rec-tab-sources"') < markup.indexOf('id="rec-tab-r
 assert.match(markup, /<span class="badge blue">实时资料<\/span><span>覆盖 2026-11 至 2027-01<\/span>/);
 assert.match(markup, /id="rec-tab-results"[^>]*aria-selected="true"/);
 assert.match(markup, /data-id="all" aria-pressed="true"/);
+const resultPanel = markup.slice(markup.indexOf('id="rec-panel"'));
+assert.equal((resultPanel.match(/data-rec="result-filter"/g) || []).length, 4);
+assert.match(resultPanel, /全部指标.*计划与锁单.*计划与供应.*库存.*仅看异常.*显示空指标.*当前筛选下暂无对账数据/);
+assert.doesNotMatch(resultPanel, /data-rec-change="(?:report|result-month|result-target)"/);
 assert.match(markup, /data-rec="mode" data-id="batch" aria-pressed="true">批次对账/);
 assert.match(markup, /data-rec="mode" data-id="progress" aria-pressed="false">月末锁单/);
 assert.equal((markup.match(/class="rec-step"/g) || []).length, 3);
@@ -165,6 +169,7 @@ await click('mode','batch');
 assert.match(markup, /id="rec-tab-results"[^>]*aria-selected="true"/);
 await click('view','sources');
 assert.match(markup, /暂无导入资料/);
+assert.doesNotMatch(markup, /data-rec="result-filter"|rec-filter-checks/);
 assert.equal((markup.match(/data-rec="import"/g) || []).length,1);
 emptyWorkspace = false;
 await page.load({showResults:true});
