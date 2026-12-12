@@ -46,7 +46,7 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 .rec-tools select { min-width: 0; text-overflow: ellipsis; }
 .rec-tools [data-rec-change="report"] { max-width: 202px; }
 .rec-tools [data-rec-change="result-target"] { max-width: 190px; }
-.rec-tools .rec-segmented { flex-wrap: nowrap; padding: 1px; }
+.rec-tools .rec-segmented { --edge-radius: calc(var(--radius-control) - 2px); flex-wrap: nowrap; padding: 1px; }
 .rec-tools .rec-segmented button { white-space: nowrap; }
 #page-tools[popover] .rec-tools {
   display: grid; grid-template-columns: minmax(0, 1fr); width: 100%;
