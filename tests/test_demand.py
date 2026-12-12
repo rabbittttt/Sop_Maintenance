@@ -178,7 +178,7 @@ class DemandTest(unittest.TestCase):
         self.assertTrue(conflict['reload_workbook'])
         self.assertEqual(conflict['conflicts'][0]['database'], 50)
 
-    def test_http_import_export_and_revision(self):
+    def test_http_rejects_demand_import_but_allows_read_and_export(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), BaseHTTPRequestHandler)
         server.RequestHandlerClass = make_handler(self.store, self.root, server.server_port, console_user='DOMAIN\\worker')
         thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=.02), daemon=True)
@@ -189,18 +189,35 @@ class DemandTest(unittest.TestCase):
             connection.request('POST', '/api/demand/import', json.dumps(body), {'Content-Type': 'application/json'})
             response = connection.getresponse()
             result = json.loads(response.read())
-            self.assertEqual(response.status, 200, result)
+            self.assertEqual(response.status, 403, result)
+            self.assertIn('车型配置', result['error'])
+            self.assertEqual(demand.state(self.store), {'demand_plans': [], 'demand_revision': 0})
+            self.assertFalse(self.store.state()['products'])
+
+            from_vehicle = demand.import_content(self.store, base64.b64decode(body['content_base64']),
+                                                 base_revision=0, owner='车型配置维护人')
             connection.request('GET', '/api/state')
             response = connection.getresponse()
             state = json.loads(response.read())
-            self.assertEqual(state['demand_revision'], result['demand_revision'])
-            self.assertEqual(state['demand_plans'][0]['owner'], 'DOMAIN\\worker')
+            self.assertEqual(state['demand_revision'], from_vehicle['demand_revision'])
+            self.assertEqual(state['demand_plans'][0]['owner'], '车型配置维护人')
             connection.request('POST', '/api/demand/export', json.dumps({'months': ['2026-11']}), {'Content-Type': 'application/json'})
             response = connection.getresponse()
             self.assertEqual(response.status, 200)
-            book = load_workbook(io.BytesIO(response.read()))
+            exported = response.read()
+            book = load_workbook(io.BytesIO(exported))
             self.assertEqual(book.active['C3'].value, 12)
             book.close()
+
+            for content in (base64.b64decode(body['content_base64']), exported):
+                upload = {'filename': '计划.xlsx', 'content_base64': base64.b64encode(content).decode()}
+                connection.request('POST', '/api/plans/import-xlsx', json.dumps(upload), {'Content-Type': 'application/json'})
+                response = connection.getresponse()
+                error = json.loads(response.read())
+                self.assertEqual(response.status, 400, error)
+                self.assertIn('车型配置', error['error'])
+            self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM plans').fetchone()[0], 0)
+            self.assertEqual(demand.revision(self.store), from_vehicle['demand_revision'])
             connection.close()
         finally:
             server.shutdown()

@@ -75,7 +75,7 @@ class Element {
   get innerHTML(){return this.html;}
 }
 function setupDialog(){
-  const ids=['excel-kind','receipt-skip','receipt-confirm','demand-recheck','import-plan-form','import-plan-file','import-save','import-error','import-progress','import-conflicts','edit-dialog'];
+  const ids=['receipt-skip','receipt-confirm','import-plan-form','import-plan-file','import-save','import-error','import-progress','import-conflicts','edit-dialog'];
   const map=new Map(ids.map(id=>['#'+id,new Element()]));
   const form=map.get('#import-plan-form'),input=map.get('#import-plan-file'),save=map.get('#import-save'),conflicts=map.get('#import-conflicts'),dialog=map.get('#edit-dialog');
   Object.defineProperty(input,'value',{get(){return this.fileValue||'';},set(value){this.fileValue=value;if(value==='')this.files=[];}});
@@ -112,6 +112,9 @@ refreshes=0;messages.length=0;
 const chooseFile=(ui,file=context.validFile)=>{ui.input.files=[file];ui.input.onchange();};
 const conflict={product_id:'p1',month:'2026-10',baseline:100,workbook:120,database:110};
 let ui=setupDialog();
+assert.doesNotMatch(ui.dialog.html,/excel-kind|要货计划/);
+assert.match(ui.dialog.html,/导入 SOP 计划/);
+assert.match(run("excelKindSelector('sop')"),/要货计划/);
 assert.equal(ui.save.disabled,true);
 assert.match(ui.dialog.html,/Excel文件（\.xlsx，最大 12 MB）/);
 assert.doesNotMatch(ui.dialog.html,/class="subtitle"|class="form-help"/);
@@ -244,31 +247,3 @@ assert.match(messages.at(-1).text,/已导入 1 项计划.*页面刷新失败.*Ex
 assert.doesNotMatch(messages.at(-1).text,/导入失败/);
 
 console.log('PASS: import validation, upload, loading, duplicate prevention, accessible errors, conflict choices, maintenance conflict separation, validation re-selection with corrected bytes, writeback warning, and safe retry.');
-
-ui=setupDialog();
-run("state.demand_revision=10;importPlans('demand')");chooseFile(ui);
-responseHandler=()=>({ok:false,status:409,json:async()=>({error:'要货计划已被其他人更新'})});
-await ui.form.onsubmit(submitEvent);
-assert.equal(requests.at(-1).url,'/api/demand/import');
-assert.equal(requests.at(-1).body.base_revision,10);
-assert.equal(ui.save.hidden,true);
-assert.equal(ui.input.files[0],context.validFile);
-run('load=async()=>{state.demand_revision=11}');
-const beforeRecheck=requests.length;
-await context.document.querySelector('#demand-recheck').onclick();
-assert.equal(requests.length,beforeRecheck,'Refresh must not silently overwrite another user’s changes.');
-assert.equal(ui.save.hidden,false);
-responseHandler=()=>({ok:true,json:async()=>({ok:true,imported:1})});
-await ui.form.onsubmit(submitEvent);
-assert.equal(requests.at(-1).body.base_revision,11);
-assert.equal(ui.dialog.open,false);
-assert.equal(run('showDemand'),true);
-console.log('PASS: demand import routing, preserved file on conflict, explicit recheck and updated revision.');
-
-ui=setupDialog();run("importPlans('demand')");chooseFile(ui);
-responseHandler=()=>({ok:false,status:409,json:async()=>({error:'请重新导出并核对该月份。',reload_workbook:true})});
-await ui.form.onsubmit(submitEvent);
-assert.equal(ui.input.files.length,0);
-assert.equal(ui.save.disabled,true);
-assert.match(ui.error.textContent,/重新导出/);
-assert.doesNotMatch(ui.conflicts.innerHTML,/demand-recheck/);

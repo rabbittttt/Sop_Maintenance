@@ -67,6 +67,68 @@ def _parse(content):
             skip_other_metrics=explicit)
 
 
+def _prepare(store, token, entries, current):
+    """Resolve changes against the caller's single database snapshot."""
+    baseline = None
+    if token is not None:
+        saved = store.db.execute("SELECT payload FROM demand_export_baselines WHERE token=?", (token,)).fetchone()
+        if saved is None:
+            raise ValidationError("要货计划导出标识无法识别，请在当前看板重新导出后核对。")
+        baseline = json.loads(saved['payload'])
+    end = horizon(current[:7], store.settings()["bridge_m6"])
+    names = {model_key(p["brand"], product_display_model(p)): p for p in store._catalog_items()}
+    prepared, new_models, seen = [], {}, set()
+    for entry in entries:
+        key = model_key(entry["brand"], entry["model"])
+        matched = names.get(key)
+        brand = matched["brand"] if matched else normalize_generation(entry["brand"])
+        model = product_display_model(matched) if matched else normalize_generation(entry["model"])
+        for plan in entry["plans"]:
+            month = validate_month(plan["month"])
+            if month > end:
+                raise ValidationError(f"{month} 已超出当前开放的计划范围。")
+            identity = key, month
+            if identity in seen:
+                raise ValidationError(f"重复填写同一车型和月份：{brand} {model} {month}。")
+            seen.add(identity)
+            old = store.db.execute("SELECT * FROM demand_plans WHERE model_key=? AND month=?", identity).fetchone()
+            before = dict(old) if old else None
+            value = plan["sop"]
+            if baseline is not None:
+                original = baseline.get(key, {}).get(month)
+                if value == original:
+                    continue
+                database = before['quantity'] if before else None
+                if database != original and database != value:
+                    return [], {}, {"ok": False, "status": "conflict", "reload_workbook": True, "demand_revision": revision(store),
+                            "error": f"{brand} {model} {month} 在导出后已有更新，请重新导出并核对该月份。",
+                            "conflicts": [{"brand": brand, "model": model, "month": month,
+                                           "baseline": original, "workbook": value, "database": database}]}
+            if before and before["quantity"] == value:
+                continue
+            prepared.append((key, brand, model, month, value, before))
+        if not matched:
+            new_models[key] = {"brand": brand, "model": model, "version": MODEL_PLAN_LABEL, "plan_level": "model"}
+    return prepared, new_models, None
+
+
+def preview_content(store, content):
+    token, entries = _parse(content)
+    with store.lock, store.db:
+        store.db.execute("BEGIN")
+        base = revision(store)
+        prepared, new_models, conflict = _prepare(store, token, entries, stamp(store.clock()))
+        if conflict:
+            return conflict
+        changes = [
+            {"brand": brand, "model": model, "month": month,
+             "before": before["quantity"] if before else None, "after": value}
+            for _, brand, model, month, value, before in prepared[:100]
+        ]
+        return {"ok": True, "imported": len(prepared), "created": len(new_models),
+                "demand_revision": base, "changes": changes}
+
+
 def import_content(store, content, *, base_revision, owner):
     if isinstance(base_revision, bool) or not isinstance(base_revision, int) or base_revision < 0:
         raise ValidationError("要货计划版本缺失，请刷新页面后重新导入。")
@@ -87,49 +149,12 @@ def import_content(store, content, *, base_revision, owner):
                 store.db.execute("ROLLBACK")
                 return {"ok": False, "status": "conflict", "demand_revision": revision(store),
                         "error": "要货计划已被其他人更新，请刷新页面后重新核对并导入。"}
-            baseline = None
-            if token is not None:
-                saved = store.db.execute("SELECT payload FROM demand_export_baselines WHERE token=?", (token,)).fetchone()
-                if saved is None:
-                    raise ValidationError("要货计划导出标识无法识别，请在当前看板重新导出后核对。")
-                baseline = json.loads(saved['payload'])
-            operation_id = uuid.uuid4().hex
             current = stamp(store.clock())
-            end = horizon(current[:7], store.settings()["bridge_m6"])
-            names = {model_key(p["brand"], product_display_model(p)): p for p in store._catalog_items()}
-            prepared, new_models, seen = [], {}, set()
-            for entry in entries:
-                key = model_key(entry["brand"], entry["model"])
-                matched = names.get(key)
-                brand = matched["brand"] if matched else normalize_generation(entry["brand"])
-                model = product_display_model(matched) if matched else normalize_generation(entry["model"])
-                for plan in entry["plans"]:
-                    month = validate_month(plan["month"])
-                    if month > end:
-                        raise ValidationError(f"{month} 已超出当前开放的计划范围。")
-                    identity = key, month
-                    if identity in seen:
-                        raise ValidationError(f"重复填写同一车型和月份：{brand} {model} {month}。")
-                    seen.add(identity)
-                    old = store.db.execute("SELECT * FROM demand_plans WHERE model_key=? AND month=?", identity).fetchone()
-                    before = dict(old) if old else None
-                    value = plan["sop"]
-                    if baseline is not None:
-                        original = baseline.get(key, {}).get(month)
-                        if value == original:
-                            continue
-                        database = before['quantity'] if before else None
-                        if database != original and database != value:
-                            store.db.execute("ROLLBACK")
-                            return {"ok": False, "status": "conflict", "reload_workbook": True, "demand_revision": revision(store),
-                                    "error": f"{brand} {model} {month} 在导出后已有更新，请重新导出并核对该月份。",
-                                    "conflicts": [{"brand": brand, "model": model, "month": month,
-                                                   "baseline": original, "workbook": value, "database": database}]}
-                    if before and before["quantity"] == value:
-                        continue
-                    prepared.append((key, brand, model, month, value, before))
-                if not matched:
-                    new_models[key] = {"brand": brand, "model": model, "version": MODEL_PLAN_LABEL, "plan_level": "model"}
+            prepared, new_models, conflict = _prepare(store, token, entries, current)
+            if conflict:
+                store.db.execute("ROLLBACK")
+                return conflict
+            operation_id = uuid.uuid4().hex
             for labels in new_models.values():
                 store.db.execute("""INSERT INTO product_catalog
                     (id,source_json,overrides_json,active,source_present,revision,created_at,updated_at,start_month,end_month)

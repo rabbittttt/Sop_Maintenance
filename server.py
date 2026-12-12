@@ -499,6 +499,18 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 self._handle_error(error)
 
         def do_POST(self):
+            # This route is outside the public /sop/ prefix. Only the authenticated
+            # configuration service can hand off a workbook to the active store.
+            if self.path == "/_vehicle-demand":
+                try:
+                    service = getattr(self.server, "demand_service", None)
+                    if not service:
+                        raise GatewayError("当前服务不接受要货计划更新。")
+                    result = service.handle(self, store, gateway)
+                    self._json(result, 200 if result["ok"] else 409)
+                except Exception as error:
+                    self._handle_error(error)
+                return
             if not self._local_request():
                 return
             try:
@@ -510,7 +522,10 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     else:
                         self._json({"error": "无法确认当前登录账号。"}, 403)
                     return
-                limit = 17 * 1024 * 1024 if path in {"/api/plans/import-xlsx", "/api/demand/import"} else MAX_REQUEST_BYTES
+                if path == "/api/demand/import":
+                    self._json({"error": "要货计划仅可在车型配置中更新。"}, 403)
+                    return
+                limit = 17 * 1024 * 1024 if path == "/api/plans/import-xlsx" else MAX_REQUEST_BYTES
                 is_reconcile = path == "/api/reconcile" or path.startswith("/api/reconcile/")
                 if is_reconcile and path.rsplit("/", 1)[-1] in {"import", "restore"}:
                     from sop.reconcile import MAX_IMPORT_BYTES
@@ -539,22 +554,6 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     self.end_headers()
                     self.wfile.write(encoded)
                     return
-                elif path == "/api/demand/import":
-                    from sop import demand
-                    filename, content = body.get("filename"), body.get("content_base64")
-                    if not isinstance(filename, str) or len(filename) > 255 or not filename.lower().endswith(".xlsx"):
-                        raise ValidationError("仅支持 .xlsx 格式的要货计划表。")
-                    if not isinstance(content, str) or len(content) > 16 * 1024 * 1024:
-                        raise ValidationError("Excel 文件不能超过 12 MB。")
-                    try:
-                        decoded = base64.b64decode(content, validate=True)
-                    except (ValueError, binascii.Error):
-                        raise ValidationError("Excel 文件内容无效，请重新选择文件。")
-                    result = demand.import_content(store, decoded, base_revision=body.get("base_revision"),
-                                                   owner=actor or body.get("owner") or "Excel导入")
-                    if not result.get("ok"):
-                        self._json(result, 409)
-                        return
                 elif path == "/api/plans/export-xlsx":
                     if "row_product_ids" not in body:
                         raise ValidationError("当前页面的导出格式较旧，请按Ctrl+F5刷新看板后重试。无需勾选或填写版本明细。")
@@ -661,7 +660,8 @@ def runtime_options(argv=None):
             if "plan_file" in gateway.paths:
                 args.plan_file = gateway.paths["plan_file"]
             # Validate a moved deployment's rules before creating or changing data.
-            importlib.import_module("sop.source_rules").load_merge_rules()
+            rules = importlib.import_module("sop.source_rules").load_merge_rules()
+            args.vehicle_rules_db = Path(rules["config_path"])
         except (ValueError, OSError) as error:
             parser.error(f"代理配置无效：{error}")
         if args.open_browser:
@@ -738,6 +738,12 @@ def main():
             worker = threading.Thread(target=target, name=name, daemon=True)
             worker.start()
             workers.append(worker)
+        if gateway and gateway.allow_writes:
+            from sop.vehicle_demand import DemandService
+            try:
+                server.demand_service = DemandService(args.vehicle_rules_db, args.port)
+            except OSError:
+                LOGGER.exception("无法登记要货计划服务，请检查车型规则库目录权限。")
         server.launch_mode = "gateway" if gateway else "console"
         server.RequestHandlerClass = make_handler(store, args.web_dir, args.port,
                                                   snapshot_backup=snapshot_backup, source_refresh=source_refresh, gateway=gateway,
@@ -753,6 +759,11 @@ def main():
         return 1
     finally:
         stop.set()
+        if getattr(server, "demand_service", None):
+            try:
+                server.demand_service.close()
+            except OSError:
+                LOGGER.exception("未能清理要货计划服务登记。")
         server.server_close()
         for worker in workers:
             worker.join(timeout=2)

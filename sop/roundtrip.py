@@ -546,6 +546,8 @@ class PlanRoundtrip:
 
     def _parse(self, content, *, receipt_cutoff=""):
         with _read_workbook(content) as workbook:
+            if "_demand_import" in workbook.sheetnames or ("要货计划" in workbook.sheetnames and PLAN_SHEET not in workbook.sheetnames):
+                raise ValidationError("请在车型配置中导入要货计划。")
             if IMPORT_SHEET not in workbook.sheetnames:
                 from .model_table import parse_model_table
                 visible = [sheet for sheet in workbook if sheet.sheet_state == "visible"]
