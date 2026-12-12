@@ -1,0 +1,125 @@
+// An older running SOP service can serve new static files before its Python
+// handlers restart. Rebuild only that service's annual view from frozen amounts.
+const day = 86400000;
+const week = 7 * day;
+const isoDate = time => new Date(time).toISOString().slice(0,10);
+const weight = n => n >= 9 ? .02 : n >= 5 ? .075 : n >= 1 ? .10 : .20;
+
+function zeroSunday(month, anchor='month_week_majority') {
+  if (anchor !== 'month_week_majority' && anchor !== 'previous_sunday') return Date.parse(anchor);
+  const first = Date.parse(month+'-01');
+  const weekday = new Date(first).getUTCDay() || 7;
+  return first + day * (anchor === 'previous_sunday' || weekday <= 3 ? -weekday : 7-weekday);
+}
+
+function matchingGroups(catalog, compareBrands) {
+  const grouped = new Map();
+  for (const p of catalog) {
+    if (!grouped.has(p.brand)) grouped.set(p.brand,new Set());
+    grouped.get(p.brand).add(p.model);
+  }
+  const groups = [];
+  for (const brand of [...grouped.keys()].sort(compareBrands)) {
+    for (const model of [...grouped.get(brand)].sort()) groups.push({kind:'model',brand,model});
+    groups.push({kind:'brand',brand,model:''});
+  }
+  if (groups.length) groups.push({kind:'total',brand:'',model:''});
+  return groups.map(group=>({...group,scores:[],actuals:[],statuses:[]}));
+}
+
+function addMonth(row, month, keys, amounts, history, zero, current) {
+  const receipts = keys.map(key=>amounts.get(key));
+  const actual = keys.length && receipts.every(r=>r?.quantity != null)
+    ? receipts.reduce((sum,r)=>sum+r.quantity,0) : null;
+  const notSettled = actual == null ? 'missing' : receipts.some(r=>r.status==='pending') ? 'pending'
+    : month >= current ? 'in_progress' : '';
+  let score = 0, status = keys.length ? 'official' : 'inactive';
+  for (let n=13; keys.length && n>=0; n--) {
+    const latest = history.get(zero-n*week);
+    if (!latest) { status = 'future'; continue; }
+    const plans = keys.map(key=>latest.get(key));
+    if (plans.includes(undefined)) { status = 'missing_decision'; continue; }
+    if (plans.some(r=>r.sop == null)) { status = 'missing_plan'; continue; }
+    if (notSettled) { status = notSettled; continue; }
+    const plan = plans.reduce((sum,r)=>sum+r.sop,0);
+    if (plan === 0 && actual === 0) { status = 'undefined_zero'; continue; }
+    score += Math.min(plan,actual)/Math.max(plan,actual)*100*weight(n);
+  }
+  row.actuals.push(actual);
+  row.scores.push(status === 'official' ? score : null);
+  row.statuses.push(status);
+}
+
+export async function legacyMatching({year,brand,model}, state, helpers) {
+  const {api,yearMonths,modelGroupKey,productApplies,compareBrands,isCurrent} = helpers;
+  const months = yearMonths(year);
+  const zeros = months.map(m=>zeroSunday(m,state.settings?.zero_week_anchor));
+  const weeks = [];
+  for (let date=Math.min(...zeros)-13*week; date<=Math.max(...zeros); date+=week)
+    weeks.push({business_date:isoDate(date),plans:[],decision_ids:[]});
+  const today = state.now.slice(0,10); // Server clock in Beijing, Sunday closes at 24:00.
+  const selection = model && !state.products.some(p=>p.model===model)
+    ? state.generation_members?.products || [] : state.products;
+  const catalog = selection.filter(p=>(!brand || p.brand===brand) && (!model || p.model===model));
+  const existing = new Set([...(state.plans||[]).filter(p=>p.sop!=null || p.forecast!=null),...(state.receipts||[])]
+    .map(p=>p.product_id+'|'+p.month));
+  const periods = months.map(month=>{
+    const amounts = new Map((state.receipt_actuals || []).filter(r=>r.month===month).map(r=>[r.model_key,r]));
+    const products = catalog.filter(p=>productApplies(p,month) || existing.has(p.id+'|'+month) || amounts.has(modelGroupKey(p)));
+    return {month,amounts,products,events:[]};
+  });
+  const rows = matchingGroups(periods.flatMap(p=>p.products),compareBrands);
+  const report = {year,months,zero_weeks:zeros.map(isoDate),rows,weeks};
+  if (!rows.length) return report;
+
+  // One read per relevant decision, independent of the number of models.
+  const {items} = await api('/api/committee-decisions');
+  const effective = item=>item.meeting_date || item.recorded_at.slice(0,10);
+  const decisions = items.filter(item=>effective(item)<today && effective(item)<=weeks.at(-1).business_date
+    && (!item.start_month || item.start_month<=months[11]) && (!item.end_month || item.end_month>=months[0]));
+  decisions.sort((a,b)=>effective(a).localeCompare(effective(b)) || a.recorded_at.localeCompare(b.recorded_at) || a.id-b.id);
+  for (let i=0;i<decisions.length;i+=3) {
+    if (!isCurrent()) return;
+    const batch = decisions.slice(i,i+3);
+    const details = await Promise.all(batch.map(d=>api('/api/committee-decisions/'+encodeURIComponent(d.id))));
+    details.forEach(({amounts,products},j)=>{
+      const decision = batch[j];
+      for (const amount of amounts) {
+        const period = periods[months.indexOf(amount.month)];
+        if (!period || !period.products.length) continue;
+        let key = amount.model_key;
+        if (!period.products.some(p=>modelGroupKey(p)===key)) {
+          // Renames retain the frozen product IDs.
+          const ids = new Set((products||[]).filter(p=>modelGroupKey(p)===key).map(p=>p.id));
+          const renamed = new Set(period.products.filter(p=>ids.has(p.id)).map(modelGroupKey));
+          if (renamed.size !== 1) continue;
+          [key] = renamed;
+        }
+        period.events.push({key,date:effective(decision),id:decision.id,sop:amount.sop});
+      }
+    });
+  }
+  periods.forEach(({month,amounts,products,events},i)=>{
+    const history = new Map(), latest = new Map();
+    const keys = new Set(products.map(modelGroupKey));
+    let next = 0;
+    for (const row of weeks) {
+      if (row.business_date<today) {
+        while (next<events.length && events[next].date<=row.business_date) {
+          const event = events[next++];
+          latest.set(event.key,event);
+        }
+        history.set(Date.parse(row.business_date),new Map(latest));
+      }
+      const values = row.business_date<today ? [...latest.values()] : [];
+      const complete = values.length && values.length===keys.size && values.every(v=>v.sop!=null);
+      row.plans.push(complete ? values.reduce((sum,v)=>sum+v.sop,0) : null);
+      row.decision_ids.push([...new Set(values.map(v=>v.id))].sort((a,b)=>a-b));
+    }
+    for (const row of rows) {
+      const selected = products.filter(p=>(!row.brand || p.brand===row.brand) && (!row.model || p.model===row.model));
+      addMonth(row,month,[...new Set(selected.map(modelGroupKey))],amounts,history,zeros[i],state.current_month);
+    }
+  });
+  return report;
+}

@@ -57,7 +57,7 @@ function matchingFixture(params) {
   const year=params.get('year');
   const sunday=i=>new Date(Date.UTC(2025,9,5+7*i)).toISOString().slice(0,10);
   if(!year) return {score:95,actual:95,actual_status:'settled',complete_weeks:14,
-    rows:Array.from({length:14},(_,i)=>({week:13-i,business_date:sunday(i+4),decision_ids:[7],
+    rows:Array.from({length:14},(_,i)=>({week:13-i,business_date:sunday(i+(params.get('month')==='2026-01'?0:4)),decision_ids:[7],
       plan:100,actual:95,match:95,status:'complete',weight:1/14,contribution:95/14}))};
   const months=Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0'));
   if(year!=='2026')return {year,months,rows:[],weeks:[]};
@@ -239,6 +239,48 @@ async function checkAnnualMatching(page) {
       await page.getByRole('dialog').press('Escape');
     }
   }
+}
+
+async function checkLegacyMatching(page,state) {
+  const month='2026-01', brand='智界', model='R7 2026款', model_key=brand+'|'+model;
+  state.receipt_actuals=[{month,model_key,quantity:95,status:'settled',revision:1},
+    {month:'2026-02',model_key,quantity:0,status:'settled',revision:1}];
+  const decision={id:7,recorded_at:'2025-11-09T12:00:00+08:00',meeting_date:'2025-10-05',start_month:month,end_month:'2026-03'};
+  let denied=false, reads=0;
+  await page.route(origin+'/api/matching**',route=>{
+    if(!new URL(route.request().url()).searchParams.has('year'))return route.fallback();
+    return route.fulfill(denied ? {status:403,json:{error:'无权读取匹配率'}} :
+      {status:400,json:{error:'月份格式必须为 YYYY-MM。'}});
+  });
+  await page.route(origin+'/api/committee-decisions',route=>{
+    reads++;
+    return route.fulfill({json:{items:[decision]}});
+  });
+  await page.route(origin+'/api/committee-decisions/7',route=>route.fulfill({json:{
+    decision,amounts:[month,'2026-02','2026-03'].map(month=>({month,model_key,brand,model,sop:100}))
+  }}));
+  await page.reload();
+  await page.locator('#brand-filter').selectOption(brand);
+  const tab=page.locator('[data-page="matching"]');
+  await tab.click();
+  const january=page.locator('.match-scores [data-month="2026-01"]');
+  await january.first().waitFor();
+  assert.deepEqual(await january.allTextContents(),['95.0%','95.0%','95.0%']);
+  assert.equal(await page.locator('.match-total [data-month]').count(),12);
+  assert.equal(await page.locator('.match-total [data-month="2026-02"]').innerText(),'0.0%');
+  assert.equal(await page.locator('.match-total [data-month="2026-03"]').innerText(),'—');
+  assert.equal(await page.locator('.match-total .match-sum').innerText(),'47.5%');
+  assert.equal(await page.locator('.match-weeks tbody tr').first().locator('td').first().innerText(),'100');
+  const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
+  await january.first().click();
+  assert.deepEqual(Object.fromEntries(new URL((await request).url()).searchParams),{month,brand,model});
+  await page.locator('.match-detail').waitFor();
+  assert.equal(await page.locator('.match-detail tbody tr').count(),14);
+  await page.getByRole('dialog').press('Escape');
+  denied=true;
+  await tab.click();
+  assert.match(await page.locator('main [role="alert"]').innerText(),/无权读取匹配率/);
+  assert.equal(reads,1,'Only legacy month validation may trigger the committee fallback');
 }
 
 async function checkStickyHeaders(page, state) {
@@ -465,6 +507,7 @@ async function main() {
     }
     if(process.argv.includes('--check-annual-matching')){
       await checkAnnualMatching(page);
+      await checkLegacyMatching(page,state);
       assert.deepEqual(errors,[]);
       console.log('PASS: desktop and narrow annual matching, weekly matrix, monthly drill-down, receipt defaults and CSV exports.');
       return;

@@ -106,18 +106,31 @@ function exportMatchingYear(report) {
   ]);
 }
 
+async function readMatchingYear(scope, request) {
+  try {
+    return await api('/api/matching?'+new URLSearchParams(scope));
+  } catch (error) {
+    // The pre-annual handler validates the absent month even for a year request.
+    // Authentication, connectivity and other validation errors must still surface.
+    if (error.status !== 400 || error.data?.error !== '月份格式必须为 YYYY-MM。') throw error;
+    const isCurrent = ()=>request === activeRequest && page === 'matching';
+    if (!isCurrent()) return;
+    const {legacyMatching} = await import('./matching-legacy.mjs?v=1');
+    return legacyMatching(scope,state,{api,yearMonths,modelGroupKey,productApplies,compareBrands,isCurrent});
+  }
+}
+
 async function matchingPage() {
   syncProductScope();
   matchYear ||= state.current_month.slice(0,4);
   const request = ++activeRequest;
-  const params = new URLSearchParams({year:matchYear,brand,model});
   const host = $('#app');
   const tools = $('#page-tools');
   for (const button of tools.querySelectorAll('button')) button.disabled = true;
   host.innerHTML = '<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><strong>正在读取匹配率</strong></div>';
   let report;
   try {
-    report = await api('/api/matching?'+params);
+    report = await readMatchingYear({year:matchYear,brand,model},request);
   } catch(error) {
     if (request !== activeRequest || page !== 'matching') return;
     clearPageTools();
