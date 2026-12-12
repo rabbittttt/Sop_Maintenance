@@ -42,7 +42,7 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 }
 
 /* Reconciliation: shared filters and process tabs */
-.rec-tools { min-width: 0; gap: 12px; }
+.rec-tools { min-width: 0; gap: 8px; }
 .rec-tools select { min-width: 0; text-overflow: ellipsis; }
 .rec-tools [data-rec-change="report"] { max-width: 202px; }
 .rec-tools [data-rec-change="result-target"] { max-width: 190px; }
@@ -66,7 +66,7 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
   color: var(--muted); font-size: var(--type-note); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
 .rec-head .rec-actions { justify-content: flex-end; padding-block: 7px; }
-.rec-head .rec-actions > .button, .rec-more > summary { min-height: 32px; font-size: var(--type-table); }
+.rec-head .rec-actions > .button, .rec-more > summary { min-height: var(--control-height); padding-inline: 12px; font-size: var(--type-body); }
 
 .rec-more { position: relative; }
 .rec-more > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; user-select: none; }

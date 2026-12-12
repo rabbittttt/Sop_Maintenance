@@ -4,11 +4,13 @@
   --surface: #ffffff;
   --surface-soft: #f7f8fa;
   --navy: #0b0d17;
-  --text: #303745;
+  --text: var(--navy);
   --muted: #606775;
   --border: #e5e7ed;
   --border-strong: #ccd1dc;
-  --focus: #59616d;
+  --control-border: #8490a2;
+  --control-height: 36px;
+  --focus: var(--primary);
   --sheet-header: #f4f7fb;
   --plan-total: #b42323;
   --primary: #2859f5;
@@ -135,7 +137,7 @@ strong { font-weight: 650; }
 
 .header-actions {
   display: flex; align-items: center; justify-content: flex-end;
-  gap: 12px; min-width: 0; white-space: nowrap;
+  gap: 8px; min-width: 0; white-space: nowrap;
 }
 .navigation-row {
   grid-column: 1 / -1;
@@ -180,9 +182,9 @@ strong { font-weight: 650; }
 
 .header-meta, .scope-filters {
   display: flex; align-items: center; justify-content: flex-end;
-  min-width: 0; gap: 12px;
+  min-width: 0; gap: 8px;
 }
-.header-meta { flex: none; max-width: 50%; margin-inline-start: auto; gap: 8px; }
+.header-meta { flex: none; max-width: 50%; margin-inline-start: auto; }
 #source-dates { justify-content: flex-end; gap: 2px 12px; margin: 0; }
 #source-dates span { white-space: nowrap; }
 #source-dates[popover]:not(:popover-open) { display: none; }
@@ -192,15 +194,15 @@ strong { font-weight: 650; }
   padding: 12px 16px; background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius-panel); box-shadow: 0 6px 16px rgba(11, 13, 23, .1);
 }
-.header-meta #dates-btn { width: 36px; min-height: 36px; padding: 0; justify-content: center; }
+.header-meta #dates-btn { width: var(--control-height); padding: 0; justify-content: center; }
 .header-meta #dates-btn[hidden] { display: none; }
 .header-meta:has(:popover-open) #dates-btn { background: var(--blue-soft); color: var(--primary-hover); }
 .header-meta #refresh-btn {
-  flex-shrink: 0; min-height: 30px; padding: 2px 8px; max-width: 140px;
+  flex-shrink: 0; max-width: 140px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .header-meta #refresh-btn::before {
-  content: ''; width: 15px; height: 15px; flex: 0 0 15px; background: center/contain no-repeat;
+  content: ''; width: 16px; height: 16px; flex: 0 0 16px; background: center/contain no-repeat;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23606775' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 8a9 9 0 1 0 1 7M20 3v6h-6'/%3E%3C/svg%3E");
 }
 body:has(.grid-editing) #refresh-btn { display: none; }
@@ -213,11 +215,11 @@ body:has(.grid-editing) #refresh-btn { display: none; }
   color: var(--muted); font-size: var(--type-table);
 }
 .scope-filters select, .scope-model-input {
-  height: 32px; min-height: 32px; max-width: 100%;
+  height: var(--control-height); max-width: 100%; font-size: var(--type-body);
   color: var(--text); background-color: var(--surface);
-  border: 1px solid var(--border-strong); border-radius: var(--radius-control);
+  border: 1px solid var(--control-border); border-radius: var(--radius-control);
 }
-.scope-filters select { width: auto; min-width: 98px; }
+.scope-filters select { width: auto; min-width: 106px; }
 .scope-filters select.is-active, .scope-model-input.is-active {
   border-color: var(--primary); background-color: var(--blue-soft); color: var(--primary-hover);
 }
@@ -227,8 +229,8 @@ body:has(.grid-editing) #refresh-btn { display: none; }
 .scope-model-input:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
 .scope-model-input #scope-model-search {
   flex: 1 1 0; min-width: 0; width: 100%; min-height: 0; height: 100%;
-  padding: 2px 8px; border: 0; outline: none; box-shadow: none; background: transparent;
-  font-size: var(--type-table);
+  padding: 2px 12px; border: 0; outline: none; box-shadow: none; background: transparent;
+  font-size: var(--type-body);
 }
 .scope-model-input button {
   display: inline-grid; place-items: center; min-width: 26px; min-height: 26px;
@@ -270,21 +272,21 @@ body:has(.grid-editing) #refresh-btn { display: none; }
 .access-status[hidden] { display: none; }
 
 /* Buttons, Forms, Cards, Badges */
-.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .button {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 32px; padding: 5px 12px;
-  border: 1px solid var(--border-strong); border-radius: var(--radius-control);
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: var(--control-height); padding: 5px 12px;
+  border: 1px solid var(--control-border); border-radius: var(--radius-control);
   background: var(--surface); color: var(--text);
-  font-size: var(--type-table); font-weight: 550; white-space: nowrap; line-height: 1.3;
+  font-size: var(--type-body); font-weight: 600; white-space: nowrap; line-height: 1.4;
 }
-.button:hover { border-color: #aeb8cf; background: var(--surface-soft); }
+.button > svg { width: 16px; height: 16px; }
+.button:where(:not(:disabled,.primary,.danger,.ghost)):hover { background: var(--blue-soft); color: var(--primary-hover); }
 .button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
-.button.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
-.button.secondary { background: var(--surface); border-color: var(--border-strong); }
+.button.primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
 .button.ghost { border-color: transparent; background: transparent; color: var(--muted); box-shadow: none; }
 .button.ghost:hover { background: var(--surface-soft); color: var(--navy); }
-.button.small { min-height: 30px; padding: 4px 10px; font-size: var(--type-note); }
+.button.small { min-height: 30px; padding: 4px 10px; gap: 6px; font-size: var(--type-note); }
 .button.danger { color: var(--red); border-color: #edcaca; }
 .button.loading { pointer-events: none; opacity: .65; }
 .text-button { padding: 4px 0; min-height: 28px; border: 0; background: transparent; color: var(--primary); font: inherit; white-space: nowrap; }
@@ -294,18 +296,16 @@ body:has(.grid-editing) #refresh-btn { display: none; }
 .field > label, .field-label { display: block; font-size: var(--type-note); color: var(--muted); font-weight: 550; }
 .field.inline-field { flex-direction: row; align-items: center; gap: 7px; min-width: 0; font-size: var(--type-table); color: #596572; white-space: nowrap; }
 .control, .field input, .field select, .field textarea {
-  border: 1px solid var(--border-strong); border-radius: var(--radius-control);
-  min-height: 34px; padding: 6px 10px; color: var(--text); background: var(--surface);
-  outline-offset: 2px; font-size: var(--type-table); width: 100%;
+  border: 1px solid var(--control-border); border-radius: var(--radius-control);
+  min-height: var(--control-height); padding: 5px 12px; color: var(--text); background: var(--surface);
+  outline-offset: 2px; font-size: var(--type-body); font-weight: 400; width: 100%;
 }
-.inline-field select, .inline-field input {
-  width: auto; min-height: 32px; padding: 4px 9px;
-  border-color: var(--border-strong); border-radius: var(--radius-control); font-size: var(--type-table);
+.inline-field select, .inline-field input { width: auto; }
+.inline-field select { max-width: 210px; }
+@media (hover: hover) {
+  .control:hover, .field input:hover, .field select:hover, .scope-model-input:hover { border-color: var(--primary); }
 }
-.inline-field select { padding-right: 26px; max-width: 210px; }
-.year-field select { color: var(--primary-hover); font-weight: 650; }
-.control:hover, .field input:hover, .field select:hover { border-color: #9db1ce; }
-input::placeholder, textarea::placeholder { color: #8895a7; }
+input::placeholder, textarea::placeholder { color: var(--muted); }
 textarea { resize: vertical; min-height: 84px; }
 input[aria-readonly="true"] { background: #f1f4f8; color: #4c5e73; }
 .field-hint { font-size: var(--type-note); color: var(--muted); }
@@ -475,16 +475,15 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 
 /* Page-specific controls share the top row with the persistent product scope. */
 #page-tools:not([popover]), #page-tools:popover-open {
-  display: flex; align-items: center; gap: 12px;
+  display: flex; align-items: center; gap: 8px;
 }
 #page-tools:not([popover]), #primary-actions,
 .header-actions:has(#page-tools:not([popover]):not(:empty)) .scope-filters { flex: none; width: max-content; }
 #page-tools:empty, #primary-actions:empty { display: none; }
-.header-actions .button { min-height: 32px; font-size: var(--type-table); }
+.header-actions .button.small:where(:not(.lock-toggle, .text-action)) {
+  min-height: var(--control-height); padding-inline: 12px; gap: 8px; font-size: var(--type-body);
+}
 .header-actions .inline-field { gap: 6px; color: var(--muted); }
-.header-actions .inline-field select { padding-inline: 8px; }
-#tools-btn { padding: 5px 10px; }
-#tools-btn svg, [popovertarget="plan-options"] svg { width: 16px; height: 16px; }
 .header-actions:has(#page-tools:popover-open) #tools-btn,
 .header-actions:has(#plan-options:popover-open) [popovertarget="plan-options"] {
   color: var(--primary-hover); border-color: var(--primary); background: var(--blue-soft);
@@ -497,27 +496,27 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
   box-shadow: 0 8px 24px rgba(11, 13, 23, .13); color: var(--muted); font-size: var(--type-table);
   overflow: auto; overscroll-behavior: contain;
 }
-#page-tools:popover-open { flex-wrap: wrap; gap: 10px; }
+#page-tools:popover-open { flex-wrap: wrap; gap: 8px; }
 #page-tools[popover] > .inline-field, #page-tools[popover] > .toolbar { width: 100%; }
 #page-tools[popover] > .inline-field { display: grid; grid-template-columns: 4em minmax(0, 1fr); }
 #page-tools[popover] > .snapshot-filter { grid-template-columns: minmax(0, 1fr); }
 #page-tools[popover] > .inline-field :is(select, input) { width: 100%; min-width: 0; max-width: none; }
 #page-tools[popover] > .toolbar .button { flex: 1; }
 .plan-actions, #primary-actions { flex-wrap: nowrap; }
-#page-tools:not([popover]) .plan-actions { padding-left: 12px; border-left: 1px solid var(--border); }
-.plan-tool-icon { display: block; width: 15px; height: 15px; flex: 0 0 15px; }
+#page-tools:not([popover]) .plan-actions { padding-left: 8px; border-left: 1px solid var(--border); }
+.plan-tool-icon { display: block; width: 16px; height: 16px; flex: 0 0 16px; }
 
 .saved-view-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; padding: 0; flex: 0 1 auto; }
 .view-combobox {
   display: flex; align-items: stretch;
-  width: clamp(134px, 13vw, 192px); height: 32px;
-  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-control);
+  width: clamp(134px, 13vw, 192px); height: var(--control-height);
+  background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-control);
   overflow: hidden;
 }
 .view-combobox:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
 .view-combobox input#table-view-name {
   flex: 1 1 0; width: calc(100% - 28px); min-width: 0; min-height: 0;
-  padding: 3px 9px; border: 0; outline: none; box-shadow: none; font-size: var(--type-table);
+  padding: 3px 12px; border: 0; outline: none; box-shadow: none; font-size: var(--type-body);
 }
 .view-combobox select#saved-table-view {
   width: 28px; min-width: 28px; max-width: 28px; min-height: 0; padding: 0;
@@ -1030,8 +1029,6 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 @media screen and (max-width: 1280px) {
   .navigation-row { column-gap: 6px; }
   .navigation-row #source-dates { column-gap: 6px; }
-  .header-actions, #page-tools:not([popover]) { gap: 8px; }
-  #page-tools:not([popover]) .plan-actions { padding-left: 8px; }
 }
 
 @media (max-width: 800px) {
@@ -1052,17 +1049,15 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
   :root { --gutter: 12px; }
   .app-header { column-gap: 8px; }
   .navigation-row { padding-inline: var(--gutter); }
-  .header-meta { gap: 0; }
-  .header-actions:has(.scope-filters:not([hidden])) #tools-btn { padding-inline: 7px; }
+  .header-actions:has(.scope-filters:not([hidden])) #tools-btn { min-width: var(--control-height); padding-inline: 0; }
   .header-actions:has(.scope-filters:not([hidden])) #tools-btn span { display: none; }
   .annual-sheet.grid-editing { --plan-name-width: 232px; --plan-metric-width: 65px; }
   .grid-row-labels { grid-template-columns: 50px 1fr; }
   .grid-row-labels label:last-child { grid-column: 1 / -1; }
   .grid-row-labels.model-labels label { grid-column: auto; }
   .option-sheet { --plan-metric-width: 82px; }
-  .scope-filters { gap: 8px; }
   .scope-model-input { width: clamp(140px, 30vw, 190px); }
-  .scope-filters select { min-width: 82px; }
+  .scope-filters select { min-width: 98px; }
 
   .operation-log-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .operation-log-table, .operation-log-table tbody { display: block; }
@@ -1075,7 +1070,7 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 }
 
 @media (max-width: 640px) {
-  :root { --dashboard-gap: 12px; }
+  :root { --dashboard-gap: 12px; --control-height: 44px; }
 }
 
 @media (max-width: 600px) {
@@ -1100,7 +1095,7 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 }
 
 @media (max-width: 480px) {
-  .header-meta #refresh-btn { width: 36px; min-width: 36px; padding: 0; gap: 0; font-size: 0; justify-content: center; }
+  .header-meta #refresh-btn { width: var(--control-height); min-width: var(--control-height); padding: 0; gap: 0; font-size: 0; justify-content: center; }
   .header-actions, .scope-filters { width: 100%; }
   .scope-model-field { flex: 1 1 0; }
   .scope-model-input { flex: 1 1 auto; width: auto; min-width: 0; }
@@ -1109,8 +1104,8 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
   #primary-actions .button.small { padding-inline: 8px; }
   .header-actions:has([data-action="grid-save"]) .scope-filters { display: none; }
   .plan-actions .button.small { padding-inline: 6px; gap: 4px; }
-  .scope-filters .field select { width: 84px; }
-  .header-actions .inline-field select { padding-inline: 5px; }
+  .scope-filters .field select { width: 86px; padding-inline: 3px; }
+  .scope-model-input #scope-model-search { padding-inline: 4px; }
   .header-actions [popover] { padding: 10px; }
   .saved-view-strip { gap: 4px; }
   .saved-view-strip .tool-divider { display: none; }
@@ -1125,16 +1120,17 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
   .detail-table th, .detail-table td { padding: 9px 10px; }
   dialog { padding: 20px 16px; }
   .dialog-close { min-height: 40px; min-width: 40px; }
-  .dialog-actions .button { min-height: 42px; }
 }
 
-@media (max-width: 360px) {
+@media (max-width: 414px) {
+  .scope-model-input .scope-open { display: none; }
+  .header-actions { gap: 4px; }
+}
+
+@media (max-width: 370px) {
   .app-brand > strong { display: none; }
   .app-brand > .app-icon, .planhub-embedded .app-brand > .app-icon { display: block; }
-  .header-actions { gap: 4px; }
-  .scope-model-input .scope-open { display: none; }
-  .scope-model-input #scope-model-search { padding-inline: 4px; }
-  #primary-actions .button.small { padding-inline: 6px; }
+  #primary-actions .button.small { min-width: 44px; padding-inline: 6px; }
   .saved-view-strip .text-action { padding-inline: 3px; }
   .button.lock-toggle { padding-inline: 2px; gap: 3px; }
   .lock-toggle::before { box-sizing: border-box; flex-basis: 12px; width: 12px; height: 12px; }
@@ -1143,7 +1139,7 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 
 @media (pointer: coarse) {
   .header-meta #refresh-btn, .header-meta #dates-btn { min-height: 44px; min-width: 44px; }
-  .scope-filters select, .scope-model-input, .scope-model-list [role=option] { min-height: 42px; }
+  .scope-filters select, .scope-model-input, .scope-model-list [role=option] { min-height: 44px; }
   .scope-model-input button { min-height: 38px; min-width: 34px; }
   .catalog-scroll .button.small { min-height: 44px; min-width: 44px; }
 }
