@@ -149,6 +149,60 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual([legacy_scope[d]["plan"] for d in ("2026-11-15", "2026-11-22")], [100, 300])
         self.assertIsNone(weeks(brand="享界")["2026-11-29"]["plan"])
 
+    def test_annual_matching_uses_each_monthly_scope_before_scoring(self):
+        first = self.confirm()
+        first["committee"]["meeting_date"] = "2026-08-08"
+        self.store.save_grid_batch(first)
+        self.store.save_grid_batch(self.confirm(level=2, scope="models", models=[self.older_r7],
+                                                changes=[self.edit("r7-pro", 100)]))
+        self.now = datetime(2027, 1, 1, tzinfo=TZ)
+        quantities = {self.older_r7: 80, self.newer_r7: 70, self.s7: 5, self.s9: 75, self.parent_model: 30}
+        self.store.save_receipts({"scope": "model", "owner": "Test", "changes": [
+            {"model_key": key, "month": self.target, "quantity": quantity, "revision": 0, "status": "settled"}
+            for key, quantity in quantities.items()]})
+
+        report = self.store.annual_matching("2026")
+        self.assertEqual(report["months"], [f"2026-{m:02d}" for m in range(1, 13)])
+        rows = report["rows"]
+        self.assertEqual(rows[-1]["kind"], "total")
+        self.assertCountEqual([f'{r["brand"]}|{r["model"]}' for r in rows if r["kind"] == "model"], quantities)
+        self.assertCountEqual([r["brand"] for r in rows if r["kind"] == "brand"], ["智界", "享界", "问界"])
+        for row in rows:
+            with self.subTest(kind=row["kind"], brand=row["brand"], model=row["model"]):
+                monthly = self.store.matching(self.target, brand=row["brand"], model=row["model"])
+                self.assertEqual(row["scores"][:11], [None] * 11)
+                self.assertAlmostEqual(row["scores"][11], monthly["score"])
+                self.assertEqual(row["actuals"][11], monthly["actual"])
+        # A confirmed zero plan against positive receipts has a real zero score.
+        self.assertEqual(next(r["scores"][11] for r in rows if r["model"] == "S7 2026款"), 0)
+        weeks = {row["business_date"]: row["plans"][11] for row in report["weeks"]}
+        self.assertEqual(weeks["2026-08-09"], 245)  # Visible before the 14-week scoring window.
+        self.assertEqual(weeks["2026-11-15"], 265)
+
+    def test_annual_matching_cross_year_weeks_respect_scope_and_cutoff(self):
+        initial = self.store.save_grid_batch(self.confirm(scope="models", models=[self.older_r7]))["committee"]
+        self.now = datetime(2026, 11, 16, tzinfo=TZ)
+        revised = self.store.save_grid_batch(self.confirm(level=2, scope="models", models=[self.older_r7],
+            changes=[self.edit("r7-pro", 125, self.next_target)]))["committee"]
+        self.store.save_grid_batch(self.body(changes=[self.edit("r7-pro", 900, self.next_target)]))
+        self.now = datetime(2026, 11, 23, tzinfo=TZ)
+        report = self.store.annual_matching("2027", brand="智界", model="R7 2026款")
+        self.assertEqual([r["kind"] for r in report["rows"]], ["model", "brand", "total"])
+        self.assertEqual(report["rows"][-1]["scores"], [None] * 12)
+        monthly = self.store.matching(self.next_target, model="R7 2026款")
+        self.assertEqual(report["weeks"][0]["business_date"], monthly["rows"][0]["business_date"])
+        self.assertEqual(report["zero_weeks"][0], monthly["zero_week"])
+        weeks = {r["business_date"]: r for r in report["weeks"]}
+        self.assertIsNone(weeks["2026-11-08"]["plans"][0])
+        self.assertEqual(weeks["2026-11-15"]["plans"], [110] + [None] * 11)
+        self.assertEqual(weeks["2026-11-15"]["decision_ids"][0], [initial["id"]])
+        self.assertEqual(weeks["2026-11-22"]["plans"][0], 125)
+        self.assertEqual(weeks["2026-11-22"]["decision_ids"][0], [revised["id"]])
+        self.assertIsNone(weeks["2026-11-29"]["plans"][0])
+        # The selected model's confirmation cannot supply an entire brand.
+        brand = self.store.annual_matching("2027", brand="智界")
+        self.assertTrue(all(r["plans"][0] is None for r in brand["weeks"]))
+
     def test_backfilled_october_decision_uses_meeting_sunday_and_keeps_original_record(self):
         from sop.committee import save_meeting_date
 

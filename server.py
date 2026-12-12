@@ -460,8 +460,12 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 elif path == "/api/compare":
                     self._json(store.compare(query.get("left"), query.get("right")))
                 elif path == "/api/matching":
-                    self._json(store.matching(query.get("month", ""), query.get("brand", ""), query.get("model", ""),
-                                              query.get("product_id", ""), query.get("zero_week_date", "")))
+                    brand, model = query.get("brand", ""), query.get("model", "")
+                    if "year" in query:
+                        self._json(store.annual_matching(query["year"], brand, model))
+                    else:
+                        self._json(store.matching(query.get("month", ""), brand, model,
+                                                  query.get("product_id", ""), query.get("zero_week_date", "")))
                 elif path.startswith("/api/"):
                     self._json({"error": "接口不存在。"}, 404)
                 else:

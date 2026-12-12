@@ -71,12 +71,15 @@ class ReleaseSmokeTest(unittest.TestCase):
                     launch_log = (root / "launch.log").read_text(encoding="utf-8")
                     self.assertIn("SOP管理已就绪", launch_log)
                     html = request("").decode()
-                    for module in ("plan-excel.js", "option-split.js", "history.js", "operation-log.js", "product-scope.js", "history-reconcile.css", "app.js"):
+                    for module in ("plan-excel.js", "option-split.js", "history.js", "operation-log.js", "product-scope.js", "matching.js", "history-reconcile.css", "app.js"):
                         self.assertIn(module, html)
                         self.assertEqual(request(module), (release / "web" / module).read_bytes())
                     state = json.loads(request("api/state"))
                     item = next(p for p in state["products"] if p["id"] == "fixture")
                     month = state["current_month"]
+                    report = json.loads(request("api/matching?year=" + month[:4]))
+                    self.assertEqual(report["months"][int(month[5:]) - 1], month)
+                    self.assertEqual(report["rows"][-1]["kind"], "total")
                     rows = [["车型汇总", item["brand"], item["model"], "", "SOP计划量", None, ""],
                             ["版本明细", item["brand"], item["model"], item["version"], "SOP计划量", None, ""]]
                     body = {"schema_version": 1, "current_month": month, "months": [month], "include_versions": True,

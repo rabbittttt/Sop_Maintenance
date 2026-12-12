@@ -213,10 +213,13 @@ def capture(store, request, before, sales, owner, recorded_at, *, operation_id):
     return {"id": decision_id, **metadata}
 
 
-def matching_plans(store, month, products, cutoffs):
-    """Use the latest meeting held by each elapsed Sunday, including backfilled dates."""
-    keys = {_model_key(p) for p in products}
-    keys_by_id = {p["id"]: _model_key(p) for p in products}
+def matching_history(store, products_by_month, cutoffs):
+    """Resolve each model/month once per elapsed Sunday, including backfilled dates."""
+    if not cutoffs:
+        return {}
+    keys_by_id = {month: {p["id"]: _model_key(p) for p in products}
+                  for month, products in products_by_month.items()}
+    keys = {month: set(mapping.values()) for month, mapping in keys_by_id.items()}
 
     @lru_cache(maxsize=1)
     def frozen(decision_id):
@@ -224,31 +227,44 @@ def matching_plans(store, month, products, cutoffs):
         payload = json.loads(row["payload"])
         return _model_groups(payload)
 
-    latest = {}
+    latest = {month: {} for month in products_by_month}
     history = iter(store.db.execute("""
-        SELECT d.id, t.effective_day, a.model_key, a.sop FROM committee_amounts a
+        SELECT d.id, t.effective_day, a.month, a.model_key, a.sop FROM committee_amounts a
         JOIN committee_decisions d ON d.id=a.decision_id
         JOIN committee_dates t ON t.id=d.id
-        WHERE a.month=? AND t.effective_day < ? ORDER BY t.effective_day, d.recorded_at, d.id
-    """, (month, max(cutoffs, default="")[:10])))
+        WHERE a.month BETWEEN ? AND ? AND t.effective_day < ?
+        ORDER BY t.effective_day, d.recorded_at, d.id
+    """, (min(products_by_month), max(products_by_month), cutoffs[-1][:10])))
     row = next(history, None)
     weeks = {}
     for cutoff in cutoffs:
         while row and row["effective_day"] < cutoff[:10]:
-            key = row["model_key"]
-            if key not in keys:
+            month, key = row["month"], row["model_key"]
+            if keys.get(month) and key not in keys[month]:
                 # A catalog rename retains the product IDs frozen at confirmation.
                 groups = frozen(row["id"])
-                renamed = {keys_by_id[p["id"]] for p in groups.get(key, []) if p["id"] in keys_by_id}
+                mapping = keys_by_id[month]
+                renamed = {mapping[p["id"]] for p in groups.get(key, []) if p["id"] in mapping}
                 key = renamed.pop() if len(renamed) == 1 else None
-            if key in keys:
-                latest[key] = (row["sop"], row["id"])
+            if key in keys.get(month, ()):
+                latest[month][key] = (row["sop"], row["id"])
             row = next(history, None)
-        sources = sorted({decision for _, decision in latest.values()})
-        complete = keys == latest.keys() and all(value is not None for value, _ in latest.values())
-        weeks[cutoff] = (sum(value for value, _ in latest.values()) if complete else None, sources,
-                         "missing_plan" if keys == latest.keys() else "missing_decision")
+        weeks[cutoff] = {month: values.copy() for month, values in latest.items()}
     return weeks
+
+
+def matching_total(history, cutoff, month, keys):
+    """A partial committee scope must never be published as a total."""
+    if cutoff not in history:
+        return None, [], "future"
+    latest = history[cutoff][month]
+    amounts = [latest[key] for key in keys if key in latest]
+    sources = sorted({decision for _, decision in amounts})
+    if not keys or len(amounts) != len(keys):
+        return None, sources, "missing_decision"
+    if any(value is None for value, _ in amounts):
+        return None, sources, "missing_plan"
+    return sum(value for value, _ in amounts), sources, "complete"
 
 
 def state(store, current_period, base_revision, months):

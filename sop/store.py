@@ -1346,72 +1346,149 @@ class SOPStore:
             raise ValidationError("0 周锚点必须为周日。")
         return anchor
 
+    def _matching_products(self, months, brand, model, product_id=""):
+        from .committee import _model_key
+        from .receipt_actuals import actuals, applies
+
+        sales = self.read_sales()
+        existing = {(pid, month) for pid, month in self.db.execute("""
+            SELECT product_id, month FROM plans WHERE month BETWEEN ? AND ? AND (forecast IS NOT NULL OR sop IS NOT NULL)
+            UNION SELECT product_id, month FROM receipts WHERE month BETWEEN ? AND ?
+        """, (months[0], months[-1], months[0], months[-1]))}
+        selection = sales["products"]
+        member_products = sales.get("generation_members", {}).get("products", [])
+        if product_id:
+            chosen = next((p for p in selection + member_products if p["id"] == product_id), None)
+            if not chosen or (brand and brand != chosen["brand"]) or (model and model != chosen["model"]):
+                raise ValidationError("没有符合筛选条件的车型。")
+            brand, model = chosen["brand"], chosen["model"]
+            if chosen.get("parent_generation"):
+                selection = member_products
+        if model and not any(p.get("model") == model for p in selection):
+            selection = member_products
+        selection = [p for p in selection if (not brand or p.get("brand") == brand)
+                     and (not model or p.get("model") == model)]
+        amounts = actuals(self, sales, months[0] if len(months) == 1 else None)
+        products = {month: [p for p in selection if applies(p, month) or (p["id"], month) in existing
+                            or (_model_key(p), month) in amounts] for month in months}
+        return products, amounts
+
+    def _matching_zero(self, month, configured):
+        if configured == "month_week_majority":
+            return week_zero_for_month(month)
+        if configured == "previous_sunday":
+            return sunday_before(month)
+        return self._validate_sunday(configured)
+
+    @staticmethod
+    def _matching_result(month, products, zero, amounts, history, now):
+        from .committee import _model_key, matching_total
+        from .receipt_actuals import combined
+
+        keys = {_model_key(p) for p in products}
+        actual_record = combined([amounts.get((key, month)) for key in keys])
+        actual = actual_record["quantity"]
+        current_month = now.astimezone(TZ).strftime("%Y-%m")
+        actual_status = ("missing" if actual is None else "pending" if actual_record["status"] == "pending"
+                         else "in_progress" if month >= current_month else "settled")
+        days = [(week, zero - timedelta(weeks=week)) for week in range(13, -1, -1)]
+        rows = []
+        for week, day in days:
+            cutoff = cutoff_for(day)
+            plan, decision_ids, status = matching_total(history, stamp(cutoff), month, keys)
+            match = None
+            if plan is not None:
+                if actual_status != "settled":
+                    status = actual_status
+                elif actual == 0 and plan == 0:
+                    status = "undefined_zero"
+                else:
+                    match = min(plan, actual) / max(plan, actual) * 100
+                    status = "complete"
+            rows.append({"week": week, "business_date": day.isoformat(), "cutoff_at": stamp(cutoff),
+                         "snapshot_id": None, "decision_ids": decision_ids, "plan": plan, "actual": actual,
+                         "match": match, "weight": WEIGHTS[week],
+                         "contribution": match * WEIGHTS[week] if match is not None else None, "status": status})
+        complete = sum(r["plan"] is not None for r in rows)
+        scored = sum(r["status"] == "complete" for r in rows)
+        official = scored == 14 and actual_status == "settled"
+        return {"month": month, "zero_week": zero.isoformat(), "actual": actual, "actual_status": actual_status,
+                "actual_source": actual_record["source"],
+                "complete_weeks": complete, "scored_weeks": scored,
+                "score": sum(r["contribution"] for r in rows) if official else None,
+                "status": "official" if official else "incomplete", "rows": rows,
+                "product_count": len(products), "weight_total": sum(WEIGHTS.values()),
+                "formula": "min(actual, committee_plan) / max(actual, committee_plan) * 100", "official": official}
+
     def matching(self, month, brand="", model="", product_id="", zero_week_date=""):
-        from .committee import _model_key, matching_plans
-        from .receipt_actuals import actuals, combined
+        from .committee import matching_history
 
         validate_month(month)
         with self.lock:
-            sales = self.read_sales()
-            existing_ids = {row["product_id"] for row in self.db.execute("SELECT product_id FROM plans WHERE month=? AND (forecast IS NOT NULL OR sop IS NOT NULL) UNION SELECT product_id FROM receipts WHERE month=?", (month, month))}
-            selection = sales["products"]
-            member_products = sales.get("generation_members", {}).get("products", [])
-            if product_id:
-                chosen = next((p for p in selection + member_products if p["id"] == product_id), None)
-                if not chosen or (brand and brand != chosen["brand"]) or (model and model != chosen["model"]):
-                    raise ValidationError("没有符合筛选条件的车型。")
-                brand, model = chosen["brand"], chosen["model"]
-                if chosen.get("parent_generation"):
-                    selection = member_products
-            if model and not any(p.get("model") == model for p in selection):
-                selection = member_products
-            amounts = actuals(self, sales, month)
-            products = [p for p in selection if (not brand or p.get("brand") == brand)
-                        and (not model or p.get("model") == model)
-                        and ((_model_key(p), month) in amounts or p["id"] in existing_ids or ((not p.get("start_month") or month >= p["start_month"])
-                             and (not p.get("end_month") or month <= p["end_month"])))]
-            if not products:
+            products, amounts = self._matching_products([month], brand, model, product_id)
+            if not products[month]:
                 raise ValidationError("没有符合筛选条件的产品。")
             configured = zero_week_date or self.settings().get("zero_week_anchor", "month_week_majority")
-            if configured == "month_week_majority":
-                zero = week_zero_for_month(month)
-            elif configured == "previous_sunday":
-                zero = sunday_before(month)
-            else:
-                zero = self._validate_sunday(configured)
-            actual_record = combined([amounts.get((k, month)) for k in {_model_key(p) for p in products}])
-            actual = actual_record["quantity"]
-            current_month = self.clock().astimezone(TZ).strftime("%Y-%m")
-            actual_status = ("missing" if actual is None else "pending" if actual_record["status"] == "pending"
-                             else "in_progress" if month >= current_month else "settled")
-            days = [(week, zero - timedelta(weeks=week)) for week in range(13, -1, -1)]
+            zero = self._matching_zero(month, configured)
             now = self.clock()
-            cutoffs = [stamp(cutoff_for(day)) for _, day in days if cutoff_for(day) <= now]
-            confirmed = matching_plans(self, month, products, cutoffs)
-            rows = []
-            for week, day in days:
-                cutoff = cutoff_for(day)
-                plan, decision_ids, status = confirmed.get(stamp(cutoff), (None, [], "future"))
-                match = None
-                if plan is not None:
-                    if actual_status != "settled":
-                        status = actual_status
-                    elif actual == 0 and plan == 0:
-                        status = "undefined_zero"
-                    else:
-                        match = min(plan, actual) / max(plan, actual) * 100
-                        status = "complete"
-                rows.append({"week": week, "business_date": day.isoformat(), "cutoff_at": stamp(cutoff),
-                             "snapshot_id": None, "decision_ids": decision_ids, "plan": plan, "actual": actual,
-                             "match": match, "weight": WEIGHTS[week],
-                             "contribution": match * WEIGHTS[week] if match is not None else None, "status": status})
-            complete = sum(r["plan"] is not None for r in rows)
-            scored = sum(r["status"] == "complete" for r in rows)
-            official = scored == 14 and actual_status == "settled"
-            return {"month": month, "zero_week": zero.isoformat(), "actual": actual, "actual_status": actual_status,
-                    "actual_source": actual_record["source"],
-                    "complete_weeks": complete, "scored_weeks": scored,
-                    "score": sum(r["contribution"] for r in rows) if official else None,
-                    "status": "official" if official else "incomplete", "rows": rows,
-                    "product_count": len(products), "weight_total": sum(WEIGHTS.values()),
-                    "formula": "min(actual, committee_plan) / max(actual, committee_plan) * 100", "official": official}
+            cutoffs = [cutoff_for(zero - timedelta(weeks=week)) for week in range(13, -1, -1)]
+            history = matching_history(self, products, [stamp(t) for t in cutoffs if t <= now])
+            return self._matching_result(month, products[month], zero, amounts, history, now)
+
+    def annual_matching(self, year, brand="", model=""):
+        """Use one ledger read and one committee timeline for all models and months."""
+        from .committee import _model_key, matching_history, matching_total
+
+        if not isinstance(year, str) or not re.fullmatch(r"(?:19|20|21)[0-9]{2}", year):
+            raise ValidationError("年份必须是 1900 至 2199 的四位年份。")
+        months = [f"{year}-{m:02d}" for m in range(1, 13)]
+        with self.lock:
+            products, amounts = self._matching_products(months, brand, model)
+            anchor = self.settings().get("zero_week_anchor", "month_week_majority")
+            zeros = [self._matching_zero(month, anchor) for month in months]
+            start = min(zeros) - timedelta(weeks=13)
+            days = [start + timedelta(days=d) for d in range(0, (max(zeros) - start).days + 1, 7)]
+            now = self.clock()
+            cutoffs = [stamp(cutoff_for(day)) for day in days if cutoff_for(day) <= now]
+            history = matching_history(self, products, cutoffs)
+
+        # Each subtotal uses the models applicable in that month, never a mean of model scores.
+        groups = defaultdict(lambda: defaultdict(list))
+        for month, items in products.items():
+            for p in items:
+                groups["model", p["brand"], p["model"]][month].append(p)
+                groups["brand", p["brand"], ""][month].append(p)
+                groups["total", "", ""][month].append(p)
+
+        def row_order(key):
+            kind, name, label = key
+            return kind == "total", brand_order_key(name), kind == "brand", label
+
+        rows = []
+        for kind, name, label in sorted(groups, key=row_order):
+            selected = groups[kind, name, label]
+            scores, statuses, actuals = [], [], []
+            for month, zero in zip(months, zeros):
+                if month not in selected:
+                    scores.append(None)
+                    statuses.append("inactive")
+                    actuals.append(None)
+                    continue
+                detail = self._matching_result(month, selected[month], zero, amounts, history, now)
+                scores.append(detail["score"])
+                actuals.append(detail["actual"])
+                statuses.append(next((r["status"] for r in reversed(detail["rows"])
+                                      if r["status"] != "complete"), "official"))
+            rows.append({"kind": kind, "brand": name, "model": label, "scores": scores,
+                         "statuses": statuses, "actuals": actuals})
+
+        # The matrix includes elapsed Sundays outside each individual 14-week scoring window.
+        keys = {month: {_model_key(p) for p in items} for month, items in products.items()}
+        weeks = []
+        for day in days:
+            cutoff = stamp(cutoff_for(day))
+            totals = [matching_total(history, cutoff, month, keys[month]) for month in months]
+            weeks.append({"business_date": day.isoformat(), "plans": [item[0] for item in totals],
+                          "decision_ids": [item[1] for item in totals]})
+        return {"year": year, "months": months, "zero_weeks": [d.isoformat() for d in zeros],
+                "rows": rows, "weeks": weeks}

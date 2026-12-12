@@ -53,6 +53,26 @@ function fixture(mode='detail') {
   return data;
 }
 
+function matchingFixture(params) {
+  const year=params.get('year');
+  const sunday=i=>new Date(Date.UTC(2025,9,5+7*i)).toISOString().slice(0,10);
+  if(!year) return {score:95,actual:95,actual_status:'settled',complete_weeks:14,
+    rows:Array.from({length:14},(_,i)=>({week:13-i,business_date:sunday(i+4),decision_ids:[7],
+      plan:100,actual:95,match:95,status:'complete',weight:1/14,contribution:95/14}))};
+  const months=Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0'));
+  if(year!=='2026')return {year,months,rows:[],weeks:[]};
+  const row=(kind,brand='',model='')=>({kind,brand,model,scores:[0,95,...Array(10).fill(null)],
+    actuals:[0,95,...Array(10).fill(null)],statuses:months.map((_,i)=>i<2?'official':'missing')});
+  const rows=[['智界','R7 2026款'],['享界','S9 2026款']]
+    .filter(([b,m])=>(!params.get('brand')||params.get('brand')===b)&&(!params.get('model')||params.get('model')===m))
+    .flatMap(([b,m])=>[row('model',b,m),row('brand',b)]);
+  rows.push(row('total'));
+  const zero_weeks=months.map((_,i)=>sunday(13+Math.round(i*4.35)));
+  const weeks=Array.from({length:62},(_,i)=>({business_date:sunday(i),plans:[100,100,...Array(10).fill(null)],
+    decision_ids:months.map((_,j)=>j<2?[7]:[])}));
+  return {year,months,rows,zero_weeks,weeks};
+}
+
 async function checkSnapshotComparison(page) {
   await page.locator('[data-snapshot="2"]').click();
   await page.locator('#snapshot-detail h2').filter({hasText:'测试快照2'}).waitFor();
@@ -109,7 +129,10 @@ async function checkModuleControls(page) {
   const matchScope=new URL((await initial).url()).searchParams;
   assert.equal(matchScope.get('brand'),'智界');
   assert.equal(matchScope.get('model'),'R7 2026款');
-  await page.locator('#match-month').waitFor();
+  assert.equal(matchScope.get('year'),'2026');
+  assert.equal(matchScope.has('month'),false);
+  await page.locator('.match-scores').waitFor();
+  assert.equal(await page.locator('.match-weeks tbody .match-first').innerText(),'R7 2026款');
   await model.fill('Pro');
   assert.equal(await scope.locator('#scope-model-list').getByRole('option').count(),0);
   assert.equal(await page.locator('#match-product').count(),0);
@@ -140,17 +163,56 @@ async function checkModuleControls(page) {
   await model.press('Escape');
 }
 
+async function checkAnnualMatching(page) {
+  const download=async selector=>{
+    const [file]=await Promise.all([page.waitForEvent('download'),page.locator(selector).click()]);
+    return fs.readFile(await file.path(),'utf8');
+  };
+  await page.locator('[data-page="matching"]').click();
+  for(const width of [1440,390]) {
+    await page.setViewportSize({width,height:812});
+    const scores=page.locator('.match-scores'), weeks=page.locator('.match-weeks');
+    await scores.waitFor();
+    assert.equal(await page.locator('main input[type="month"]').count(),0);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.deepEqual(await scores.locator('thead th').allTextContents(),
+      ['品牌','产品',...Array.from({length:12},(_,i)=>i+1+'月'),'合计']);
+    assert.equal(await scores.locator('.match-total .match-sum').innerText(),'47.5%');
+    assert.equal(await weeks.locator('tbody .match-second').first().innerText(),'2025/09/29');
+    assert.equal(await weeks.locator('td.match-window').count(),12*14);
+    assert.equal(await weeks.locator('tr').nth(1).locator('[data-match-decision="7"]').count(),1);
+    await page.getByRole('button',{name:'下一年'}).click();
+    await page.getByText('2027年',{exact:true}).waitFor();
+    assert.equal(await page.locator('[data-action="export-match-year"]').isDisabled(),true);
+    await page.getByRole('button',{name:'上一年'}).click();
+    await scores.waitFor();
+    if(width===1440)assert.match(await download('[data-action="export-match-year"]'),/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29/);
+    for(const [kind,model] of [['brand',''],['model','S9 2026款']]) {
+      const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
+      await scores.locator('.match-'+kind).filter({hasText:'享界'}).locator('[data-month="2026-02"]').click();
+      assert.deepEqual(Object.fromEntries(new URL((await request).url()).searchParams),{month:'2026-02',brand:'享界',model});
+      await page.locator('.match-detail').waitFor();
+      assert.equal(await page.locator('.match-detail tbody tr').count(),14);
+      if(model) {
+        if(width===1440)assert.match(await download('[data-action="export-match"]'),/计委结论编号[\s\S]+实际入库量/);
+        await page.locator('dialog [data-action="edit-receipts"]').click();
+        assert.equal(await page.locator('#receipt-month').inputValue(),'2026-02');
+        assert.equal(await page.locator('#receipt-product').inputValue(),'享界|S9 2026款');
+      }
+      await page.getByRole('dialog').press('Escape');
+    }
+  }
+}
+
 async function checkStickyHeaders(page, state) {
   for(let i=0;i<20;i++) {
     const model='R'+(10+i);
     state.products.push({...state.products[0],id:'scroll-'+i,model,catalog_model:model,generation:'智界 '+model});
   }
-  const rows=Array.from({length:14},(_,i)=>({week:13-i,business_date:'2026-10-25',decision_ids:[i+1],weight:0.1,plan:100,actual:95}));
-  await page.route(origin+'/api/matching**',route=>route.fulfill({json:{rows,actual:95}}));
   await page.goto(origin+'/');
   for(const width of [1440,390]) {
     await page.setViewportSize({width,height:760});
-    for(const [key,selector] of [['matching','.detail-table'],['planning','.plan-table'],['option-split','.option-sheet .plan-table']]) {
+    for(const [key,selector] of [['matching','.match-weeks'],['planning','.plan-table'],['option-split','.option-sheet .plan-table']]) {
       await page.locator('[data-page="'+key+'"]').click();
       const table=page.locator('#app '+selector).first();
       await table.waitFor();
@@ -207,7 +269,7 @@ async function main() {
           is_vehicle_option:true,source_cell:'R7'
         }]
       }});
-      if(url.pathname==='/api/matching')return route.fulfill({json:{rows:[],actual:null}});
+      if(url.pathname==='/api/matching')return route.fulfill({json:matchingFixture(url.searchParams)});
       if(url.pathname==='/api/reconcile')return route.fulfill({json:{rounds:[],snapshots:[],current_month:state.current_month}});
       if(url.pathname==='/api/reconcile/workspace')return route.fulfill({json:{id:'workspace',months:[],sources:[],records:[],targets:[],metrics:{},result:{groups:[],issues:[]}}});
       if(url.pathname==='/api/backups/status')return route.fulfill({json:{ready:3,total:3}});
@@ -357,6 +419,12 @@ async function main() {
       return;
     }
     await page.goto(origin+'/');
+    if(process.argv.includes('--check-annual-matching')){
+      await checkAnnualMatching(page);
+      assert.deepEqual(errors,[]);
+      console.log('PASS: desktop and narrow annual matching, weekly matrix, monthly drill-down, receipt defaults and CSV exports.');
+      return;
+    }
     if(process.argv.includes('--check-history-sop')){
       for(const width of [1440,390]){
         state=fixture();
