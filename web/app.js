@@ -1595,6 +1595,7 @@ document.addEventListener('click',async e=>{
     if(el.dataset.page){
       const previousPage=page;
       page=el.dataset.page;
+      if(page!==previousPage)document.scrollingElement?.scrollTo(0,0);
       clearTimeout(scopeRefreshTimer);
       if(productScopeControl)productScopeControl.close();
       if(page==='planning'&&previousPage!=='planning'&&!brandIncluded(brand,showWenjie,showShangjie))setOptionalBrandVisibility(brand,true);

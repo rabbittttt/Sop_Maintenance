@@ -44,6 +44,7 @@ function scopeValue() {
 
 function applyScopeChoice(choice) {
   clearTimeout(scopeRefreshTimer);
+  if (page === 'planning') document.scrollingElement?.scrollTo(0, 0);
   brand = choice.brand;
   model = choice.model;
   query = page === 'planning' ? choice.version || '' : '';
@@ -120,8 +121,10 @@ function mountProductScope(host) {
     const targetPage = page;
     scopeRefreshTimer = setTimeout(() => {
       if (page !== targetPage || gridDraft) return;
-      if (page === 'planning') planning();
-      else if (optionMix) optionPageRender();
+      if (page === 'planning') {
+        document.scrollingElement?.scrollTo(0, 0);
+        planning();
+      } else if (optionMix) optionPageRender();
     },150);
   };
   input.onkeydown = e => {
