@@ -9,17 +9,17 @@
     <link rel="icon" href="favicon.ico?v=sop-4" type="image/x-icon">
     <link rel="icon" href="sop-icon-32.png?v=sop-4" type="image/png" sizes="32x32">
     <link rel="apple-touch-icon" href="apple-touch-icon.png?v=sop-4">
-    <link rel="stylesheet" href="styles.css?v=annual-match-1">
-    <link rel="stylesheet" href="history-reconcile.css?v=rec-header-2">
+    <link rel="stylesheet" href="styles.css?v=header-tools-1">
+    <link rel="stylesheet" href="history-reconcile.css?v=header-tools-1">
     <meta name="sop-parent-origin" content="">
     <script src="frame-account.js?v=workbench-3"></script>
     <script src="plan-excel.js?v=catalog-retirement-1" defer></script>
-    <script src="history.js?v=ui-polish-1" defer></script>
-    <script src="option-split.js?v=period-scroll-1" defer></script>
-    <script src="operation-log.js?v=ui-polish-1" defer></script>
+    <script src="history.js?v=header-tools-1" defer></script>
+    <script src="option-split.js?v=header-tools-1" defer></script>
+    <script src="operation-log.js?v=header-tools-1" defer></script>
     <script src="product-scope.js?v=plan-scroll-1" defer></script>
-    <script src="matching.js?v=annual-match-1" defer></script>
-    <script src="app.js?v=annual-match-1" defer></script>
+    <script src="matching.js?v=header-tools-1" defer></script>
+    <script src="app.js?v=header-tools-1" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#app">跳转至主要内容</a>
@@ -38,6 +38,12 @@
         <div class="header-actions">
           <strong id="page-title" class="visually-hidden">SOP计划</strong>
           <div id="scope-filters" class="scope-filters" hidden></div>
+          <button type="button" id="tools-btn" class="button" popovertarget="page-tools" aria-label="筛选与操作" title="筛选与操作" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg><span>筛选</span>
+          </button>
+          <div id="page-tools"></div>
+          <div id="primary-actions" class="toolbar"></div>
+          <div id="plan-options" popover></div>
         </div>
         <div class="navigation-row">
           <nav class="top-nav" aria-label="看板导航">

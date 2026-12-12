@@ -112,32 +112,34 @@ async function matchingPage() {
   const request = ++activeRequest;
   const params = new URLSearchParams({year:matchYear,brand,model});
   const host = $('#app');
+  const tools = $('#page-tools');
+  for (const button of tools.querySelectorAll('button')) button.disabled = true;
   host.innerHTML = '<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><strong>正在读取匹配率</strong></div>';
   let report;
   try {
     report = await api('/api/matching?'+params);
   } catch(error) {
     if (request !== activeRequest || page !== 'matching') return;
+    clearPageTools();
     host.innerHTML = `<div class="empty-state" role="alert">${esc(error.message)} ${button('重新读取','retry-matching')}</div>`;
     $('[data-action="retry-matching"]').onclick = matchingPage;
     return;
   }
   if (request !== activeRequest || page !== 'matching') return;
   const empty = !report.rows.length;
-  host.innerHTML = pageHeading('matching') + `<section class="card match-report">
-    <div class="panel-head"><div class="toolbar"><h2>车型匹配率</h2>
-      <div class="match-year"><button type="button" data-year-step="-1" aria-label="上一年" ${matchYear==='1900'?'disabled':''}>‹</button>
-        <strong>${matchYear}年</strong><button type="button" data-year-step="1" aria-label="下一年" ${matchYear==='2199'?'disabled':''}>›</button></div></div>
-      <div class="toolbar">${button('导出年度报表','export-match-year','secondary small',empty?'disabled':'')}${button('维护入库实绩','edit-receipts','primary small')}</div></div>
+  tools.innerHTML = `<div class="match-year"><button type="button" data-year-step="-1" aria-label="上一年" ${matchYear==='1900'?'disabled':''}>‹</button>
+      <strong>${matchYear}年</strong><button type="button" data-year-step="1" aria-label="下一年" ${matchYear==='2199'?'disabled':''}>›</button></div>
+    <div class="toolbar">${button('导出年度报表','export-match-year','secondary small',empty?'disabled':'')}${button('维护入库实绩','edit-receipts','primary small')}</div>`;
+  host.innerHTML = pageHeading('matching') + `<section class="card match-report" aria-label="车型匹配率">
     ${empty ? '<div class="empty-state">该年度暂无适用车型</div>' : matchScoreTable(report)}
     </section>${empty ? '' : `<section class="card match-report"><div class="panel-head"><h2>周度计委确认量（辆）</h2>
       <span class="match-key">14周计分区间</span></div>${matchWeekTable(report)}</section>`}`;
-  for (const control of $$('[data-year-step]',host)) control.onclick = async ()=>{
+  for (const control of $$('[data-year-step]',tools)) control.onclick = async ()=>{
     matchYear = String(Number(matchYear)+Number(control.dataset.yearStep));
     await matchingPage();
     if (page === 'matching') $(`[data-year-step="${control.dataset.yearStep}"]`)?.focus({preventScroll:true});
   };
-  $('[data-action="export-match-year"]',host).onclick = ()=>exportMatchingYear(report);
+  $('[data-action="export-match-year"]',tools).onclick = ()=>exportMatchingYear(report);
   const scores = $('.match-scores',host);
   if (scores) scores.onclick = event=>{
     const cell = event.target.closest('[data-match-row]');

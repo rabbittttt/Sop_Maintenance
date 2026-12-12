@@ -62,9 +62,11 @@ async function operationLogPage({background=false}={}) {
   let filter = $('#operation-log-filter');
   if (!filter) {
     operationLogCursors = [''];
-    $('#app').innerHTML = pageHeading() + `<section class="card operation-log-card" aria-label="操作记录"><div class="operation-log-toolbar"><label class="field inline-field">业务类型
+    $('#page-tools').innerHTML = `<span id="operation-log-page-count" class="muted"></span>
+      <label class="field inline-field">业务类型
       <select id="operation-log-filter">${operationLogEntities.map(([id, label]) => opt(id, label, '')).join('')}</select>
-      </label><label class="field inline-field">筛选<input id="operation-log-search" type="search" placeholder="账号、车型或变更内容"></label><span id="operation-log-page-count" class="muted"></span></div><div id="operation-log-results"></div></section>`;
+      </label><label class="field inline-field">筛选<input id="operation-log-search" type="search" placeholder="账号、车型或变更内容"></label>`;
+    $('#app').innerHTML = pageHeading() + '<section class="card operation-log-card" aria-label="操作记录"><div id="operation-log-results"></div></section>';
     filter = $('#operation-log-filter');
     filter.onchange = () => {
       operationLogCursors = [''];

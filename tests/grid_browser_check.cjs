@@ -101,10 +101,27 @@ async function checkModuleControls(page) {
   const scope=header.locator('#scope-filters');
   const brand=scope.locator('#brand-filter');
   const model=scope.locator('#scope-model-search');
-  const capture=async name=>{
+  const capture=async (name,selector)=>{
+    const tools=header.locator('#page-tools');
+    await tools.locator(selector).first().waitFor();
+    assert.equal(await page.locator('#app '+selector).count(),0);
+    const gap=await page.evaluate(()=>{
+      const content=document.querySelector('#app > :not(.visually-hidden)');
+      return content.getBoundingClientRect().top-document.querySelector('.app-header').getBoundingClientRect().bottom;
+    });
+    assert.ok(gap>=0 && gap<=18,name+' starts directly below the navigation');
     await page.screenshot({path:path.join(out,'controls-'+name+'.png')});
     await page.setViewportSize({width:375,height:812});
+    await header.locator('#tools-btn').click();
+    await tools.locator(selector).first().waitFor();
+    assert.ok(await tools.evaluate(el=>el.scrollWidth<=el.clientWidth),name+' controls fit the popover');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' should fit a phone viewport');
+    if(name==='planning'||name==='option'){
+      await tools.locator(selector).selectOption('annual');
+      await tools.locator(name==='planning'?'#year-filter':'#option-year').waitFor();
+      await tools.locator(selector).selectOption('rolling');
+    }
+    await page.keyboard.press('Escape');
     await page.setViewportSize({width:1440,height:1000});
   };
   await scope.waitFor();
@@ -114,14 +131,14 @@ async function checkModuleControls(page) {
   assert.equal(await page.locator('[data-version="a"]').count(),0);
   await model.fill('R7');
   await scope.locator('#scope-model-list').getByRole('option').filter({hasText:'R7 2026款'}).first().click();
-  await capture('planning');
+  await capture('planning','#range-filter');
 
   await tab('选配拆分').click();
   await page.locator('.option-model-row').first().waitFor();
   assert.equal(await brand.inputValue(),'智界');
   assert.match(await model.inputValue(),/R7 2026款/);
   assert.deepEqual(await page.locator('.option-model-row').evaluateAll(rows=>rows.map(r=>r.dataset.optionGeneration)),['智界 R7 2026款']);
-  await capture('option');
+  await capture('option','#option-range');
 
   const matchRequest=()=>page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
   const initial=matchRequest();
@@ -138,21 +155,39 @@ async function checkModuleControls(page) {
   assert.equal(await page.locator('#match-product').count(),0);
   assert.equal(matchScope.has('product_id'),false);
   await model.press('Escape');
-  await capture('matching');
+  await capture('matching','.match-year');
 
   await tab('资料对账').click();
+  await page.locator('.rec-more > summary').click();
   for(const name of ['资料导入','指标维护','导出 Excel','保存当前对账批次'])
     await page.locator('main').getByRole('button',{name,exact:true}).waitFor();
+  await page.locator('.rec-more > summary').click();
   await page.getByRole('checkbox',{name:'仅看异常'}).waitFor();
   assert.equal(await scope.isVisible(),false);
-  await capture('reconcile');
+  await capture('reconcile','[data-rec-change="result-month"]');
+  await header.getByRole('checkbox',{name:'仅看异常'}).check();
+  assert.ok(await header.getByRole('checkbox',{name:'仅看异常'}).isChecked());
+  await page.locator('#rec-tab-sources').click();
+  assert.equal(await header.locator('[data-rec-change="result-month"]').count(),0);
+  await header.locator('[data-rec-change="report"]').waitFor();
 
   await tab('历史快照').click();
   await page.getByRole('button',{name:'保存临时计划快照',exact:true}).waitFor();
   assert.equal(await scope.isVisible(),false);
   assert.equal(await page.locator('#snapshot-left').isVisible(),false);
-  await capture('history');
+  await capture('history','#snapshot-filter');
+  await header.locator('#snapshot-filter').fill('快照2');
+  assert.equal(await page.locator('[data-snapshot]:visible').count(),1);
+  await header.locator('#snapshot-filter').clear();
   await checkSnapshotComparison(page);
+
+  await tab('操作记录').click();
+  await page.locator('.operation-log-table').waitFor();
+  await capture('operations','#operation-log-search');
+  await header.locator('#operation-log-search').fill('无匹配的操作');
+  assert.equal(await page.locator('.operation-log-table tbody tr:visible').count(),0);
+  await header.locator('#operation-log-search').clear();
+  assert.equal(await page.locator('.operation-log-table tbody tr:visible').count(),1);
 
   await tab('SOP计划').click();
   await brand.waitFor();
@@ -181,11 +216,13 @@ async function checkAnnualMatching(page) {
     assert.equal(await weeks.locator('tbody .match-second').first().innerText(),'2025/09/29');
     assert.equal(await weeks.locator('td.match-window').count(),12*14);
     assert.equal(await weeks.locator('tr').nth(1).locator('[data-match-decision="7"]').count(),1);
+    if(width===390)await page.locator('#tools-btn').click();
     await page.getByRole('button',{name:'下一年'}).click();
     await page.getByText('2027年',{exact:true}).waitFor();
     assert.equal(await page.locator('[data-action="export-match-year"]').isDisabled(),true);
     await page.getByRole('button',{name:'上一年'}).click();
     await scores.waitFor();
+    if(width===390)await page.keyboard.press('Escape');
     if(width===1440)assert.match(await download('[data-action="export-match-year"]'),/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29/);
     for(const [kind,model] of [['brand',''],['model','S9 2026款']]) {
       const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
@@ -222,21 +259,22 @@ async function checkStickyHeaders(page, state) {
         const top=el=>el.getBoundingClientRect().top;
         const first=table.querySelector('tbody tr'), start=top(first);
         const headerStart=top(table.tHead.rows[0].cells[0]);
-        const period=document.querySelector('#range-filter, #option-range');
-        const periodStart=period && top(period);
+        const period=nav.querySelector('#range-filter, #option-range, .match-year');
+        const control=period?.offsetWidth ? period : nav.querySelector('#tools-btn');
+        const periodStart=top(control);
         window.scrollTo(0,document.body.scrollHeight);
         box.scrollTo(180,box.scrollHeight);
         await paint();
         const edge=Math.max(nav.getBoundingClientRect().bottom,top(box));
         const pinned=[...table.tHead.rows[0].cells].every(cell=>Math.abs(top(cell)-edge)<1);
         const moved=top(first)<start-100;
-        const periodFollowsRows=!period || Math.abs((periodStart-top(period))-(start-top(first)))<1;
+        const fixedFilter=!!period && control.offsetWidth>0 && Math.abs(periodStart-top(control))<1;
         window.scrollTo(0,0);
         box.scrollTo(0,0);
         await paint();
-        return {moved,pinned,periodFollowsRows,restored:Math.abs(top(table.tHead.rows[0].cells[0])-headerStart)<1};
+        return {moved,pinned,fixedFilter,restored:Math.abs(top(table.tHead.rows[0].cells[0])-headerStart)<1};
       });
-      assert.deepEqual(result,{moved:true,pinned:true,periodFollowsRows:true,restored:true},key+' at '+width+'px');
+      assert.deepEqual(result,{moved:true,pinned:true,fixedFilter:true,restored:true},key+' at '+width+'px');
     }
   }
 }
@@ -331,7 +369,7 @@ async function main() {
         return route.fulfill({json:record});
       }
       if(url.pathname==='/api/state'){stateRequests++;return route.fulfill({json:state});}
-      if(url.pathname==='/api/status')return route.fulfill({json:{status:'absent',generation_view:state.generation_view}});
+      if(url.pathname==='/api/status')return route.fulfill({json:{status:'absent',generation_view:state.generation_view,data_revision:state.data_revision}});
       if(url.pathname==='/api/settings') {
         state=fixture(route.request().postDataJSON().generation_mode);
         return route.fulfill({json:{ok:true,settings:state.settings}});
@@ -403,7 +441,7 @@ async function main() {
           await action.waitFor();
           if(mode==='edit')await action.click();
           const filename='toolbar-'+width+'-'+mode+'.png';
-          const image=await frame.locator('.plan-controls').screenshot({animations:'disabled',caret:'hide'});
+          const image=await frame.locator('.header-actions').screenshot({animations:'disabled',caret:'hide'});
           if(update)await fs.writeFile(path.join(baseline,filename),image);
           else {
             const expected=await fs.readFile(path.join(baseline,filename));
@@ -419,6 +457,12 @@ async function main() {
       return;
     }
     await page.goto(origin+'/');
+    if(process.argv.includes('--check-page-tools')){
+      await checkModuleControls(page);
+      assert.deepEqual(errors,[]);
+      console.log('PASS: desktop title bars, narrow filter popovers and cross-page scope.');
+      return;
+    }
     if(process.argv.includes('--check-annual-matching')){
       await checkAnnualMatching(page);
       assert.deepEqual(errors,[]);
@@ -501,6 +545,7 @@ async function main() {
           assert.equal(await rename.count(),admin?1:0);
           assert.equal(await page.locator(`[data-grid-anchor="${key}"]`).isEnabled(),true);
           await page.locator('[data-action="grid-cancel"]').click();
+          if(await page.locator('#tools-btn').isVisible())await page.locator('#tools-btn').click();
           await page.getByRole('button',{name:'车型设置',exact:true}).click();
           const catalog=page.locator('#catalog-manager');
           if(!admin){
@@ -623,6 +668,16 @@ async function main() {
     await binding.getByRole('button',{name:'返回目录'}).click();
     await catalog.getByRole('button',{name:'关闭',exact:true}).click();
     console.log('PASS: compact version rows, source identity and associated catalog actions.');
+    const openViews=async()=>{
+      const trigger=page.locator('[popovertarget="plan-options"]');
+      await trigger.waitFor({state:'attached'});
+      if(!await page.locator('#plan-options').isVisible()){
+        if(!await trigger.isVisible())await page.locator('#tools-btn').click();
+        await trigger.click();
+      }
+      await page.locator('#table-view-name').waitFor();
+    };
+    await openViews();
     assert.equal(await page.locator('#table-view-name').isVisible(),true);
     assert.equal(await page.locator('[data-action="view-save"]').isVisible(),true);
     assert.equal(await page.locator('[data-action="rows-restore"]').isVisible(),true);
@@ -640,23 +695,32 @@ async function main() {
     assert.equal(await brandRow('尚界').isVisible(),true);
     assert.equal(await brandRow('问界').count(),0);
     await page.locator('#brand-filter').selectOption('尚界');
+    await openViews();
     await shangjieToggle.click();
     assert.equal(await page.locator('#brand-filter').inputValue(),'');
     assert.equal(await brandRow('尚界').count(),0);
+    await page.keyboard.press('Escape');
     await page.screenshot({path:path.join(out,'direct-web-maintenance.png'),fullPage:true});
     const expandVersions = page.locator('[data-action="expand-versions"]');
     const ensureVersionsExpanded = async () => {
-      if (await expandVersions.getAttribute('aria-expanded') !== 'true') await expandVersions.click();
+      if (await expandVersions.getAttribute('aria-expanded') !== 'true') {
+        await openViews();
+        await expandVersions.click();
+        await page.keyboard.press('Escape');
+      }
     };
     const click=async action=>{
+      const display=action.startsWith('expand-') || action.startsWith('toggle-');
+      if(display)await openViews();
       await page.locator(`[data-action="${action}"]`).click();
+      if(display)await page.keyboard.press('Escape');
       if(action==='bulk-plan') await ensureVersionsExpanded();
     };
-    const openViews=async()=>assert.equal(await page.locator('#table-view-name').isVisible(),true);
     const cell=(id,month)=>page.locator(`[data-grid-id="${id}"][data-grid-month="${month}"]`);
     const waitForViewWrite=()=>page.waitForResponse(response=>
       new URL(response.url()).pathname==='/api/user-views'&&response.request().method()==='POST');
     const saveNamedView=async name=>{
+      await openViews();
       await page.locator('#table-view-name').fill(name);
       const reply=waitForViewWrite();
       await click('view-save');
@@ -694,8 +758,8 @@ async function main() {
     await cell(newId,'2026-10').fill('5');
     const requestsBefore=stateRequests;
     assert.equal(await page.locator('#refresh-btn').isVisible(),false);
-    assert.equal(await page.locator('.plan-actions button').allTextContents().then(labels=>labels.join(',')),'保存修改,取消');
-    assert.equal(await page.locator('.sheet-tools .display-toggles').count(),1);
+    assert.equal(await page.locator('#primary-actions button').allTextContents().then(labels=>labels.join(',')),'保存修改,取消');
+    assert.equal(await page.locator('#plan-options .display-toggles').count(),1);
     await page.evaluate(()=>pollDataStatus());
     await page.locator('[data-page="history"]').click();
     assert.equal(stateRequests,requestsBefore,'Refreshing or polling cannot replace an active draft');
@@ -826,6 +890,7 @@ async function main() {
     ]})),beforeImport.config);
     const writesBeforeImport=viewRequests.length;
     await page.reload();
+    await openViews();
     await page.locator('[data-action="view-import-local"]').waitFor();
     assert.equal(viewRequests.length,writesBeforeImport);
     assert.equal(await page.locator('#saved-table-view option').filter({hasText:'旧本机视图'}).count(),0);
@@ -837,6 +902,7 @@ async function main() {
     assert.ok(personalViews().views.some(view=>view.name==='旧本机视图'));
     assert.equal(viewsByAccount.get(otherAccount).views.length,0);
     await page.reload();
+    await openViews();
     await page.locator('[data-action="view-save"]:enabled').waitFor();
     assert.equal(await page.locator('[data-action="view-import-local"]').count(),0);
     assert.equal(await page.locator('#saved-table-view option').filter({hasText:'旧本机视图'}).count(),1);
@@ -880,7 +946,7 @@ async function main() {
     const tableTop=(await page.locator('.plan-card').boundingBox()).y;
     const header=await page.locator('.app-header').boundingBox();
     const spaceBeforeTable=tableTop-(header.y+header.height);
-    assert.ok(spaceBeforeTable<180,`The table starts ${spaceBeforeTable}px below navigation`);
+    assert.ok(spaceBeforeTable<=18,`The table starts ${spaceBeforeTable}px below navigation`);
     const modelCell=()=>page.locator('[data-grid-model="S9 2026款"][data-grid-month="2026-10"]');
     const beforeDetails=JSON.stringify(state.plans.filter(p=>p.product_id==='a'||p.product_id==='b'));
     for(const [input,total] of [['500',600],['0',100],['',400]]) {
@@ -940,6 +1006,7 @@ async function main() {
     });
     const leafStyle=await modelTypography();
     const versionKey=await page.evaluate(()=>rowViewKey('version','a'));
+    await openViews();
     await page.locator('#restore-hidden-row').selectOption(versionKey);
     assert.equal(await restoredModelToggle.count(),1,'Restoring a version makes the model expandable again');
     assert.deepEqual(await modelTypography(),leafStyle,'Adding a disclosure preserves text alignment and typography');

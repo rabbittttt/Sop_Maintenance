@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
 import {dashboardSource as source} from './dashboard_source.mjs';
-const storage=new Map(),screen={innerHTML:''},scroll={scrollLeft:123};
+const storage=new Map(),screen={innerHTML:''},options={innerHTML:''},scroll={scrollLeft:123};
 let focused='';
 const context=vm.createContext({
   localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)},
-  document:{querySelector:selector=>selector==='#app'?screen:selector==='.plan-card .table-scroll'?scroll:
+  document:{querySelector:selector=>selector==='#app'?screen:selector==='#plan-options'?options:selector==='.plan-card .table-scroll'?scroll:
     /toggle-(wenjie|shangjie)/.test(selector)?{focus(){focused=selector;}}:null},
 });
 vm.runInContext(source.split("document.addEventListener('click'")[0],context);
@@ -47,8 +47,8 @@ assert.equal(visiblePlans(),1300);
 assert.match(screen.innerHTML,/合计（不含尚界）/);
 assert.equal(scroll.scrollLeft,123);
 assert.match(focused,/toggle-wenjie/);
-assert.match(screen.innerHTML,/data-action="toggle-wenjie" aria-pressed="true"/);
-assert.match(screen.innerHTML,/data-action="toggle-shangjie" aria-pressed="false"/);
+assert.match(options.innerHTML,/data-action="toggle-wenjie" aria-pressed="true"/);
+assert.match(options.innerHTML,/data-action="toggle-shangjie" aria-pressed="false"/);
 await toggle('shangjie');
 assert.deepEqual(brandRows(),order);
 assert.equal(visiblePlans(),1500);

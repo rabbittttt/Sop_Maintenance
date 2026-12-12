@@ -4,7 +4,7 @@ import vm from 'node:vm';
 
 const nodes=new Map(),storage=new Map(),requests=[];
 const element=()=>({innerHTML:'',textContent:'',value:'',focus(){},setAttribute(){},removeAttribute(){},open:false});
-for(const selector of ['#app','#grid-error','#current-time','#page-title','#owner-btn','#edit-dialog'])nodes.set(selector,element());
+for(const selector of ['#app','#page-tools','#grid-error','#current-time','#page-title','#owner-btn','#edit-dialog'])nodes.set(selector,element());
 const initial={current_month:'2026-10',plan_end:'2027-12',now:'2026-10-30T12:00:00+08:00',meta:{},
  settings:{generation_mode:'summary'},generation_view:{mode:'summary',hierarchy:true,rule_signature:'rule'},
  products:[{id:'known',brand:'享界',model:'已有车型 2026款',version:'Max',active:true,revision:1}],plans:[],sales:[],model_sales:[],receipts:[],
@@ -28,7 +28,7 @@ const html=()=>nodes.get('#app').innerHTML;
 const addButtonCount=markup=>(markup.match(/data-action="grid-add"/g)||[]).length;
 const assertInlineAdditions=expected=>{
   const markup=html();
-  const titlebar=markup.slice(0,markup.indexOf('<div class="annual-toolbar"'));
+  const titlebar=nodes.get('#page-tools').innerHTML;
   const toolbar=markup.match(/<section class="grid-toolbar"[\s\S]*?<\/section>/)?.[0]||'';
   assert.doesNotMatch(markup,/data-action="add-model"/);
   assert.equal(addButtonCount(titlebar),0,'The page header has no duplicate model-creation entry.');

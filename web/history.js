@@ -157,14 +157,15 @@ async function historyPage(saved=null) {
     <div><strong>${esc(s.label||s.business_date)}</strong><span class="badge ${s.kind==='manual'?'good':'neutral'}">${s.kind==='sunday'?'周日快照':s.kind==='daily'?'每日快照':'手动快照'}</span></div>
     <small>${esc(dateText(s.cutoff_at))} · ${s.plan_count??0} 条计划 · ${snapshotBackupLabel(s.excel_backup)}</small></button>`).join('');
   const backupWarning=backups.failed?`<p class="history-backup-warning" role="status">${backups.failed} 份 Excel 备份异常${backups.last_error?' · '+esc(backups.last_error):''}</p>`:'';
-  $('#app').innerHTML=pageHeading('history')+`<section class="history-archive">
-    <div class="history-archive-head"><h2>快照档案</h2>
-      <span class="history-backups" title="${esc(backups.directory)}">Excel备份 ${backups.ready}/${backups.total}${backups.pending?` · ${backups.pending} 份待完成`:''}
+  $('#page-tools').innerHTML=`
+    <span class="history-backups" title="${esc(backups.directory)}">Excel备份 ${backups.ready}/${backups.total}${backups.pending?` · ${backups.pending} 份待完成`:''}
       ${button('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8a9 9 0 1 0 1 7M20 3v6h-6"/></svg>','refresh-backups','small','aria-label="刷新备份状态" title="刷新备份状态"')}</span>
-      <div class="toolbar"><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled':''}>比较快照</button>
-        ${button('保存临时计划快照','create-snapshot','primary small')}</div></div>${backupWarning}
+    ${rows?'<label class="field inline-field snapshot-filter"><input id="snapshot-filter" type="search" placeholder="筛选快照名称或日期" aria-label="筛选快照"></label>':''}
+    <div class="toolbar"><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled':''}>比较快照</button>
+        ${button('保存临时计划快照','create-snapshot','primary small')}</div>`;
+  $('#app').innerHTML=pageHeading('history')+`<section class="history-archive" aria-label="快照档案">${backupWarning}
     <div class="history-archive-body"><div class="history-archive-nav"><section class="card" aria-label="快照列表">
-      ${rows?`<div class="snapshot-filter"><input id="snapshot-filter" type="search" placeholder="筛选快照名称或日期" aria-label="筛选快照"></div><div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
+      ${rows?`<div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
     </section>${committeeHistory(committees.items,decisionId)}</div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
   $('#open-snapshot-comparison').onclick=openSnapshotComparison;
   const filterInput=$('#snapshot-filter');

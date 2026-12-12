@@ -133,6 +133,7 @@ function optionManualVersionRows(group,generation,items,visible,rolling) {
 }
 function optionPageRender() {
   if(optionMixError){
+    clearPageTools();
     const reset=optionBasis==='near28'?'':button('返回近28天','reset-option-basis','small');
     $('#app').innerHTML=pageHeading('option-split')+`<section class="card empty-state" role="alert"><strong>${esc(optionMixError)}</strong>${button('重新读取','retry-option-mix','small')}${reset}</section>`;
     return;
@@ -231,24 +232,22 @@ function optionPageRender() {
     optionMix?.latest_date?`选配截至 <strong>${esc(optionMix.latest_date)}</strong>${coverage}`:'选配数据待更新';
   const freshness=optionMix?.status==='stale'||optionMix?.error?`<span class="option-source-error" title="${esc(optionMix.error||'选配来源待刷新')}">选配来源待刷新</span>`:'';
   const unclassified=optionMix?.unclassified_dimensions?.length??[...new Set((optionMix?.rows||[]).filter(row=>row.is_vehicle_option==null).map(row=>row.dimension))].length;
+  const tools=$('#page-tools');
+  if(tools)tools.innerHTML=`
+    <label class="field inline-field year-field">周期<select id="option-range">${opt('rolling','M+6（滚动12个月）',optionRange)}${opt('annual','全年',optionRange)}</select></label>
+    ${rolling?'':`<label class="field inline-field year-field">年份<select id="option-year">${years.map(year=>opt(year,`${year}年`,optionYear)).join('')}</select></label>`}
+    ${basisControl}
+    <label class="field inline-field">维度<select id="option-dimension">${opt('','全部维度',optionDimension)}${dimensions.map(name=>opt(name,name,optionDimension)).join('')}</select></label>
+    <label class="checkbox-label option-error-toggle"><input type="checkbox" id="option-only-errors"${optionOnlyErrors?' checked':''}>仅看异常</label>`;
   $('#app').innerHTML=pageHeading('option-split')+`
     <section class="card plan-card annual-sheet option-sheet${rolling?' rolling-sheet':''}" aria-label="选配拆分计划表">
       <div class="table-scroll" tabindex="0" aria-label="选配拆分计划表，可横向滚动">
-        <div class="plan-controls option-controls"><div class="annual-toolbar">
-          <div class="annual-filters">
-            <label class="field inline-field year-field">周期<select id="option-range">${opt('rolling','M+6（滚动12个月）',optionRange)}${opt('annual','全年',optionRange)}</select></label>
-            ${rolling?'':`<label class="field inline-field year-field">年份<select id="option-year">${years.map(year=>opt(year,`${year}年`,optionYear)).join('')}</select></label>`}
-            ${basisControl}
-            <label class="field inline-field">维度<select id="option-dimension">${opt('','全部维度',optionDimension)}${dimensions.map(name=>opt(name,name,optionDimension)).join('')}</select></label>
-            <label class="checkbox-label option-error-toggle"><input type="checkbox" id="option-only-errors"${optionOnlyErrors?' checked':''}>仅看异常</label>
-          </div>
-          <div class="sheet-meta">${status}${freshness}${unclassified?`<span>待分类维度 <strong>${unclassified}</strong></span>`:''}</div>
-        </div></div>
         <table class="plan-table" style="--plan-month-count:${visible.length}">
           <thead><tr><th scope="col" class="sticky-name">车型 / 选配项</th><th scope="col" class="sticky-metric">${selectedBasis.includes('..')?'区间数量占比':`原表${esc(basisLabel)}占比`}</th>${headers}</tr></thead>
           <tbody>${rows||`<tr><td class="empty-state" colspan="${fullColumns}">${selected.length?'没有可拆分的选配维度':optionOnlyErrors?'当前筛选下暂无选配异常':'当前周期没有计划量'}</td></tr>`}</tbody>
         </table>
       </div>
+      <div class="sheet-meta option-meta">${status}${freshness}${unclassified?`<span>待分类维度 <strong>${unclassified}</strong></span>`:''}</div>
     </section>`;
 }
 async function optionPage() {

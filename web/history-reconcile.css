@@ -1,11 +1,5 @@
 /* Archive actions, archive list and selected snapshot */
 .history-archive { min-width: 0; }
-.history-archive-head {
-  display: flex; flex-wrap: wrap; align-items: center;
-  gap: 6px 12px; margin-bottom: 10px;
-}
-.history-archive-head h2 { margin: 0; font-size: var(--type-section, 15px); }
-.history-archive-head > .toolbar { margin-left: auto; }
 .history-backups {
   display: inline-flex; align-items: center; gap: 4px;
   color: var(--muted); font-size: var(--type-note); font-variant-numeric: tabular-nums;
@@ -18,16 +12,7 @@
   gap: 12px;
 }
 .history-archive-nav, #snapshot-detail { min-width: 0; }
-.snapshot-filter {
-  padding: 8px 8px 4px;
-  border-bottom: 1px solid var(--border);
-}
-.snapshot-filter input {
-  width: 100%; min-height: 30px; padding: 4px 10px;
-  border: 1px solid var(--border-strong); border-radius: var(--radius-control);
-  background: var(--surface-soft); font-size: var(--type-note);
-}
-.snapshot-filter input:focus { background: var(--surface); }
+.snapshot-filter input { width: clamp(200px, 20vw, 280px); }
 .history-archive .snapshot-list { max-height: min(44vh, 480px); overflow: auto; padding: 6px; }
 .history-archive .snapshot-item { padding: 8px 10px; }
 .history-archive .snapshot-item.active {
@@ -56,26 +41,32 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
   #snapshot-detail .table-footer { margin-top: auto; }
 }
 
-/* Reconciliation: batch header and process tabs */
-.rec-head {
-  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px 16px;
-  margin-bottom: 12px; padding: 14px 16px;
-  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow);
+/* Reconciliation: shared filters and process tabs */
+.rec-tools { min-width: 0; gap: 12px; }
+.rec-tools select { min-width: 0; text-overflow: ellipsis; }
+.rec-tools [data-rec-change="report"] { max-width: 202px; }
+.rec-tools [data-rec-change="result-target"] { max-width: 190px; }
+.rec-tools .rec-segmented { flex-wrap: nowrap; padding: 1px; }
+.rec-tools .rec-segmented button { white-space: nowrap; }
+#page-tools[popover] .rec-tools {
+  display: grid; grid-template-columns: minmax(0, 1fr); width: 100%;
 }
-.rec-head-title { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 14px; min-width: 0; }
-.rec-batch-picker { display: grid; gap: 3px; min-width: 0; }
-.rec-caption { color: var(--muted); font-size: var(--type-note); }
-.rec-batch-picker select {
-  min-width: 220px; max-width: min(340px, 100%); min-height: 36px; padding: 4px 32px 4px 10px;
-  border: 1px solid var(--border-strong); border-radius: var(--radius-control);
-  background-color: var(--surface); color: var(--navy); font-size: var(--type-section); font-weight: 600;
+#page-tools[popover] .rec-tools .field {
+  display: grid; grid-template-columns: 4em minmax(0, 1fr);
+}
+#page-tools[popover] .rec-tools select { width: 100%; max-width: 100%; }
+#page-tools[popover] .rec-segmented button { flex: auto; padding-inline: 4px; }
+
+.rec-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; padding: 0 12px;
+  border-bottom: 1px solid var(--border);
 }
 .rec-head-meta {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 36px;
-  color: var(--muted); font-size: var(--type-note); font-variant-numeric: tabular-nums;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 36px;
+  color: var(--muted); font-size: var(--type-note); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
-.rec-head .rec-actions { gap: 8px; margin-left: auto; }
-.rec-head .rec-actions > .button, .rec-more > summary { min-height: 34px; padding: 5px 14px; font-size: var(--type-table); }
+.rec-head .rec-actions { justify-content: flex-end; padding-block: 7px; }
+.rec-head .rec-actions > .button, .rec-more > summary { min-height: 32px; font-size: var(--type-table); }
 
 .rec-more { position: relative; }
 .rec-more > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; user-select: none; }
@@ -87,7 +78,7 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 }
 .rec-more[open] > summary::after { margin-top: 3px; transform: rotate(-135deg); }
 .rec-menu {
-  position: absolute; right: 0; top: calc(100% + 6px); z-index: 20;
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 15;
   display: grid; min-width: 184px; padding: 6px;
   border: 1px solid var(--border); border-radius: var(--radius-panel);
   background: var(--surface); box-shadow: 0 12px 32px rgba(13, 33, 61, .14);
@@ -98,13 +89,14 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 }
 .rec-menu .button:not(:disabled):hover { background: var(--hover-row); }
 
-.rec-card { overflow: hidden; }
+/* Let the More menu extend below a short result, clipping only the table corners. */
+.rec-card { overflow: visible; }
+.rec-panel { overflow: clip; border-radius: 0 0 var(--radius) var(--radius); }
 .rec-steps[role="tablist"] {
-  display: flex; flex-wrap: wrap; gap: 2px; padding: 0 10px;
-  border-bottom: 1px solid var(--border); background: var(--surface);
+  display: flex; flex-wrap: wrap; gap: 2px;
 }
 .rec-steps .rec-step {
-  display: inline-flex; align-items: center; gap: 8px; min-height: 46px; margin-bottom: -1px; padding: 8px 14px;
+  display: inline-flex; align-items: center; gap: 8px; min-height: 48px; margin-bottom: -1px; padding: 8px 10px;
   border: 0; border-bottom: 2px solid transparent; background: transparent;
   color: var(--muted); font-size: var(--type-body); font-weight: 550;
   transition: color .15s ease, border-color .15s ease;
@@ -131,7 +123,6 @@ dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
   display: inline-flex; align-items: center; gap: 5px; min-height: 30px;
   cursor: pointer; color: var(--text); font-size: var(--type-table);
 }
-.rec-hint { margin-left: auto; color: var(--muted); font-size: var(--type-note); }
 
 .rec-empty { flex-direction: column; gap: 8px; padding: 48px 16px; text-align: center; }
 .rec-empty strong { color: var(--navy); font-size: var(--type-section); font-weight: 600; }
@@ -249,13 +240,16 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
 @media (max-width: 760px) {
   .history-archive-body { grid-template-columns: minmax(0, 1fr); }
   .history-archive .snapshot-list { max-height: 175px; }
-  .rec-head { padding: 12px; }
-  .rec-head .rec-actions { margin-left: 0; }
-  .rec-batch-picker select { min-width: 0; width: 100%; }
-  .rec-steps .rec-step { padding: 6px 8px; font-size: var(--type-table); }
-  .rec-hint { display: none; }
+  .rec-head { padding: 4px 8px 0; }
+  .rec-steps[role="tablist"] { order: 1; width: 100%; }
+  .rec-steps .rec-step { padding: 6px; gap: 4px; font-size: var(--type-table); }
+  .rec-steps .rec-step:not(:last-child)::after { display: none; }
+  .rec-steps .rec-step-count { padding-inline: 4px; }
   .rec-matrix .rec-col-model { width: 112px; min-width: 112px; max-width: 112px; }
   .rec-matrix .rec-col-metric { left: 112px; min-width: 104px; white-space: normal; }
+}
+@media (max-width: 400px) {
+  .rec-step-index { display: none; }
 }
 @media (pointer: coarse) {
   .rec-steps .rec-step, .rec-check, .rec-cell, .history-backups .button { min-height: 44px; }

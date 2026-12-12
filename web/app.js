@@ -758,7 +758,9 @@ function showGenerationError(message,kind=generationErrorKind) {
   syncProductScope();
   const title=kind==='connection'?'业务服务连接中断':'代际范围暂不可用';
   const guidance=kind==='connection'?'请确认计划工作台服务仍在运行，连接恢复后点击“刷新数据”；页面也会自动重试。确认当前口径前暂停编辑。':'请修正规则后点击“刷新数据”；页面也会自动重试。';
-  if(page!=='history'&&page!=='operation-log')$('#app').innerHTML=`<section class="card empty-state" role="alert"><h1>${title}</h1><p>${esc(message)}</p><p>${guidance}</p></section>`;
+  if(page==='history'||page==='operation-log')return;
+  clearPageTools();
+  $('#app').innerHTML=`<section class="card empty-state" role="alert"><h1>${title}</h1><p>${esc(message)}</p><p>${guidance}</p></section>`;
 }
 async function reloadGenerationState() {
   for(let attempt=0;attempt<3;attempt++) {
@@ -958,6 +960,13 @@ function quantity(q, pending='待维护') {
   return note?`<span title="${note}" aria-label="${fmt(q.value)}，${note}">${fmt(q.value)}</span>`:fmt(q.value);
 }
 function opt(value,label,current) { return `<option value="${esc(value)}" ${value===current?'selected':''}>${esc(label)}</option>`; }
+function clearPageTools() {
+  for (const panel of [$('#page-tools'), $('#primary-actions'), $('#plan-options')]) {
+    if (!panel) continue;
+    if (panel.matches(':popover-open')) panel.hidePopover();
+    panel.replaceChildren();
+  }
+}
 function pageHeading(name=page) {
   return `<h1 class="visually-hidden${name==='planning'?' plan-title':''}">${titles[name]}</h1>`;
 }
@@ -1149,14 +1158,20 @@ function planning() {
   const actions = gridDraft
     ? button(gridDraft.saving?'正在保存…':gridDraft.uncertain?'重试确认保存':'保存修改','grid-save','primary small',gridDraft.saving?'disabled':'')
       + button('取消','grid-cancel','small',gridLocked()?'disabled':'')
-    : button(`${planToolIcon('edit')}维护`,'bulk-plan','primary small')
-      + button(`${planToolIcon('import')}导入`,'import-plan','small')
+    : button(`${planToolIcon('edit')}维护`,'bulk-plan','primary small');
+  const secondary = gridDraft ? '' :
+      button(`${planToolIcon('import')}导入`,'import-plan','small')
       + button(`${planToolIcon('export')}导出`,'export-plan','small')
       + button('车型设置','manage-products','small');
+  const tools = $('#page-tools'), options = $('#plan-options'), primary = $('#primary-actions');
+  if (primary) primary.innerHTML = actions;
+  if (tools) tools.innerHTML = `
+    <label class="field inline-field year-field">周期<select id="range-filter">${opt('rolling','M+6（滚动12个月）',range)}${opt('annual','全年',range)}</select></label>${rolling?'':`<label class="field inline-field year-field">年份<select id="year-filter">${years.map(y=>opt(y,`${y}年`,planYear)).join('')}</select></label>`}
+    <button type="button" class="button" popovertarget="plan-options"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>视图设置</button>
+    ${secondary ? `<div class="toolbar plan-actions">${secondary}</div>` : ''}`;
+  if (options) options.innerHTML = `${viewControls()}<div class="toolbar display-toggles">${committeeToggles}<span class="plan-toggle-group" role="group" aria-label="显示"><span class="toggle-label">显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开"><span class="toggle-label">展开</span>${expansionButtons.join('')}</span></div>`;
   $('#app').innerHTML=`${pageHeading('planning')}
-    <div class="plan-controls"><div class="annual-toolbar"><div class="annual-filters"><label class="field inline-field year-field">周期<select id="range-filter">${opt('rolling','M+6（滚动12个月）',range)}${opt('annual','全年',range)}</select></label>${rolling?'':`<label class="field inline-field year-field">年份<select id="year-filter">${years.map(y=>opt(y,`${y}年`,planYear)).join('')}</select></label>`}</div>${viewControls()}<div class="toolbar plan-actions">${actions}</div></div>
-    <div class="sheet-tools"><div class="toolbar display-toggles">${committeeToggles}<span class="plan-toggle-group" role="group" aria-label="显示"><span class="toggle-label">显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开"><span class="toggle-label">展开</span>${expansionButtons.join('')}</span></div></div></div>
-    ${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;  if(gridDraft){$$('.annual-toolbar input,.annual-toolbar select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=import-plan],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand],[data-action=toggle-locks]').forEach(el=>el.disabled=true);}
+    ${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;  if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=import-plan],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand],[data-action=toggle-locks]').forEach(el=>el.disabled=true);}
 }
 function openDialog(html) { $('#edit-dialog').classList.toggle('catalog-dialog',html.includes('id="catalog-manager"')); $('#edit-dialog').classList.toggle('export-dialog',html.includes('id="export-plan-form"')||html.includes('id="import-plan-form"')); $('#dialog-content').innerHTML=html; const title=$('h2',$('#dialog-content'));if(title)title.id='dialog-title';applyAccessControls();$('#edit-dialog').showModal(); }
 function closeDialog() { $('#edit-dialog').close(); }
@@ -1420,9 +1435,9 @@ async function editReceipts(month, receiptBrand=brand, receiptModel=model) {
 let reconcilePage;
 async function renderReconcilePage(showResults) {
   if (!reconcilePage) {
-    const {createReconcilePage} = await import('./reconcile.mjs?v=rec-header-2');
+    const {createReconcilePage} = await import('./reconcile.mjs?v=header-tools-1');
     reconcilePage ||= createReconcilePage({
-      host: $('#app'), api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
+      host: $('#app'), tools: $('#page-tools'), api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
       isActive: () => page === 'reconcile', getOwner: () => access.user || owner, canWrite: () => access.canWrite,
       isOwnerLocked: hasTrustedOperator,
       rememberOwner: value => {
@@ -1436,6 +1451,7 @@ async function renderReconcilePage(showResults) {
 }
 
 async function renderPage({showResults = false} = {}) {
+  if ($('#page-title').textContent !== titles[page]) clearPageTools();
   $('#page-title').textContent=titles[page];
   $$('[data-page]').forEach(b=>{b.classList.toggle('active',b.dataset.page===page);b.setAttribute('aria-current',b.dataset.page===page?'page':'false');});
   if(!['planning','matching'].includes(page)||!state||generationViewError)syncProductScope();
@@ -1547,6 +1563,7 @@ document.addEventListener('click',async e=>{
     if(el.dataset.optionFold){const scroll=$('.option-sheet .table-scroll'),left=scroll?.scrollLeft||0,top=scroll?.scrollTop||0,id=el.dataset.optionFold;if(optionCollapsed.has(id))optionCollapsed.delete(id);else optionCollapsed.add(id);optionPageRender();const next=$('.option-sheet .table-scroll');if(next){next.scrollLeft=left;next.scrollTop=top;}$(`[data-option-fold="${CSS.escape(id)}"]`)?.focus({preventScroll:true});return;}
     if(el.dataset.optionExpand){const scroll=$('.option-sheet .table-scroll'),left=scroll?.scrollLeft||0,top=scroll?.scrollTop||0,id=el.dataset.optionExpand;if(optionExpanded.has(id))optionExpanded.delete(id);else optionExpanded.add(id);optionPageRender();const next=$('.option-sheet .table-scroll');if(next){next.scrollLeft=left;next.scrollTop=top;}$(`[data-option-expand="${CSS.escape(id)}"]`)?.focus({preventScroll:true});return;}
     if(el.dataset.expand){if(!gridLocked())toggleModel(el.dataset.expand);return;}
+    if (el.hasAttribute('popovertarget')) return;
     const canChangeDisplay=Object.hasOwn(expansionActions,el.dataset.action)||['toggle-locks','toggle-demand','toggle-committee'].includes(el.dataset.action);
     if(gridDraft&&!canChangeDisplay&&!['grid-save','grid-cancel','grid-add'].includes(el.dataset.action)){toast('请先保存或取消表内修改，再进行其他操作',true);return;}
     if(gridLocked()&&canChangeDisplay)return;
@@ -1670,6 +1687,25 @@ $('#edit-dialog')?.addEventListener('click',e=>{
   if(e.target!==dialog||$('form',dialog)||$('[data-close]',dialog)?.disabled)return;
   closeDialog();
 });
+
+// Keep one set of page controls, inline when there is room and in a popover on smaller screens.
+const pageTools = $('#page-tools'), toolsButton = $('#tools-btn');
+function fitPageTools() {
+  if (pageTools.matches(':popover-open')) return;
+  // Measure the current controls, including optional year and date range fields.
+  toolsButton.hidden = true;
+  pageTools.removeAttribute('popover');
+  if (!pageTools.childElementCount) return;
+  const scope = $('#scope-filters');
+  const first = scope.offsetWidth ? scope : pageTools;
+  const compact = first.getBoundingClientRect().left < pageTools.parentElement.getBoundingClientRect().left;
+  pageTools.toggleAttribute('popover', compact);
+  toolsButton.hidden = !compact;
+}
+new MutationObserver(fitPageTools).observe(pageTools, {childList:true, subtree:true});
+pageTools.addEventListener('toggle', fitPageTools);
+window.addEventListener('resize', fitPageTools);
+fitPageTools();
 
 // Keep all date values available when the tab strip needs the full row.
 const sourceDatePanel = $('#source-dates');

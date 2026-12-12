@@ -35,7 +35,7 @@ const initial={current_month:month,plan_end:'2027-12',months:[month],now:'2026-1
   workbook_sync:{status:'absent'}};
 const nodes=new Map(),storage=new Map(),toasts=[];
 const element=()=>({innerHTML:'',textContent:'',value:'',disabled:false,inert:false,focus(){},setAttribute(){},removeAttribute(){}});
-for(const selector of ['#app','#grid-error','#table-view-name','#current-time','#owner-btn','#page-title'])nodes.set(selector,element());
+for(const selector of ['#app','#plan-options','#grid-error','#table-view-name','#current-time','#owner-btn','#page-title'])nodes.set(selector,element());
 const context=vm.createContext({initial:structuredClone(initial),
   document:{querySelector:s=>nodes.get(s)||null,querySelectorAll:()=>[]},
   localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},
@@ -118,7 +118,7 @@ assert.deepEqual(plain(run('showCommitteeLevels')),[false,false,false]);
 for(const level of [1,2,3])assert.equal(committeeRow(level),undefined);
 for(const level of [1,2,3])await run("handleAction('toggle-committee',{dataset:{committeeLevel:"+level+"}})");
 assert.deepEqual(plain(run('showCommitteeLevels')),[true,true,true]);
-assert.match(app.innerHTML,/上期计委[^]*?data-committee-level="1"[^]*?data-committee-level="2"[^]*?data-committee-level="3"[^]*?data-action="toggle-wenjie"/);
+assert.match(nodes.get('#plan-options').innerHTML,/上期计委[^]*?data-committee-level="1"[^]*?data-committee-level="2"[^]*?data-committee-level="3"[^]*?data-action="toggle-wenjie"/);
 assert.match(app.innerHTML,/rowspan="5"/);
 assert.match(committeeRow(1),/data-plan-year="2026">120<\/td>/,'The rolling annual column includes January outside the visible M+6 window.');
 assert.match(committeeRow(3),/data-plan-year="2026">0<\/td>/,'Explicit zero stays visible.');

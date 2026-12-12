@@ -135,7 +135,7 @@ strong { font-weight: 650; }
 
 .header-actions {
   display: flex; align-items: center; justify-content: flex-end;
-  gap: 10px; margin-left: auto; min-width: 0; max-width: 100%; white-space: nowrap;
+  gap: 12px; min-width: 0; white-space: nowrap;
 }
 .navigation-row {
   grid-column: 1 / -1;
@@ -222,7 +222,7 @@ body:has(.grid-editing) #refresh-btn { display: none; }
   border-color: var(--primary); background-color: var(--blue-soft); color: var(--primary-hover);
 }
 .scope-model-input {
-  display: flex; align-items: center; width: clamp(190px, 20vw, 268px); min-width: 0;
+  display: flex; align-items: center; width: clamp(180px, 16vw, 250px); min-width: 0;
 }
 .scope-model-input:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
 .scope-model-input #scope-model-search {
@@ -473,33 +473,38 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .import-conflict-table th { position: sticky; top: 0; background: #f1f5fa; }
 .import-conflict-actions { flex-wrap: wrap; }
 
-/* Planning Controls & Saved Views */
-.plan-controls {
-  --controls-inset: 12px;
-  margin-bottom: 10px;
-  border: 1px solid var(--border); border-radius: var(--radius);
-  background: var(--surface); box-shadow: var(--shadow);
+/* Page-specific controls share the top row with the persistent product scope. */
+#page-tools:not([popover]), #page-tools:popover-open {
+  display: flex; align-items: center; gap: 12px;
 }
-.plan-controls:has(> .sheet-tools) {
-  --first-filter-width: 192px;
-  font-size: var(--type-table); color: var(--muted);
+#page-tools:not([popover]), #primary-actions,
+.header-actions:has(#page-tools:not([popover]):not(:empty)) .scope-filters { flex: none; width: max-content; }
+#page-tools:empty, #primary-actions:empty { display: none; }
+.header-actions .button { min-height: 32px; font-size: var(--type-table); }
+.header-actions .inline-field { gap: 6px; color: var(--muted); }
+.header-actions .inline-field select { padding-inline: 8px; }
+#tools-btn { padding: 5px 10px; }
+#tools-btn svg, [popovertarget="plan-options"] svg { width: 16px; height: 16px; }
+.header-actions:has(#page-tools:popover-open) #tools-btn,
+.header-actions:has(#plan-options:popover-open) [popovertarget="plan-options"] {
+  color: var(--primary-hover); border-color: var(--primary); background: var(--blue-soft);
 }
-.plan-controls:has(> .sheet-tools) .annual-toolbar { justify-content: flex-start; }
-.plan-controls:has(> .sheet-tools) .button { min-height: 32px; font-size: inherit; }
-.plan-controls:has(> .sheet-tools) .inline-field, .view-field > label {
-  gap: 8px; color: inherit; font-size: inherit; font-weight: 500;
+.header-actions [popover] {
+  position: fixed; inset: calc(var(--toolbar-height) - 4px) var(--gutter) auto auto;
+  width: min(400px, 100% - 2 * var(--gutter)); max-height: calc(100dvh - var(--toolbar-height) - 12px);
+  padding: 14px; margin: 0;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-panel);
+  box-shadow: 0 8px 24px rgba(11, 13, 23, .13); color: var(--muted); font-size: var(--type-table);
+  overflow: auto; overscroll-behavior: contain;
 }
-.year-field:has(#range-filter) { display: grid; grid-template-columns: 4em var(--first-filter-width); }
-.year-field #range-filter { width: 100%; max-width: none; }
-.annual-toolbar {
-  display: flex; align-items: center; justify-content: space-between;
-  flex-wrap: wrap; min-height: 38px; gap: 6px 12px; padding: 5px var(--controls-inset, 0);
-  border-bottom: 1px solid var(--border);
-}
-.annual-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; flex: 0 1 auto; }
-.plan-actions { gap: 6px; margin-inline-start: auto; }
-.plan-actions .button, .annual-toolbar .button, .saved-view-strip .button { min-height: 30px; font-size: var(--type-table); }
-.plan-actions .primary { padding: 4px 12px; }
+#page-tools:popover-open { flex-wrap: wrap; gap: 10px; }
+#page-tools[popover] > .inline-field, #page-tools[popover] > .toolbar { width: 100%; }
+#page-tools[popover] > .inline-field { display: grid; grid-template-columns: 4em minmax(0, 1fr); }
+#page-tools[popover] > .snapshot-filter { grid-template-columns: minmax(0, 1fr); }
+#page-tools[popover] > .inline-field :is(select, input) { width: 100%; min-width: 0; max-width: none; }
+#page-tools[popover] > .toolbar .button { flex: 1; }
+.plan-actions, #primary-actions { flex-wrap: nowrap; }
+#page-tools:not([popover]) .plan-actions { padding-left: 12px; border-left: 1px solid var(--border); }
 .plan-tool-icon { display: block; width: 15px; height: 15px; flex: 0 0 15px; }
 
 .saved-view-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; padding: 0; flex: 0 1 auto; }
@@ -530,13 +535,17 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .saved-view-strip .text-action:disabled { opacity: .45; }
 .tool-divider { display: inline-block; width: 1px; height: 16px; background: #d8e0e9; margin: 0 3px; }
 
-.sheet-tools { padding: 5px var(--controls-inset); }
-.display-toggles { flex-wrap: wrap; gap: 6px 12px; }
-.committee-toggles, .plan-toggle-group { display: inline-flex; align-items: center; white-space: nowrap; }
-.committee-toggle-label, .toggle-label { margin-inline-end: 8px; font-weight: 500; }
-.committee-toggle-label { width: 4em; }
+/* Saved views and table display settings */
+#plan-options .view-field { width: 100%; }
+#plan-options .view-combobox { flex: 1; }
+#plan-options .display-toggles {
+  margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--border); gap: 8px;
+}
+.committee-toggles, .plan-toggle-group { display: flex; align-items: center; width: 100%; }
+.view-field > label, .committee-toggle-label, .toggle-label { flex: 0 0 4em; font-size: inherit; font-weight: 500; }
+.committee-toggle-label, .toggle-label { margin-inline-end: 6px; }
 .button.lock-toggle { gap: 5px; padding: 4px 9px; border-radius: 0; font-weight: 500; }
-.committee-toggles .lock-toggle { width: calc(var(--first-filter-width) / 3); }
+.display-toggles .lock-toggle { flex: 1 1 0; padding-inline: 4px; }
 .lock-toggle + .lock-toggle { border-inline-start: 0; }
 .lock-toggle:first-of-type { border-radius: var(--radius-control) 0 0 var(--radius-control); }
 .lock-toggle:last-of-type { border-radius: 0 var(--radius-control) var(--radius-control) 0; }
@@ -554,12 +563,10 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 
 .sheet-meta { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; color: #64707e; font-size: var(--type-note); }
 .sheet-meta strong { font-weight: 550; color: #344152; }
-.option-controls {
-  /* Keep filters in reach when panning across months, but scroll away vertically. */
-  position: sticky; left: 0;
-  margin: 0; border: 0; border-radius: 0; box-shadow: none;
+.option-meta {
+  flex: none; justify-content: flex-end; gap: 2px 6px;
+  padding: 6px 12px; border-top: 1px solid var(--border);
 }
-.option-controls .annual-toolbar .sheet-meta { margin: 0 0 0 auto; padding: 0; align-self: center; }
 
 /* Grid Editing Toolbar & Inline Editing */
 .grid-toolbar {
@@ -966,13 +973,8 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 .snapshot-item small { font-size: var(--type-note); color: #6b7c93; display: block; margin-top: 2px; }
 .committee-version-detail > summary { padding: 10px 14px; cursor: pointer; font-weight: 550; }
 
-.operation-log-toolbar {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px;
-  padding: 8px 14px; border-bottom: 1px solid var(--border); font-size: var(--type-body);
-}
-.operation-log-toolbar .field { margin: 0; min-width: 0; }
-.operation-log-toolbar #operation-log-page-count { margin-left: auto; font-size: var(--type-note); }
-.operation-log-card .table-scroll { border-radius: 0; }
+#operation-log-page-count { font-size: var(--type-note); }
+#operation-log-search { width: 224px; }
 .operation-log-table { table-layout: fixed; }
 .operation-log-table :is(th, td) { padding: 8px 12px; vertical-align: top; }
 .operation-log-table td { overflow-wrap: anywhere; }
@@ -1028,7 +1030,8 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 @media screen and (max-width: 1280px) {
   .navigation-row { column-gap: 6px; }
   .navigation-row #source-dates { column-gap: 6px; }
-  .annual-filters:not(:has(#range-filter)) { flex: 1 1 100%; }
+  .header-actions, #page-tools:not([popover]) { gap: 8px; }
+  #page-tools:not([popover]) .plan-actions { padding-left: 8px; }
 }
 
 @media (max-width: 800px) {
@@ -1041,8 +1044,6 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 
 @media (max-width: 768px) {
   #app { padding: var(--dashboard-gap) 12px 8px; }
-  .annual-toolbar { gap: 8px; }
-  .annual-filters { gap: 6px 10px; width: 100%; }
   .annual-sheet { --plan-name-width: 174px; --plan-metric-width: 78px; }
   .annual-sheet .plan-table .version-row .sticky-name { padding-left: 23px; }
 }
@@ -1052,17 +1053,8 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
   .app-header { column-gap: 8px; }
   .navigation-row { padding-inline: var(--gutter); }
   .header-meta { gap: 0; }
-  .plan-controls { --controls-inset: 10px; }
-  .annual-filters .inline-field select { max-width: 170px; }
-  .saved-view-strip { width: 100%; gap: 4px; }
-  .saved-view-strip .view-field { width: 100%; margin-bottom: 2px; }
-  .year-field:has(#range-filter), .year-field:has(#year-filter) { display: grid; grid-template-columns: 4em minmax(0, 1fr); width: 100%; }
-  .year-field #year-filter { width: 100%; max-width: none; }
-  .saved-view-strip .view-combobox { flex: 1; }
-  .view-field > label, .toggle-label, .committee-toggle-label { flex: 0 0 4em; }
-  .display-toggles > [role="group"] { width: 100%; }
-  .button.lock-toggle { flex: 1 1 0; padding-inline: 4px; gap: 4px; }
-  .saved-view-strip #restore-hidden-row { max-width: 200px; }
+  .header-actions:has(.scope-filters:not([hidden])) #tools-btn { padding-inline: 7px; }
+  .header-actions:has(.scope-filters:not([hidden])) #tools-btn span { display: none; }
   .annual-sheet.grid-editing { --plan-name-width: 232px; --plan-metric-width: 65px; }
   .grid-row-labels { grid-template-columns: 50px 1fr; }
   .grid-row-labels label:last-child { grid-column: 1 / -1; }
@@ -1071,7 +1063,7 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
   .scope-filters { gap: 8px; }
   .scope-model-input { width: clamp(140px, 30vw, 190px); }
   .scope-filters select { min-width: 82px; }
-  .option-controls .annual-toolbar .sheet-meta { margin-left: 0; }
+
   .operation-log-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .operation-log-table, .operation-log-table tbody { display: block; }
   .operation-log-table tbody tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; padding: 10px 12px; }
@@ -1112,12 +1104,17 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
   .header-actions, .scope-filters { width: 100%; }
   .scope-model-field { flex: 1 1 0; }
   .scope-model-input { flex: 1 1 auto; width: auto; min-width: 0; }
-  .annual-filters .inline-field { gap: 5px; }
-  .plan-actions { width: 100%; }
-  .plan-actions .button, .saved-view-strip .text-action { flex-grow: 1; }
+  .app-brand .app-icon { display: none; }
+  #primary-actions .plan-tool-icon { display: none; }
+  #primary-actions .button.small { padding-inline: 8px; }
+  .header-actions:has([data-action="grid-save"]) .scope-filters { display: none; }
+  .plan-actions .button.small { padding-inline: 6px; gap: 4px; }
+  .scope-filters .field select { width: 84px; }
+  .header-actions .inline-field select { padding-inline: 5px; }
+  .header-actions [popover] { padding: 10px; }
+  .saved-view-strip { gap: 4px; }
   .saved-view-strip .tool-divider { display: none; }
-  .plan-actions .button.small { padding-inline: 7px; gap: 4px; }
-  .annual-filters .inline-field select { max-width: none; }
+  .display-toggles .lock-toggle { padding-inline: 2px; gap: 3px; }
   .annual-sheet { --plan-name-width: 145px; --plan-metric-width: 76px; }
   .annual-sheet.grid-editing { --plan-name-width: 196px; --plan-metric-width: 64px; }
   .annual-sheet .plan-table th.sticky-name { padding-left: 8px; }
@@ -1132,17 +1129,16 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 }
 
 @media (max-width: 360px) {
+  .app-brand > strong { display: none; }
+  .app-brand > .app-icon, .planhub-embedded .app-brand > .app-icon { display: block; }
+  .header-actions { gap: 4px; }
+  .scope-model-input .scope-open { display: none; }
+  .scope-model-input #scope-model-search { padding-inline: 4px; }
+  #primary-actions .button.small { padding-inline: 6px; }
   .saved-view-strip .text-action { padding-inline: 3px; }
   .button.lock-toggle { padding-inline: 2px; gap: 3px; }
   .lock-toggle::before { box-sizing: border-box; flex-basis: 12px; width: 12px; height: 12px; }
   .lock-toggle[aria-pressed="true"]::before { line-height: 10px; }
-}
-
-@media (max-width: 330px) {
-  .plan-actions .plan-tool-icon { display: none; }
-  .plan-actions .button.small { padding-inline: 6px; }
-  .scope-model-input .scope-open { display: none; }
-  .scope-model-input #scope-model-search { padding-inline: 4px; }
 }
 
 @media (pointer: coarse) {
@@ -1160,7 +1156,7 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 }
 
 @media print {
-  .app-header, .plan-controls, .annual-toolbar, .sheet-tools, .grid-toolbar, .grid-row-actions,
+  .app-header, .grid-toolbar, .grid-row-actions,
   .grid-brand-add, .row-visibility, .toast { display: none !important; }
   body { background: #fff; }
   #app { padding: 0; }

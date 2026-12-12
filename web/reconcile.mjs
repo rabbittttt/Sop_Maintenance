@@ -32,7 +32,7 @@ const resultViews = {
 const path = id => ROOT + '/' + encodeURIComponent(id);
 
 export function createReconcilePage({
-  host, api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
+  host, tools, api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
   isActive, getOwner, canWrite:serviceWritable, rememberOwner, isOwnerLocked = () => false,
 }) {
   let rounds = [], weekly = [], monthly = [], manual = [], currentMonth = '', currentDate = '', detail = null;
@@ -41,6 +41,7 @@ export function createReconcilePage({
   let onlyIssues = false, showEmpty = false, cellEntries = [], cellContext = null;
   let request = 0, pageNumber = 0, selectedRecords = new Set();
   let nextDraftCheck = 0, checkingDraft = false;
+  const filterHost = tools || host;
 
   const canWrite = () => selectedReport === 'workspace' && serviceWritable();
   const option = (value, label, chosen) =>
@@ -143,8 +144,8 @@ export function createReconcilePage({
   }
 
   function inbox() {
-    return detail?.sources.length ? sourcesTable() : emptyState('暂无导入资料', '',
-      '点击右上角「资料导入」，可导入 Excel、消息、截图或旧版备份；识别出的记录先进入待确认。');
+    return {content:detail?.sources.length ? sourcesTable() : emptyState('暂无导入资料', '',
+      '点击右上角「资料导入」，可导入 Excel、消息、截图或旧版备份；识别出的记录先进入待确认。')};
   }
 
   function filteredRecords() {
@@ -152,8 +153,8 @@ export function createReconcilePage({
       (!status || record.status === status) && (!sourceFilter || record.source_id === sourceFilter));
   }
 
-  function recordsTable() {
-    if (!detail?.records.length) return emptyState('暂无待确认记录', action('view', '打开收件箱', {id:'sources'}));
+  function recordsView() {
+    if (!detail?.records.length) return {content:emptyState('暂无待确认记录', action('view', '打开收件箱', {id:'sources'}))};
     const byId = new Map(detail.sources.map(source => [source.id, source]));
     const byTarget = new Map(detail.targets.map(target => [target.id, target.label]));
     const records = filteredRecords();
@@ -173,26 +174,28 @@ export function createReconcilePage({
         '<small>' + esc(record.source_ref || '') + '</small></td>' +
         '<td>' + action('record', canWrite() ? '核对' : '查看', {id:record.id}) + '</td></tr>';
     });
-    const filters = '<div class="rec-row rec-filter"><label class="field inline-field">状态<select data-rec-change="status">' +
+    const filters = '<label class="field inline-field">状态<select data-rec-change="status">' +
       option('', '全部', status) + Object.entries(statusNames).map(([id, name]) => option(id, name, status)).join('') +
       '</select></label><label class="field inline-field">资料<select data-rec-change="source">' +
       option('', '全部', sourceFilter) + detail.sources.map(source => option(source.id, source.name, sourceFilter)).join('') +
-      '</select></label><span class="rec-count">' + records.length + ' 条</span><div class="rec-actions">' +
+      '</select></label>';
+    const actions = '<div class="rec-row rec-filter"><span class="rec-count">' + records.length + ' 条</span><div class="rec-actions">' +
       '<span class="rec-count" data-rec-selected-count aria-live="polite">已选 ' + selectedRecords.size + '</span>' +
       action('select-page', rows.length && visiblePage(records).every(record => selectedRecords.has(record.id)) ? '取消本页' : '全选本页', {write:true, disabled:!records.length}) +
       action('clear-selection', '清空选择', {write:true, disabled:!selectedRecords.size}) +
       action('confirm-selected', '确认所选', {primary:true, write:true, disabled:!selectedRecords.size}) +
       action('exclude-selected', '排除所选', {write:true, disabled:!selectedRecords.size}) + '</div></div>';
-    if (status === 'pending' && !records.length) {
-      if (sourceFilter && detail.records.some(record => record.status === 'pending')) {
-        return filters + emptyState('该资料没有待确认记录', action('view', '查看全部待确认', {id:'records'}));
-      }
-      const hasIssues = detail.result?.issues?.length;
-      return filters + emptyState('暂无待确认记录', hasIssues ? action('show-issues', '查看异常结果') :
-        action('view', '查看对账结果', {id:'results'}));
+    let body;
+    if (status !== 'pending' || records.length) {
+      body = table(['选择', '车型', '指标', '月份 / 库区', '数量', '核对状态', '原始资料', '操作'],
+        rows, '没有符合条件的记录', {pinActions:true}) + pager(records.length);
+    } else if (sourceFilter && detail.records.some(record => record.status === 'pending')) {
+      body = emptyState('该资料没有待确认记录', action('view', '查看全部待确认', {id:'records'}));
+    } else {
+      body = emptyState('暂无待确认记录', detail.result?.issues?.length
+        ? action('show-issues', '查看异常结果') : action('view', '查看对账结果', {id:'results'}));
     }
-    return filters + table(['选择', '车型', '指标', '月份 / 库区', '数量', '核对状态', '原始资料', '操作'],
-      rows, '没有符合条件的记录', {pinActions:true}) + pager(records.length);
+    return {filters, content:actions + body};
   }
 
   function groupsTable(evidence) {
@@ -382,8 +385,8 @@ export function createReconcilePage({
       .map(period => period?.slice(0, 7)).filter(month => /^\d{4}-\d{2}$/.test(month)))].sort();
   }
 
-  function resultsTable() {
-    if (!detail) return emptyState('暂无对账数据');
+  function resultsView() {
+    if (!detail) return {content:emptyState('暂无对账数据')};
     const issueIds = new Set(detail.result.issues.flatMap(issue => issue.record_ids || []));
     const records = [...detail.records, ...(detail.baseline_records || [])];
     const issueRecords = records.filter(record => issueIds.has(record.id));
@@ -409,9 +412,9 @@ export function createReconcilePage({
       '</select></label>';
     const check = (key, checked, label) => '<label class="rec-check"><input type="checkbox" data-rec-change="' + key + '"' +
       (checked ? ' checked' : '') + '>' + label + '</label>';
-    return '<div class="rec-row rec-filter">' + monthPicker + picker + toggles +
-      '<div class="rec-filter-checks">' + check('only-issues', onlyIssues, '仅看异常') + check('show-empty', showEmpty, '显示空指标') + '</div>' +
-      '<span class="rec-hint">点击数字查看取数来源与计委对比</span></div>' + groupsTable(evidence);
+    const filters = monthPicker + picker + toggles +
+      '<div class="rec-filter-checks">' + check('only-issues', onlyIssues, '仅看异常') + check('show-empty', showEmpty, '显示空指标') + '</div>';
+    return {filters, content:groupsTable(evidence)};
   }
 
   function workflow(activeView) {
@@ -475,7 +478,7 @@ export function createReconcilePage({
       item.month + ' 月末 · ' + (item.status === 'final' ? '已定稿' : '待补数'), selectedReport)).join('');
     const manualOptions = manualReportOptions();
     const history = rounds.map(item => option(item.id, item.name, selectedReport)).join('');
-    const picker = '<label class="rec-batch-picker"><span class="rec-caption">对账批次</span><select data-rec-change="report">' +
+    const picker = '<label class="field inline-field">对账批次<select data-rec-change="report">' +
       option('workspace', '当前资料', selectedReport) + (monthlyOptions ? '<optgroup label="月末对账">' + monthlyOptions + '</optgroup>' : '') +
       (manualOptions ? '<optgroup label="手动对账">' + manualOptions + '</optgroup>' : '') +
       (weeklyOptions ? '<optgroup label="周一对账">' + weeklyOptions + '</optgroup>' : '') +
@@ -487,14 +490,17 @@ export function createReconcilePage({
     const more = '<details class="rec-more"><summary class="button small">更多</summary><div class="rec-menu">' +
       action('metrics', '指标维护', {write:true}) + action('summary', '例会摘要', {disabled:!detail}) +
       action('save-batch', '保存当前对账批次', {disabled:!serviceWritable()}) + '</div></details>';
-    const head = '<section class="rec-head" aria-label="对账批次"><div class="rec-head-title">' + picker +
-      '<div class="rec-head-meta"><span class="badge ' + tone + '">' + kind + '</span>' + batchMeta() + '</div></div>' +
+    const head = '<div class="rec-head">' + workflow(view) +
+      '<div class="rec-head-meta"><span class="badge ' + tone + '">' + kind + '</span>' + batchMeta() + '</div>' +
       '<div class="rec-actions">' + monthActions + action('import', '资料导入', {primary:!monthActions, disabled:!serviceWritable()}) +
-      action('export', '导出 Excel', {disabled:!detail}) + more + '</div></section>';
-    const panels = {sources:inbox, records:recordsTable, results:resultsTable};
-    host.innerHTML = head + '<section class="card rec-card">' + workflow(view) +
+      action('export', '导出 Excel', {disabled:!detail}) + more + '</div></div>';
+    const panels = {sources:inbox, records:recordsView, results:resultsView};
+    const {filters = '', content} = panels[view]();
+    const toolbar = '<div class="rec-row rec-tools" role="group" aria-label="资料对账筛选">' + picker + filters + '</div>';
+    if (tools) tools.innerHTML = toolbar;
+    host.innerHTML = (tools ? '' : toolbar) + '<section class="card rec-card">' + head +
       '<div class="rec-panel" role="tabpanel" id="rec-panel" tabindex="0" aria-labelledby="rec-tab-' + view + '">' +
-      panels[view]() + '</div></section>';
+      content + '</div></section>';
   }
 
   function resetResults() {
@@ -510,7 +516,10 @@ export function createReconcilePage({
     if (showResults) resetResults();
     const ticket = ++request;
     detail = null;
-    if (isActive()) host.innerHTML = '<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><strong>正在读取对账</strong></div>';
+    if (isActive()) {
+      if (tools) tools.innerHTML = '';
+      host.innerHTML = '<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><strong>正在读取对账</strong></div>';
+    }
     try {
       const index = await api(ROOT);
       if (ticket !== request || !isActive()) return;
@@ -1041,7 +1050,7 @@ export function createReconcilePage({
     }
   }
 
-  host.addEventListener('click', async event => {
+  async function onClick(event) {
     const button = event.target.closest('button[data-rec]');
     if (!button || !isActive()) return;
     const {rec, id} = button.dataset;
@@ -1080,7 +1089,7 @@ export function createReconcilePage({
         resetResults();
         onlyIssues = true;
         render();
-        host.querySelector('[data-rec-change="only-issues"]')?.focus();
+        filterHost.querySelector('[data-rec-change="only-issues"]')?.focus();
       } else if (rec === 'view' || rec === 'result-filter') {
         if (rec === 'view') {
           if (id === 'records') {
@@ -1092,7 +1101,8 @@ export function createReconcilePage({
         else resultFilter = id;
         clearSelection();
         render();
-        host.querySelector('[data-rec="' + rec + '"][data-id="' + id + '"]')?.focus();
+        const root = rec === 'view' ? host : filterHost;
+        root.querySelector('[data-rec="' + rec + '"][data-id="' + id + '"]')?.focus();
       } else if (rec === 'next' || rec === 'previous') {
         pageNumber += rec === 'next' ? 1 : -1;
         render();
@@ -1101,9 +1111,9 @@ export function createReconcilePage({
     } catch (error) {
       toast(error.message, true);
     }
-  });
+  }
 
-  host.addEventListener('change', async event => {
+  async function onChange(event) {
     if (!isActive()) return;
     const {recChange, recSelect} = event.target.dataset;
     if (recSelect) {
@@ -1122,10 +1132,14 @@ export function createReconcilePage({
         else if (recChange === 'result-month') resultMonth = event.target.value;
         else sourceFilter = event.target.value;
         render();
-        host.querySelector('[data-rec-change="' + recChange + '"]')?.focus();
       }
+      if (isActive()) filterHost.querySelector('[data-rec-change="' + recChange + '"]')?.focus();
     }
-  });
+  }
 
+  for (const root of [host, tools]) {
+    root?.addEventListener('click', onClick);
+    root?.addEventListener('change', onChange);
+  }
   return {load, pollDraft};
 }

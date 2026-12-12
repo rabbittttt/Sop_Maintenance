@@ -4,7 +4,7 @@ import vm from 'node:vm';
 
 const nodes=new Map(),storage=new Map(),requests=[];
 const element=()=>({innerHTML:'',textContent:'',value:'',focus(){},setAttribute(){},removeAttribute(){}});
-for(const selector of ['#app','#grid-error','#table-view-name','#current-time','#owner-btn'])nodes.set(selector,element());
+for(const selector of ['#app','#page-tools','#plan-options','#primary-actions','#grid-error','#table-view-name','#current-time','#owner-btn'])nodes.set(selector,element());
 const initial={current_month:'2026-10',plan_end:'2027-12',now:'2026-10-29',meta:{},settings:{generation_mode:'detail'},generation_view:{mode:'detail',rule_signature:'abc'},
   products:[{id:'a',brand:'享界',model:'S9 2025款',catalog_model:'S9',source_generation:'享界 S9 2025款',version:'Max',revision:3},
     {id:'b',brand:'享界',model:'S9 2026款',catalog_model:'S9',source_generation:'享界 S9 2026款',version:'Ultra',revision:2},
@@ -47,12 +47,14 @@ run("let searchTimer;state=initial;access.user=account;access.canManageModels=tr
 run('crypto.randomUUID=undefined');
 assert.match(run('gridUUID()'),/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 run('planning()');
-assert.match(nodes.get('#app').innerHTML,/class="button primary small" data-action="bulk-plan"[^>]*>[\s\S]*?维护<\/button>/);
-assert.equal((nodes.get('#app').innerHTML.match(/data-action="bulk-plan"/g)||[]).length,1);
-assert.doesNotMatch(nodes.get('#app').innerHTML,/data-action="(?:sync-workbook|open-workbook|plan-settings|view-panel|view-apply)"|id="target-filter"/);
-assert.match(nodes.get('#app').innerHTML,/id="saved-table-view"/);
-assert.match(nodes.get('#app').innerHTML,/data-action="view-save"/);
-assert.match(nodes.get('#app').innerHTML,/data-action="rows-restore"/);
+const tools = nodes.get('#page-tools').innerHTML + nodes.get('#primary-actions').innerHTML, options = nodes.get('#plan-options').innerHTML;
+assert.match(tools,/class="button primary small" data-action="bulk-plan"[^>]*>[\s\S]*?维护<\/button>/);
+assert.equal((tools.match(/data-action="bulk-plan"/g)||[]).length,1);
+assert.doesNotMatch(nodes.get('#app').innerHTML,/data-action="bulk-plan"|id="range-filter"/);
+assert.doesNotMatch(tools+options+nodes.get('#app').innerHTML,/data-action="(?:sync-workbook|open-workbook|plan-settings|view-panel|view-apply)"|id="target-filter"/);
+assert.match(options,/id="saved-table-view"/);
+assert.match(options,/data-action="view-save"/);
+assert.match(options,/data-action="rows-restore"/);
 nodes.get('#table-view-name').value='初始视图';await run('saveTableView()');
 const originalView=structuredClone(savedViews.views[0]);
 assert.equal(requests.at(-1).path,'/api/user-views');
