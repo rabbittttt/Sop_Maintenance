@@ -1,7 +1,16 @@
 """Plan quantities and differences in immutable historical snapshots."""
 from .plan_scope import effective_products, plan_total
 from .source_rules import (_generations as source_generations, generation_parent,
-                           normalize_generation, project_generation_sources)
+                           normalize_generation, project_generation_hierarchy, project_generation_sources)
+
+
+def snapshot_catalog(payload):
+    """Recreate only the saved model hierarchy, never substitute today's catalog or quantities."""
+    rules = {"groups": payload.get("generation_rules", {}).get("groups", {})}
+    catalog = {"products": payload.get("products", [])}
+    if rules["groups"]:
+        return project_generation_hierarchy(catalog, rules)[0]
+    return project_generation_sources(catalog, "detail", rules)[0]
 
 
 def freeze_summary_plans(payload, groups):

@@ -33,6 +33,28 @@
 #snapshot-comparison .dialog-actions { margin: 10px 0 0; }
 dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
 
+#open-adjustments[aria-pressed="true"] { color: var(--primary); background: var(--blue-soft); }
+.adjustment-report { min-width: 0; }
+.adjustment-report h3, .adjustment-issues { margin: 0; font-size: var(--type-table); }
+.adjustment-filters { display: flex; flex-wrap: wrap; gap: 6px 12px; max-width: 100%; }
+.adjustment-filters .field { max-width: 100%; }
+.adjustment-filters select { min-width: 0; max-width: 18rem; }
+#snapshot-detail .adjustment-scroll { max-height: min(38vh, 460px); }
+.adjustment-scroll .detail-table td { white-space: nowrap; min-width: 0; }
+.adjustment-scroll .detail-table :is(th, td) { text-align: right; }
+.adjustment-scroll .detail-table :is(th, td):first-child { min-width: 0; text-align: left; }
+.adjustment-series + .adjustment-series { border-top: 1px solid var(--border); }
+.adjustment-series > summary { padding: 12px 14px; cursor: pointer; overflow-wrap: anywhere; }
+.adjustment-series > summary:hover, .adjustment-series[open] > summary { background: var(--surface-soft); }
+.adjustment-series > summary .badge { margin-inline-start: 4px; }
+.adjustment-note, .adjustment-totals, .adjustment-counts { color: var(--muted); font-size: var(--type-note); }
+.adjustment-totals { display: inline-block; margin-inline-start: 8px; }
+.adjustment-values { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; padding: 10px 14px; }
+.adjustment-values dt { color: var(--muted); font-size: var(--type-note); }
+.adjustment-values dd { margin: 2px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.adjustment-counts { padding: 0 14px 10px; }
+.adjustment-issues { padding: 10px 14px; color: var(--amber); }
+
 @media (min-width: 761px) {
   .history-archive-nav, #snapshot-detail, #snapshot-detail > .card {
     display: flex; flex-direction: column;

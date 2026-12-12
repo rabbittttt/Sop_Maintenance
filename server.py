@@ -432,6 +432,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     self._json(snapshot_backup.status())
                 elif path == "/api/committee-decisions":
                     self._json(store.committee_decisions())
+                elif path == "/api/committee-adjustments":
+                    from sop.committee_adjustments import adjustment_report
+                    self._json(adjustment_report(store))
                 elif path.startswith("/api/committee-decisions/"):
                     self._json(store.get_committee_decision(path.removeprefix("/api/committee-decisions/")))
                 elif path == "/api/snapshots":

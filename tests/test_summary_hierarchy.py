@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.committee_fixture import confirm_month
+from sop.committee_adjustments import adjustment_report
 from sop.plan_scope import MODEL_PLAN_LABEL, is_model_plan, plan_total
 from sop.reconcile_baseline import capture_baseline
 from sop.store import ConflictError, SOPStore, TZ, ValidationError
@@ -182,6 +183,27 @@ class SummaryHierarchyTest(unittest.TestCase):
             self.store.save_grid_batch(self.body(changes=[{"product_id": parent["id"], "month": "2026-10", "sop": 99, "revision": 0}]))
         with self.assertRaisesRegex(ValidationError, "共享规则"):
             self.store.save_grid_batch(self.body(catalog_changes=[{"id": parent["id"], "revision": parent["revision"], "model": "改名"}]))
+
+    def test_adjustments_keep_frozen_parent_and_member_lock_totals_separate(self):
+        data = json.loads(self.source.read_text(encoding="utf-8"))
+        for row in data["model_sales"]:
+            row["complete"] = True
+        self.source.write_text(json.dumps(data), encoding="utf-8")
+        self.save("old", 10)
+        self.save("new", 20)
+        self.store.manual_snapshot("before")
+        self.current = self.current.replace(day=29)
+        self.save(self.parent()["id"], 50)
+        self.store.save_grid_batch(self.body(committee={
+            "level": 1, "period": "2026-10", "scope": "all", "meeting_date": "2026-10-29",
+            "start_month": "2026-10", "end_month": "2026-10",
+            "base_revision": self.store.state()["committee"]["base_revision"]}))
+        self.current = datetime(2026, 11, 2, 12, tzinfo=TZ)
+        report = adjustment_report(self.store)
+        parent, = [r for r in report["series"] if r["scope"] == "summary"]
+        self.assertEqual((parent["initial"], parent["final"], parent["locked"], parent["net"]), (30, 50, 30, -20))
+        self.assertEqual(sorted(r["locked"] for r in report["series"] if r["scope"] == "member"), [10, 20])
+        self.assertEqual({r["scope"]: r["samples"] for r in report["summary"]}, {"summary": 1, "member": 2})
 
     def test_matching_uses_frozen_parent_override_without_double_counting_members(self):
         parent = self.parent()
