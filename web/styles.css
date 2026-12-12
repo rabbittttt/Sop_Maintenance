@@ -776,19 +776,19 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .plan-table tbody tr:last-child > td { border-bottom: 0; }
 
 /* Disclosure Gutter & Hierarchy Indentation */
-.annual-sheet .model-name {
+:is(.annual-sheet, .match-report) .model-name {
   display: inline-grid; grid-template-columns: 10px minmax(0, 1fr); gap: 4px;
   align-items: center; vertical-align: middle; max-width: 100%; min-height: 24px;
   margin: 0; padding: 0; border: 0; background: transparent; color: inherit;
   font: inherit; font-size: var(--type-table); font-weight: 600; line-height: 1.4; text-align: start;
 }
-.annual-sheet .model-name > span { grid-column: 2; overflow-wrap: anywhere; }
-.annual-sheet button.model-name::before {
+:is(.annual-sheet, .match-report) .model-name > span { grid-column: 2; overflow-wrap: anywhere; }
+:is(.annual-sheet, .match-report) button.model-name::before {
   content: ''; grid-column: 1; grid-row: 1; justify-self: center;
   width: 4px; height: 4px; border: solid #878e96; border-width: 1px 1px 0 0; transform: rotate(45deg);
 }
-.annual-sheet button.model-name[aria-expanded="true"]::before { transform: rotate(135deg); }
-.annual-sheet button.model-name:is(:hover,:focus-visible)::before { border-color: currentColor; }
+:is(.annual-sheet, .match-report) button.model-name[aria-expanded="true"]::before { transform: rotate(135deg); }
+:is(.annual-sheet, .match-report) button.model-name:is(:hover,:focus-visible)::before { border-color: currentColor; }
 .annual-sheet .plan-table .model-row .sticky-name { padding-left: 18px; }
 .annual-sheet .plan-table .version-row .sticky-name { padding-left: 31px; }
 .generation-member-row .sticky-name { padding-left: 30px; }
@@ -880,95 +880,127 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .detail-table small { display: block; color: var(--muted); margin-top: 2px; font-size: var(--type-note); }
 .detail-table + h3, .table-scroll + h3 { margin-top: 22px; }
 
-/* Annual matching matrices */
-.match-report {
-  --match-first: 90px;
-  --match-second: 158px;
-  --match-head: #e6effa;
-  --match-green: #e6f4e6;
-  --match-line: #d4dce7;
-}
-.match-report .panel-head { padding: 9px 14px; }
+/* Annual matching shares the SOP hierarchy, calendar and amount columns. */
+.match-report { --match-first: 170px; --match-total: 98px; }
+.match-report .panel-head { padding: 10px 14px; gap: 6px 12px; }
 .match-report .panel-head h2 { margin: 0; }
-.match-report .toolbar { gap: 8px; }
+.match-report .sheet-meta { font-variant-numeric: tabular-nums; }
+.match-report .sheet-meta strong { margin-left: 4px; font-size: var(--type-section); color: var(--primary-hover); }
+.match-scope { margin-left: 8px; font-size: var(--type-table); font-weight: 500; color: var(--muted); }
 .match-year {
-  --edge-radius: calc(var(--radius-control) - 1px);
   display: inline-flex; align-items: center; border: 1px solid var(--control-border);
   border-radius: var(--radius-control); font-size: var(--type-table); line-height: 1;
 }
 .match-year button {
-  width: 30px; height: 30px; padding: 0; font-size: 20px; line-height: 1;
-  background: transparent; border: 0; border-radius: 0; color: var(--muted);
+  width: calc(var(--control-height) - 2px); height: calc(var(--control-height) - 2px);
+  padding: 0; font-size: 20px; line-height: 1;
+  background: transparent; border: 0; border-radius: inherit; color: var(--muted);
 }
-.match-year button:first-of-type { border-radius: var(--edge-radius) 0 0 var(--edge-radius); }
-.match-year button:last-of-type { border-radius: 0 var(--edge-radius) var(--edge-radius) 0; }
 .match-year button:hover { background: var(--blue-soft); color: var(--primary); }
 .match-year strong { min-width: 58px; text-align: center; }
 .match-key { display: inline-flex; gap: 6px; align-items: center; font-size: var(--type-note); color: var(--muted); }
-.match-key::before { content: ""; width: 14px; height: 12px; border: 1px solid #b4cfb8; border-radius: 2px; background: var(--match-green); }
+.match-key::before {
+  content: ""; width: 14px; height: 12px; border: 1px solid var(--control-hover);
+  border-radius: 3px; background: var(--blue-soft);
+}
 .match-scroll {
   max-height: min(68dvh,760px); isolation: isolate;
-  scroll-padding-left: calc(var(--match-first) + var(--match-second));
+  scroll-padding-left: var(--match-first);
 }
+.match-overview .match-scroll { max-height: none; }
 .match-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .match-table {
-  width: max(100%, calc(var(--match-first) + var(--match-second) + 13 * 74px + var(--source-width, 0px)));
+  width: max(100%, calc(var(--match-first) + 12 * 74px + var(--match-total) + var(--source-width, 0px)));
   border-spacing: 0; table-layout: fixed; color: var(--text);
   font-size: var(--type-table); line-height: 1.4; font-variant-numeric: tabular-nums;
 }
 .match-table :is(th,td) {
-  height: 32px; padding: 4px 5px; text-align: center; overflow-wrap: anywhere;
-  border-right: 1px solid var(--match-line); border-bottom: 1px solid var(--match-line);
+  height: 32px; padding: 4px 7px; text-align: right; overflow-wrap: anywhere;
+  border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
 }
 .match-table tr > :last-child { border-right: 0; }
 .match-table tbody tr:last-child > * { border-bottom: 0; }
-.match-table th { background: var(--surface); font-weight: 600; }
-.match-table .match-first { position: sticky; left: 0; z-index: 1; width: var(--match-first); }
-.match-table .match-second {
-  position: sticky; left: var(--match-first); z-index: 1;
-  width: var(--match-second); border-right-color: #b6c4d6;
+.match-table .match-first {
+  position: sticky; left: 0; z-index: 1; width: var(--match-first);
+  background: var(--surface); font-weight: 600; border-right-color: var(--border-strong);
 }
 .match-table thead th {
-  z-index: 2; height: 35px; background: var(--match-head); color: var(--navy);
-  font-weight: 650; border-bottom-color: #b6c4d6;
+  z-index: 3; height: 38px; padding: 6px 5px; text-align: center;
+  background: var(--sheet-header); font-weight: 650; border-bottom-color: var(--border-strong);
 }
-.match-table thead :is(.match-first,.match-second) { z-index: 3; }
-.match-table thead .is-current { color: var(--primary-hover); box-shadow: inset 0 -2px var(--primary); }
-.match-table .match-sum { font-weight: 650; }
-.match-scores tbody .match-sum { background: #fff8e1; }
-.match-scores .match-brand > :is(.match-second,td) { background: var(--sheet-header); font-weight: 650; }
-.match-scores .match-total > :is(th,td) { font-weight: 700; background: var(--match-head); color: #1c3d72; }
+.match-table thead .match-first { z-index: 4; background: var(--sheet-header); }
+.match-table thead .is-past { color: var(--muted); }
+.match-table thead .is-current { color: var(--primary-hover); background: var(--blue-soft); }
+.match-table .match-sum { width: var(--match-total); font-weight: 650; }
+.match-table tbody .match-sum { background: var(--surface-soft); }
+.match-scores .match-first { text-align: left; padding: 0 12px; }
+.match-scores .match-brand { font-weight: 650; }
+.match-scores .match-brand:not(:first-child) > * { border-top: 1px solid var(--border-strong); }
+.match-scores button.model-name { width: 100%; min-height: 31px; }
+.match-scores .match-model .match-first { padding: 4px 8px 4px 40px; font-weight: 500; }
+.match-scores .match-total > :is(th,td) {
+  font-weight: 700; background: var(--sheet-header); border-top: 1px solid var(--border-strong);
+}
 .match-scores td:not(.match-sum) { padding: 0; }
 .match-score {
-  display: block; width: 100%; min-height: 31px; padding: 3px 0; background: none;
-  border: 0; color: inherit; font: inherit; font-variant-numeric: tabular-nums;
+  display: block; width: 100%; min-height: 31px; padding: 3px 7px; text-align: right;
+  background: none; border: 0; color: inherit; font: inherit; font-variant-numeric: tabular-nums;
 }
-.match-table .match-empty { color: #818c9c; }
-.match-table tbody tr:hover > td:not(.match-window) { background: var(--hover-row); }
+.match-table .match-empty { color: var(--muted); font-weight: 400; }
+.match-table tbody tr:hover > :is(th,td):not(.match-window) { background: var(--hover-row); }
 .match-table .match-score:is(:hover,:focus-visible) {
   background: var(--blue-soft); color: var(--primary-hover); outline: 2px solid var(--primary); outline-offset: -2px;
 }
 .match-weeks { --source-width: 118px; }
 .match-weeks thead th:last-child { width: var(--source-width); }
-.match-weeks tbody .match-first { vertical-align: top; padding-top: 9px; }
-.match-weeks tbody .match-first span { display: block; position: sticky; top: 44px; }
-.match-detail h2 span { white-space: nowrap; }
-.match-weeks tbody .match-second { font-weight: 500; }
-.match-weeks .match-window { background: var(--match-green); }
-.match-weeks tbody td { text-align: right; padding-block: 1px; }
-.match-weeks tbody .match-sources { text-align: center; }
-.match-weeks .match-sources button { padding: 2px; }
+.match-weeks tbody .match-first { text-align: center; font-weight: 500; }
+.match-weeks .match-window { background: var(--blue-soft); }
+.match-weeks tbody .match-sources { text-align: center; padding-block: 1px; }
+.match-weeks .match-sources button { padding: 3px 5px; }
+
 dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px; }
-.match-detail-info { display: flex; gap: 4px 16px; flex-wrap: wrap; margin: 10px 0; font-size: var(--type-table); }
-.match-detail .table-scroll { max-height: 62dvh; }
+.match-detail h2 span { white-space: nowrap; font-size: var(--type-section); color: var(--primary-hover); margin-left: 8px; }
+.match-detail-info { margin: 10px 0 14px; overflow-wrap: anywhere; }
+.match-detail-info .match-key::before { background: var(--primary); border: 0; width: 10px; height: 10px; }
+.match-detail-info .match-actual-key::before {
+  width: 18px; height: 0; border-top: 2px dashed var(--teal); border-radius: 0; background: none;
+}
+.match-chart {
+  background: var(--surface-soft); border: 1px solid var(--border); border-radius: var(--radius-panel);
+  padding: 36px 10px 30px; margin-bottom: 14px; font-size: var(--type-note); font-variant-numeric: tabular-nums;
+}
+.match-plot {
+  position: relative; display: flex; height: clamp(70px,11dvh,120px); border-bottom: 1px solid var(--border-strong);
+  background: linear-gradient(var(--border) 1px, transparent 1px) 0 0/100% 50%;
+}
+.match-bar-slot { position: relative; flex: 1; text-align: center; }
+.match-bar { position: absolute; inset: auto 25% 0; border-radius: 4px 4px 0 0; background: var(--primary); }
+.match-bar-week, .match-bar-value { position: absolute; left: 0; width: 100%; }
+.match-bar-week { top: calc(100% + 4px); color: var(--muted); }
+.match-bar-value { bottom: calc(100% + 5px); }
+.match-actual-line {
+  position: absolute; left: 0; right: 0; border-top: 2px dashed var(--teal); pointer-events: none;
+  box-shadow: 0 1px var(--surface),0 -1px var(--surface);
+}
+.match-detail .table-scroll { max-height: clamp(160px,calc(100dvh - 440px),54dvh); }
 .match-detail .detail-table :is(th,td) { padding: 5px 8px; min-width: auto; white-space: nowrap; }
-@media (max-width: 700px) {
-  .match-report { --match-first: 64px; --match-second: 106px; }
+.match-detail .dialog-actions { margin-top: 10px; padding-top: 10px; }
+@media (max-width: 820px) {
+  .match-report { --match-first: 120px; --match-total: 90px; }
   .match-report .panel-head { padding: 8px 10px; }
-  .match-report .panel-head .toolbar { justify-content: space-between; flex-grow: 1; }
-  .match-scores :is(td,th), .match-score { min-height: 38px; }
-  .match-score { padding-block: 6px; }
-  .match-table .match-second { font-size: 12px; }
+  .match-report .segmented button { min-height: 38px; }
+  .match-scores button.model-name, .match-score, .match-weeks .match-sources button { min-height: 44px; }
+  .match-scores .match-first { padding-inline: 7px; }
+  .match-scores .match-model .match-first { padding-left: 30px; }
+  .match-score { padding-inline: 5px; }
+  dialog:has(.match-detail) { padding: 14px 12px; }
+  .match-detail h2 span { display: block; margin: 4px 0 0; }
+  .match-chart { padding: 14px 6px 30px; }
+  .match-bar-value, .match-bar-slot:is(:nth-child(2),:nth-child(2n+3)) .match-bar-week { display: none; }
+  .match-detail .detail-table :is(th,td) { padding-inline: 6px; }
+  .match-detail .detail-table tr > :first-child { position: sticky; left: 0; background: var(--surface); }
+  .match-detail .detail-table thead th:first-child { background: var(--surface-soft); z-index: 3; }
+  .match-detail .dialog-actions { flex-wrap: wrap; }
 }
 
 .activity > article { padding: 14px 0; border-bottom: 1px solid var(--border); }

@@ -1,5 +1,6 @@
 /* Annual matching uses the same model scopes and Sunday cutoffs as the monthly detail. */
 let matchYear = '';
+let matchMetric = 'scores';
 
 function defaultReceiptMonth() {
   const last = shift(state.current_month,-1);
@@ -12,8 +13,8 @@ function matchAverage(scores) {
   return official.length ? official.reduce((sum,value) => sum + value,0) / official.length : null;
 }
 
-function matchPlanTotal(plans) {
-  const known = plans.filter(value => value != null);
+function matchQuantityTotal(values) {
+  const known = values.filter(value => value != null);
   return known.length ? known.reduce((sum,value) => sum + value,0) : null;
 }
 
@@ -34,40 +35,85 @@ function matchRowLabel(row) {
 }
 
 function matchHeader(months,weekly) {
-  const labels = weekly ? ['产品','WEEK'] : ['品牌','产品'];
-  const summary = weekly ? '已确认月份合计' : '有正式成绩的月份平均匹配率';
-  return `<thead><tr><th scope="col" class="match-first">${labels[0]}</th><th scope="col" class="match-second">${labels[1]}</th>
-    ${months.map((m,i)=>`<th scope="col"${m === state.current_month ? ' class="is-current"' : ''}>${i+1}月</th>`).join('')}
-    <th scope="col" class="match-sum" title="${summary}">合计</th>${weekly ? '<th scope="col">计委结论</th>' : ''}</tr></thead>`;
+  const summary = weekly ? '合计' : matchMetric === 'scores' ? '年均匹配率' : '累计入库';
+  const label = weekly ? '周起始日' : '<button type="button" class="model-name" data-match-all><span>品牌 / 车型</span></button>';
+  return `<thead><tr><th scope="col" class="match-first">${label}</th>
+    ${months.map(m=>`<th scope="col" class="${m===state.current_month?'is-current':m<state.current_month?'is-past':''}">${shortMonth(m)}</th>`).join('')}
+    <th scope="col" class="match-sum">${summary}</th>${weekly ? '<th scope="col">计委结论</th>' : ''}</tr></thead>`;
 }
 
-function matchScoreTable(report) {
-  const {months,rows} = report;
-  const counts = new Map();
-  for (const row of rows) if (row.kind !== 'total') counts.set(row.brand,(counts.get(row.brand)||0)+1);
-  const body = rows.map((row,index)=>{
-    const label = matchRowLabel(row);
-    let heading = '';
-    if (row.kind === 'total') {
-      heading = `<th scope="row" colspan="2" class="match-first">${label}</th>`;
-    } else {
-      if (!index || rows[index-1].brand !== row.brand)
-        heading = `<th scope="rowgroup" class="match-first" rowspan="${counts.get(row.brand)}">${esc(row.brand)}</th>`;
-      heading += `<th scope="row" class="match-second">${esc(label)}</th>`;
-    }
-    const cells = row.scores.map((score,i)=>{
+function matchSummary(row) {
+  const count = row[matchMetric].filter(v=>v != null).length;
+  return matchMetric === 'scores'
+    ? {value:pct(matchAverage(row.scores)), label:'年均匹配率', note:`${count} 个月已计分`}
+    : {value:fmt(matchQuantityTotal(row.actuals)), label:'累计入库', note:`${count} 个月已录入`, unit:count?' 辆':''};
+}
+
+function matchScoreTable({months,rows}) {
+  // Keep the API row index for drill-down even though brands precede their models here.
+  const groups = new Map();
+  rows.forEach((row,i)=>{
+    if (!groups.has(row.brand)) groups.set(row.brand,[]);
+    const group = groups.get(row.brand);
+    if (row.kind === 'model') group.push(i);
+    else group.unshift(i);
+  });
+  const scoring = matchMetric === 'scores';
+  const body = [...groups.values()].flat().map(index=>{
+    const row = rows[index], label = matchRowLabel(row);
+    const heading = row.kind === 'brand'
+      ? `<button type="button" class="model-name" data-match-brand="${esc(row.brand)}"><span>${esc(row.brand)}</span></button>`
+      : esc(label);
+    const cells = row[matchMetric].map((value,i)=>{
       const status = row.statuses[i];
       if (status === 'inactive') return '<td class="match-empty" title="无适用车型">—</td>';
       const actual = row.actuals[i];
-      const title = [label,months[i],statusText(status),actual == null ? '' : '实际入库 '+fmt(actual)+' 辆'].filter(Boolean).join(' · ');
-      return `<td><button type="button" class="match-score${score == null ? ' match-empty' : ''}" data-match-row="${index}" data-month="${months[i]}"
-        aria-label="${esc(title)} · ${pct(score)}" title="${esc(title)}">${pct(score)}</button></td>`;
+      const title = [label,months[i],statusText(status),actual == null ? '' : '实际入库 '+fmt(actual)+' 辆',
+        row.scores[i] == null ? '' : '匹配率 '+pct(row.scores[i])].filter(Boolean).join(' · ');
+      return `<td><button type="button" class="match-score${value == null ? ' match-empty' : ''}" data-match-row="${index}" data-month="${months[i]}"
+        aria-label="${esc(title)}" title="${esc(title)}">${scoring?pct(value):fmt(value)}</button></td>`;
     }).join('');
-    const count = row.scores.filter(value => value != null).length;
-    return `<tr class="match-${row.kind}">${heading}${cells}<td class="match-sum" title="${count} 个月的平均匹配率">${pct(matchAverage(row.scores))}</td></tr>`;
+    const sum = matchSummary(row);
+    return `<tr class="match-${row.kind}" data-brand="${esc(row.brand)}">
+      <th scope="row" class="match-first">${heading}</th>${cells}<td class="match-sum" title="${sum.note}">${sum.value}</td></tr>`;
   }).join('');
-  return `<div class="table-scroll match-scroll" tabindex="0" aria-label="年度计划匹配率">
-    <table class="match-table match-scores" aria-label="${matchYear}年车型匹配率">${matchHeader(months,false)}<tbody>${body}</tbody></table></div>`;
+  return `<table class="match-table match-scores" aria-label="${matchYear}年${scoring?'计划匹配率':'实际入库量（辆）'}">${matchHeader(months,false)}<tbody>${body}</tbody></table>`;
+}
+
+function bindMatchOverview(host,report) {
+  const scroller = $('.match-scroll',host), collapsed = new Set();
+  const total = report.rows.find(row=>row.kind==='total');
+  const syncGroups = ()=>{
+    const all = $('[data-match-all]',host);
+    all.setAttribute('aria-expanded',!collapsed.size);
+    all.title = collapsed.size ? '展开全部车型' : '收起全部车型';
+    for (const btn of $$('[data-match-brand]',host)) btn.setAttribute('aria-expanded',!collapsed.has(btn.dataset.matchBrand));
+    for (const tr of $$('.match-model',host)) tr.hidden = collapsed.has(tr.dataset.brand);
+  };
+  const redraw = ()=>{
+    const sum = matchSummary(total);
+    $('.sheet-meta',host).innerHTML = `<span>${sum.label} <strong>${sum.value}${sum.unit||''}</strong></span><span>${sum.note}</span>`;
+    for (const btn of $$('[data-match-metric]',host)) btn.setAttribute('aria-pressed',btn.dataset.matchMetric===matchMetric);
+    scroller.innerHTML = matchScoreTable(report);
+    syncGroups();
+  };
+  host.onclick = event=>{
+    const btn = event.target.closest('button');
+    if (!btn) return;
+    const {matchBrand,matchMetric:metric,matchRow,month} = btn.dataset;
+    if (metric && metric !== matchMetric) {
+      matchMetric = metric;
+      redraw();
+    } else if (btn.hasAttribute('data-match-all')) {
+      if (collapsed.size) collapsed.clear();
+      else for (const row of report.rows) if (row.kind==='brand') collapsed.add(row.brand);
+      syncGroups();
+    } else if (matchBrand != null) {
+      if (!collapsed.delete(matchBrand)) collapsed.add(matchBrand);
+      syncGroups();
+    } else if (matchRow != null) openMatchDetail(report.rows[matchRow],month);
+  };
+  redraw();
 }
 
 function matchWeekSources(row) {
@@ -76,9 +122,8 @@ function matchWeekSources(row) {
 
 function matchWeekTable(report) {
   const {months,weeks,zero_weeks} = report;
-  const body = weeks.map((week,index)=>{
+  const body = weeks.map(week=>{
     const day = week.business_date;
-    const product = index ? '' : `<th scope="rowgroup" class="match-first" rowspan="${weeks.length}"><span>${esc(matchScopeLabel())}</span></th>`;
     const cells = week.plans.map((value,i)=>{
       const distance = (Date.parse(zero_weeks[i]) - Date.parse(day)) / (7*86400000);
       const scored = distance >= 0 && distance <= 13;
@@ -86,8 +131,8 @@ function matchWeekTable(report) {
       return `<td class="${scored ? 'match-window' : ''}${value == null ? ' match-empty' : ''}" title="${esc(title)}">${fmt(value)}</td>`;
     }).join('');
     const sources = matchWeekSources(week).map(matchDecisionButton).join(' ');
-    return `<tr>${product}<th scope="row" class="match-second" title="截至 ${day} 24:00">${matchMonday(day)}</th>
-      ${cells}<td class="match-sum">${fmt(matchPlanTotal(week.plans))}</td><td class="match-sources">${sources || '—'}</td></tr>`;
+    return `<tr><th scope="row" class="match-first match-second" title="截至 ${day} 24:00">${matchMonday(day)}</th>
+      ${cells}<td class="match-sum">${fmt(matchQuantityTotal(week.plans))}</td><td class="match-sources">${sources || '—'}</td></tr>`;
   }).join('');
   return `<div class="table-scroll match-scroll" tabindex="0" aria-label="周度计委确认量">
     <table class="match-table match-weeks" aria-label="${matchYear}年周度计委确认量">${matchHeader(months,true)}<tbody>${body}</tbody></table></div>`;
@@ -102,7 +147,9 @@ function exportMatchingYear(report) {
   exportCSV(`计划匹配率_${matchYear}.csv`,['品牌','产品',...months,'合计（平均匹配率）'],[
     ...rows.map(row=>[row.brand,matchRowLabel(row),...[...row.scores,matchAverage(row.scores)].map(v=>v == null ? '' : pct(v))]),
     [],['产品','WEEK',...months,'合计','计委结论'],
-    ...weeks.map(week=>[matchScopeLabel(),matchMonday(week.business_date),...week.plans,matchPlanTotal(week.plans),matchWeekSources(week).join('、')])
+    ...weeks.map(week=>[matchScopeLabel(),matchMonday(week.business_date),...week.plans,matchQuantityTotal(week.plans),matchWeekSources(week).join('、')]),
+    [],['品牌','车型',...months,'累计入库（辆）'],
+    ...rows.map(row=>[row.brand,matchRowLabel(row),...row.actuals,matchQuantityTotal(row.actuals)])
   ]);
 }
 
@@ -142,22 +189,47 @@ async function matchingPage() {
   const empty = !report.rows.length;
   tools.innerHTML = `<div class="match-year"><button type="button" data-year-step="-1" aria-label="上一年" ${matchYear==='1900'?'disabled':''}>‹</button>
       <strong>${matchYear}年</strong><button type="button" data-year-step="1" aria-label="下一年" ${matchYear==='2199'?'disabled':''}>›</button></div>
-    <div class="toolbar">${button('导出年度报表','export-match-year','secondary small',empty?'disabled':'')}${button('维护入库实绩','edit-receipts','primary small')}</div>`;
-  host.innerHTML = pageHeading('matching') + `<section class="card match-report" aria-label="车型匹配率">
-    ${empty ? '<div class="empty-state">该年度暂无适用车型</div>' : matchScoreTable(report)}
-    </section>${empty ? '' : `<section class="card match-report"><div class="panel-head"><h2>周度计委确认量（辆）</h2>
-      <span class="match-key">14周计分区间</span></div>${matchWeekTable(report)}</section>`}`;
+    <div class="toolbar plan-actions">${button(planToolIcon('export')+'导出年度报表','export-match-year','small',empty?'disabled':'')}${button(planToolIcon('edit')+'维护入库实绩','edit-receipts','primary small')}</div>`;
+  host.innerHTML = pageHeading('matching') + (empty
+    ? '<section class="card empty-state">该年度暂无适用车型</section>'
+    : `<section class="card match-report match-overview" aria-label="年度车型汇总">
+        <div class="panel-head">
+          <div role="group" aria-label="年度指标" class="segmented">
+            <button type="button" data-match-metric="scores">计划匹配率</button>
+            <button type="button" data-match-metric="actuals">实际入库量</button>
+          </div>
+          <div class="sheet-meta" aria-live="polite"></div>
+        </div>
+        <div class="table-scroll match-scroll" tabindex="0" aria-label="年度车型汇总"></div>
+      </section>
+      <section class="card match-report">
+        <div class="panel-head"><h2>周度计委确认量（辆）<span class="match-scope">${esc(model||brand||'全部品牌')}</span></h2>
+          <span class="match-key">14 周计分区间</span></div>
+        ${matchWeekTable(report)}
+      </section>`);
   for (const control of $$('[data-year-step]',tools)) control.onclick = async ()=>{
     matchYear = String(Number(matchYear)+Number(control.dataset.yearStep));
     await matchingPage();
     if (page === 'matching') $(`[data-year-step="${control.dataset.yearStep}"]`)?.focus({preventScroll:true});
   };
   $('[data-action="export-match-year"]',tools).onclick = ()=>exportMatchingYear(report);
-  const scores = $('.match-scores',host);
-  if (scores) scores.onclick = event=>{
-    const cell = event.target.closest('[data-match-row]');
-    if (cell) openMatchDetail(report.rows[cell.dataset.matchRow],cell.dataset.month);
-  };
+  if (!empty) bindMatchOverview($('.match-overview',host),report);
+}
+
+function matchChart({rows,actual}) {
+  const known = rows.filter(r=>r.plan != null);
+  if (!known.length && actual == null) return '';
+  const max = Math.max(1,actual ?? 0,...known.map(r=>r.plan));
+  const height = value=>100*value/max+'%';
+  const line = actual == null ? '' : `<span class="match-actual-line" style="bottom:${height(actual)}"></span>`;
+  const bars = rows.map(({week,plan,status})=>{
+    const label = plan == null ? statusText(status) : fmt(plan)+' 辆';
+    return `<div class="match-bar-slot" title="W${week} · ${esc(label)}">
+      ${plan == null ? '' : `<span class="match-bar" style="height:${height(plan)}"></span>`}
+      <span class="match-bar-value">${fmt(plan)}</span><span class="match-bar-week">W${week}</span></div>`;
+  }).join('');
+  return `<div class="match-chart" role="img" aria-label="14 周计委确认量与实际入库量对比">
+    <div class="match-plot">${bars}${line}</div></div>`;
 }
 
 async function openMatchDetail(row,month) {
@@ -174,16 +246,23 @@ async function openMatchDetail(row,month) {
   if (request !== activeRequest || page !== 'matching') return;
   const title = [scope.brand,scope.model].filter(Boolean).join(' · ') || '总计';
   const receiptAttrs = `data-month="${month}" data-brand="${esc(scope.brand)}" data-model="${esc(scope.model)}"`;
+  const cutoff = d.zero_week || d.rows.find(r=>r.week===0)?.business_date;
+  const missing = d.rows.filter(r=>r.status==='missing_decision').length;
   openDialog(`<div class="match-detail"><h2>${esc(title)} · ${shortMonth(month)} <span>匹配率 ${pct(d.score)}</span></h2>
-    <div class="match-detail-info"><span>实际入库量 <strong>${fmt(d.actual)}</strong> 辆</span>
-      <span>${esc([statusText(d.actual_status),d.actual_source].filter(Boolean).join(' · '))}</span><span>计委结论 ${d.complete_weeks} / 14 周</span></div>
+    <div class="match-detail-info sheet-meta">
+      <span class="match-key">计委确认量（辆） <strong>${d.complete_weeks} / 14 周</strong></span>
+      <span class="match-key match-actual-key">实际入库 <strong>${fmt(d.actual)}</strong> 辆</span>
+      <span>${esc([statusText(d.actual_status),d.actual_source].filter(Boolean).join(' · '))}</span>
+      ${cutoff?`<span>W0 截止日 ${esc(cutoff)}</span>`:''}
+      ${missing?`<span class="badge warn">缺 ${missing} 周计委结论</span>`:''}</div>
+    ${matchChart(d)}
     <div class="table-scroll" tabindex="0" aria-label="匹配率计算明细"><table class="detail-table"><thead><tr>
-      <th>提前周次</th><th>取数日（24点）</th><th>计委结论</th><th class="number">计委确认量</th><th class="number">实际入库量</th>
-      <th class="number">单周匹配率</th><th class="number">权重</th><th class="number">加权贡献</th><th>状态</th></tr></thead>
-      <tbody>${d.rows.map(r=>`<tr><td>W${r.week}</td><td>${r.business_date}</td><td>${r.decision_ids.map(matchDecisionButton).join(' ') || '—'}</td>
-        <td class="number">${fmt(r.plan)}</td><td class="number">${fmt(r.actual)}</td><td class="number">${pct(r.match)}</td>
-        <td class="number">${fmt(r.weight*100)}%</td><td class="number">${r.contribution==null?'—':r.contribution.toFixed(2)+' pp'}</td>
-        <td>${esc(statusText(r.status))}</td></tr>`).join('')}</tbody></table></div>
+      <th>提前周次</th><th class="number">计委确认量</th><th class="number">实际入库量</th><th class="number">单周匹配率</th>
+      <th class="number">权重</th><th class="number">加权贡献（百分点）</th><th>取数日（24点）</th><th>计委结论</th><th>状态</th></tr></thead>
+      <tbody>${d.rows.map(r=>`<tr><td>W${r.week}</td><td class="number">${fmt(r.plan)}</td>
+        <td class="number">${fmt(r.actual)}</td><td class="number">${pct(r.match)}</td>
+        <td class="number">${fmt(r.weight*100)}%</td><td class="number">${r.contribution==null?'—':r.contribution.toFixed(2)}</td>
+        <td>${r.business_date}</td><td>${r.decision_ids.map(matchDecisionButton).join(' ') || '—'}</td><td>${esc(statusText(r.status))}</td></tr>`).join('')}</tbody></table></div>
     <div class="dialog-actions">${button('导出考核明细','export-match')}${button('维护入库实绩','edit-receipts','primary',receiptAttrs)}</div></div>`);
   $('[data-action="export-match"]').onclick = ()=>exportCSV(`匹配率_${title}_${month}.csv`,
     ['提前周次','业务日期','计委结论编号','计委确认量','实际入库量','匹配率%','权重','贡献百分点','状态'],

@@ -149,7 +149,7 @@ async function checkModuleControls(page) {
   assert.equal(matchScope.get('year'),'2026');
   assert.equal(matchScope.has('month'),false);
   await page.locator('.match-scores').waitFor();
-  assert.equal(await page.locator('.match-weeks tbody .match-first').innerText(),'R7 2026款');
+  assert.equal(await page.locator('.match-scope').innerText(),'R7 2026款');
   await model.fill('Pro');
   assert.equal(await scope.locator('#scope-model-list').getByRole('option').count(),0);
   assert.equal(await page.locator('#match-product').count(),0);
@@ -219,7 +219,29 @@ async function checkAnnualMatching(page) {
     assert.equal(await page.locator('main input[type="month"]').count(),0);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     assert.deepEqual(await scores.locator('thead th').allTextContents(),
-      ['品牌','产品',...Array.from({length:12},(_,i)=>i+1+'月'),'合计']);
+      ['品牌 / 车型',...Array.from({length:12},(_,i)=>'2026.'+String(i+1).padStart(2,'0')),'年均匹配率']);
+    assert.equal(await scores.locator('.match-total .match-sum').innerText(),'47.5%');
+    const toggle=scores.locator('[data-match-brand="享界"]');
+    const modelRow=scores.locator('.match-model[data-brand="享界"]');
+    assert.equal(await modelRow.locator('th').innerText(),'S9 2026款');
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    assert.equal(await modelRow.isVisible(),false);
+    await page.locator('[data-match-metric="actuals"]').click();
+    assert.equal(await modelRow.isVisible(),false);
+    assert.equal(await scores.locator('.match-model[data-brand="智界"]').isVisible(),true);
+    assert.deepEqual((await scores.locator('.match-total [data-month]').allTextContents()).slice(0,3),['0','95','—']);
+    assert.equal(await scores.locator('.match-total .match-sum').innerText(),'95');
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+    await page.locator('[data-match-metric="scores"]').click();
+    assert.equal(await modelRow.isVisible(),true);
+    const all=scores.locator('[data-match-all]');
+    await all.click();
+    assert.equal(await scores.locator('.match-model:visible').count(),0);
+    assert.equal(await scores.locator('.match-brand:visible').count(),2);
+    await all.click();
+    assert.equal(await scores.locator('.match-model:visible').count(),2);
     assert.equal(await scores.locator('.match-total .match-sum').innerText(),'47.5%');
     assert.equal(await weeks.locator('tbody .match-second').first().innerText(),'2025/09/29');
     assert.equal(await weeks.locator('td.match-window').count(),12*14);
@@ -234,9 +256,11 @@ async function checkAnnualMatching(page) {
     if(width===1440)assert.match(await download('[data-action="export-match-year"]'),/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29/);
     for(const [kind,model] of [['brand',''],['model','S9 2026款']]) {
       const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
-      await scores.locator('.match-'+kind).filter({hasText:'享界'}).locator('[data-month="2026-02"]').click();
+      await scores.locator('.match-'+kind+'[data-brand="享界"] [data-month="2026-02"]').click();
       assert.deepEqual(Object.fromEntries(new URL((await request).url()).searchParams),{month:'2026-02',brand:'享界',model});
       await page.locator('.match-detail').waitFor();
+      assert.equal(await page.locator('.match-chart .match-bar-slot').count(),14);
+      assert.equal(await page.locator('.match-chart .match-actual-line').count(),1);
       assert.equal(await page.locator('.match-detail tbody tr').count(),14);
       if(model) {
         if(width===1440)assert.match(await download('[data-action="export-match"]'),/计委结论编号[\s\S]+实际入库量/);
@@ -280,7 +304,7 @@ async function checkLegacyMatching(page,state) {
   assert.equal(await page.locator('.match-total .match-sum').innerText(),'47.5%');
   assert.equal(await page.locator('.match-weeks tbody tr').first().locator('td').first().innerText(),'100');
   const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
-  await january.first().click();
+  await page.locator('.match-model [data-month="2026-01"]').click();
   assert.deepEqual(Object.fromEntries(new URL((await request).url()).searchParams),{month,brand,model});
   await page.locator('.match-detail').waitFor();
   assert.equal(await page.locator('.match-detail tbody tr').count(),14);
