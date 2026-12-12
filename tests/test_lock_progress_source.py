@@ -1,0 +1,97 @@
+"""Synthetic checks for daily model controls in the normal publication path."""
+from datetime import date
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import openpyxl
+
+from sop import data
+from sop.lock_progress_source import load_daily_locks
+from sop.option_mix import SOURCE_NAME, _period_table
+
+
+MODEL = "智界 R7 2026款"
+TODAY = date(2026, 4, 21)
+
+
+def target_row(sheets, *generations, level="model", today=TODAY):
+    targets = {"id": {"source_generations": list(generations), "level": level}}
+    return load_daily_locks(sheets, targets, today)["id"]
+
+
+def published_days(values):
+    return {"tables": {"day": {"daily_locks": values}}}
+
+
+class LockProgressSourceTest(unittest.TestCase):
+    def test_refresh_publishes_model_controls_not_other_measures(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            workbook = openpyxl.Workbook()
+            monthly = workbook.active
+            monthly.title = MODEL + "by月"
+            monthly.append(["指标", "统计类型", "分类", "26-04"])
+            monthly.append(["交车锁单", "数量", "数量", 1900])
+            monthly.append(["版本", "数量", "Max", 400])
+            daily = workbook.create_sheet(MODEL + "by天")
+            days = [date(2026, 4, day) for day in range(1, 23)]
+            daily.append(["指标", "统计类型", "分类", *days, "近28天", "总计"])
+            daily.append(["交车锁单", "数量", "数量", *([90] * 20), 100, 100, 9999, 9999])
+            daily.append(["已交付", "数量", "数量", *([500] * 22)])
+            daily.append(["版本", "数量", "Max", *([250] * 22)])
+            daily.append(["版本", "占比", "Max", *([.7] * 22), .5])
+            workbook.save(root / SOURCE_NAME)
+            workbook.close()
+            path = root / "sales.json"
+            data.refresh(root, path, as_of=TODAY, version_lock_basis="source_version_quantity")
+            source = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(source["model_sales"][0]["value"], 1900)
+        sheets = source["option_mix_sheets"]
+        self.assertEqual(sheets[MODEL]["tables"]["day"]["rows"][0]["shares"][-1], .5)
+        result = target_row(sheets, MODEL)
+        self.assertEqual(result["daily"], {d: 90 for d in days[:20]})
+        self.assertEqual(sum(result["daily"].values()), 1800)
+        self.assertEqual(result["covered_dates"], set(days[:20]))
+
+    def test_zero_blank_conflicts_and_non_integer_values_are_distinct(self):
+        workbook = openpyxl.Workbook()
+        self.addCleanup(workbook.close)
+        sheet = workbook.active
+        sheet.append(["指标", "统计类型", "分类", "26-04-01", "26-04-02", "26-04-03",
+                      "26-04-03", "26-04-04", "26-04-05", "26-04-06"])
+        sheet.append(["交车锁单", "数量", None, 0, None, 3, 3, -1, 1.5, True])
+        parsed = _period_table(sheet, "day")
+        self.assertIsNone(parsed["latest_date"])  # No change to option coverage.
+        result = target_row({MODEL: {"tables": {"day": parsed}}}, MODEL)
+        self.assertEqual(result["daily"], {date(2026, 4, 1): 0})
+        self.assertEqual(len(result["covered_dates"]), 6)
+        sheet.append(["交车锁单", "数量", "数量", 8])
+        duplicate = target_row({MODEL: {"tables": {"day": _period_table(sheet, "day")}}}, MODEL)
+        self.assertFalse(duplicate["daily"])
+        self.assertIn("重复", duplicate["reason"])
+
+    def test_summary_requires_all_distinct_contributors_for_the_same_date(self):
+        member = "智界 S7 2026款"
+        beta = MODEL + " BETA"
+        sheets = {
+            MODEL: published_days({"2026-04-01": 30, "2026-04-02": 10}),
+            beta: published_days({"2026-04-01": 5, "2026-04-02": 0}),
+            member: published_days({"2026-04-01": 15, "2026-04-02": None}),
+            "智界 合计汇总": published_days({"2026-04-01": 9999}),
+        }
+        merged = target_row(sheets, MODEL, member, beta, level="summary")
+        self.assertEqual(merged["daily"], {date(2026, 4, 1): 50})
+        self.assertEqual(set(merged["sources"]), {MODEL, member, beta})
+        self.assertFalse(target_row(sheets, MODEL, member)["daily"])
+        self.assertFalse(target_row(sheets, MODEL, "未接入", level="summary")["daily"])
+        self.assertEqual(target_row(sheets, MODEL)["daily"][date(2026, 4, 2)], 10)
+
+    def test_legacy_cache_and_unfinished_day_are_not_inferred(self):
+        for sheet in ({}, {"tables": {"day": {"rows": [{"counts": [87]}]}}},
+                      published_days({}), published_days({"2026-04-21": 15})):
+            with self.subTest(sheet=sheet):
+                result = target_row({MODEL: sheet}, MODEL)
+                self.assertFalse(result["daily"])
+                self.assertTrue(result["reason"])

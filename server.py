@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from sop.paths import runtime_data_directory, service_log_directory, source_directory
 from sop.store import ConflictError, ModelAdminRequired, SOPStore, ValidationError
+from sop.lock_progress import LockProgress
 from sop.model_admin import can_manage_models
 from sop.backup import SnapshotBackup
 from sop.export import ExportError, MAX_REQUEST_BYTES, PlanExport
@@ -100,6 +101,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
         frame_origin = canonical_origin(frame_origin)
     roundtrip_lock = threading.Lock()
     reconcile_service_instance = reconciliation
+    lock_progress = LockProgress(store)
 
     def reconcile_service():
         nonlocal reconcile_service_instance
@@ -411,6 +413,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                         self._json({"error": "选配来源等待首次稳定刷新，请稍后重试。"}, 503)
                         return
                     self._json(read_option_mix(published_sheets=published_sheets, basis=query.get("basis", "near28")))
+                elif path == "/api/reconcile/lock-progress":
+                    self._json(lock_progress.report(query.get("month", "")))
                 elif path == "/api/reconcile" or path.startswith("/api/reconcile/"):
                     self._reconcile_get(path, query)
                 elif path == "/api/products":

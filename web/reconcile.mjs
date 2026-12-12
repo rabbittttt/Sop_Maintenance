@@ -1,3 +1,5 @@
+import {historyDialog, progressView} from './lock-progress.mjs?v=locks-1';
+
 const ROOT = '/api/reconcile';
 const PAGE_SIZE = 100;
 const statusNames = {pending:'待确认', confirmed:'已确认', excluded:'已排除'};
@@ -41,6 +43,9 @@ export function createReconcilePage({
   let onlyIssues = false, showEmpty = false, cellEntries = [], cellContext = null;
   let request = 0, pageNumber = 0, selectedRecords = new Set();
   let nextDraftCheck = 0, checkingDraft = false;
+  let lockReport = null, lockError = '', lockTarget = '', lockMonth = '', lockRequest = 0;
+  const beijingDay = () => Math.floor((Date.now() + 8 * 3600000) / 86400000);
+  let progressDay = beijingDay();
   const filterHost = tools || host;
 
   const canWrite = () => selectedReport === 'workspace' && serviceWritable();
@@ -424,6 +429,7 @@ export function createReconcilePage({
       ['records', '待确认', pending, true],
       ['results', '对账结果', 0, false],
     ];
+    if (selectedReport === 'workspace') steps.push(['progress', '月末锁单', 0, false]);
     return '<div class="rec-steps" role="tablist" aria-label="资料对账流程">' + steps.map(([key, label, count, attention], index) => {
       const isCurrent = key === activeView;
       return '<button type="button" class="rec-step" data-rec="view" data-id="' + key +
@@ -473,6 +479,15 @@ export function createReconcilePage({
 
   function render() {
     if (!isActive()) return;
+    if (view === 'progress') {
+      const {filters, content, meta} = progressView(lockReport, lockError, lockTarget, {esc, option, emptyState, action});
+      const toolbar = filters ? '<div class="rec-row rec-tools" role="group" aria-label="月末锁单筛选">' + filters + '</div>' : '';
+      if (tools) tools.innerHTML = toolbar;
+      host.innerHTML = (tools ? '' : toolbar) + '<section class="card rec-card"><div class="rec-head">' + workflow(view) +
+        '<div class="rec-head-meta">' + (meta || '') + '</div></div>' +
+        '<div class="rec-panel" role="tabpanel" id="rec-panel" aria-labelledby="rec-tab-progress">' + content + '</div></section>';
+      return;
+    }
     const weeklyOptions = weekly.map(item => option('weekly/' + item.week_of, item.week_of + ' 周报', selectedReport)).join('');
     const monthlyOptions = monthly.map(item => option('monthly/' + item.month,
       item.month + ' 月末 · ' + (item.status === 'final' ? '已定稿' : '待补数'), selectedReport)).join('');
@@ -505,11 +520,32 @@ export function createReconcilePage({
 
   function resetResults() {
     view = 'results';
+    lockTarget = '';
+    lockMonth = '';
     resultFilter = 'all';
     resultMonth = '';
     resultTarget = '';
     onlyIssues = false;
     clearSelection();
+  }
+
+  async function loadProgress() {
+    const ticket = ++lockRequest, parent = request;
+    const active = () => ticket === lockRequest && parent === request && isActive() && view === 'progress';
+    lockReport = null;
+    lockError = '';
+    progressDay = beijingDay();
+    render();
+    try {
+      const report = await api(ROOT + '/lock-progress' + (lockMonth ? '?month=' + encodeURIComponent(lockMonth) : ''));
+      if (!active()) return;
+      lockReport = report;
+      if (!report.rows.some(row => row.id === lockTarget)) lockTarget = '';
+    } catch (error) {
+      if (!active()) return;
+      lockError = error.message;
+    }
+    render();
   }
 
   async function load({showResults = false} = {}) {
@@ -529,10 +565,12 @@ export function createReconcilePage({
       manual = index.manual_results || [];
       currentMonth = index.current_month;
       currentDate = index.current_date;
+      if (lockMonth && lockMonth !== currentMonth && progressDay !== beijingDay()) lockMonth = '';
       const next = await api(roundPath());
       if (ticket !== request || !isActive()) return;
       detail = next;
       nextDraftCheck = Date.now() + 60_000;
+      if (view === 'progress') return loadProgress();
       render();
     } catch (error) {
       if (ticket !== request || !isActive()) return;
@@ -542,6 +580,10 @@ export function createReconcilePage({
   }
 
   async function pollDraft(canUpdate = () => true) {
+    if (isActive() && view === 'progress' && progressDay !== beijingDay() && canUpdate()) {
+      lockMonth = '';
+      return loadProgress();
+    }
     if (!isActive() || !isMonthly() || detail?.status !== 'pending' || checkingDraft || Date.now() < nextDraftCheck) return;
     const ticket = request;
     checkingDraft = true;
@@ -1057,6 +1099,11 @@ export function createReconcilePage({
     button.closest?.('details.rec-more')?.removeAttribute('open');
     try {
       if (rec === 'retry') await load();
+      else if (rec === 'retry-progress') await loadProgress();
+      else if (rec === 'lock-history') {
+        const row = lockReport?.rows.find(item => item.id === id);
+        if (row?.history) openDialog(historyDialog(row, esc));
+      }
       else if (rec === 'retry-observations') await loadObservations(button.closest('[data-observe-metric]'));
       else if (rec === 'save-batch') saveBatch();
       else if (rec === 'supplement' && isMonthly() && detail.status === 'pending' && serviceWritable()) await selectReport('workspace', 'sources');
@@ -1097,6 +1144,12 @@ export function createReconcilePage({
             sourceFilter = '';
           }
           view = id;
+          if (id === 'progress') {
+            clearSelection();
+            await loadProgress();
+            if (view === 'progress' && isActive()) host.querySelector('#rec-tab-progress')?.focus();
+            return;
+          }
         }
         else resultFilter = id;
         clearSelection();
@@ -1123,6 +1176,9 @@ export function createReconcilePage({
     } else if (recChange) {
       if (recChange === 'report') {
         await selectReport(event.target.value);
+      } else if (recChange === 'lock-month') {
+        lockMonth = event.target.value === lockReport.months[0] ? '' : event.target.value;
+        await loadProgress();
       } else {
         clearSelection();
         if (recChange === 'status') status = event.target.value;
@@ -1130,6 +1186,7 @@ export function createReconcilePage({
         else if (recChange === 'show-empty') showEmpty = event.target.checked;
         else if (recChange === 'result-target') resultTarget = event.target.value;
         else if (recChange === 'result-month') resultMonth = event.target.value;
+        else if (recChange === 'lock-target') lockTarget = event.target.value;
         else sourceFilter = event.target.value;
         render();
       }

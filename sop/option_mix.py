@@ -100,12 +100,25 @@ def _period_table(sheet, grain):
     for offset, (col, key) in enumerate(columns):
         # Repeated headers cannot identify one source cell.
         table["columns"][key] = None if key in table["columns"] else [offset, openpyxl.utils.get_column_letter(col + 1)]
+    if grain == "day":
+        table["daily_locks"] = {}
     observed = set()
     entries = {}
     dimension = statistic = ""
     for row_number, cells in enumerate(iterator, 2):
         if len(cells) < 3:
             continue
+        # Use the explicit model control row only. Option rows can inherit
+        # labels, but neither their counts nor their shares measure this total.
+        if grain == "day" and (_text(cells[0].value), _text(cells[1].value)) == ("交车锁单", "数量"):
+            if "daily_lock_row" in table:
+                table["daily_locks"] = None
+            else:
+                table["daily_lock_row"] = row_number
+                table["daily_locks"] = {
+                    key[4:]: _number(cells[col].value) if table["columns"][key] and col < len(cells) else None
+                    for col, key in columns if key.startswith("day:")
+                }
         dimension = _text(cells[0].value) or dimension
         statistic = _text(cells[1].value) or statistic
         option = _text(cells[2].value)

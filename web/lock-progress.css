@@ -1,0 +1,42 @@
+.rec-tools [data-rec-change="lock-target"] { max-width: 220px; }
+.rec-progress :is(th, td) { vertical-align: middle; }
+.rec-progress :is(th, td):not(:first-child, :last-child) { text-align: right; }
+.rec-progress tr > :first-child {
+  position: sticky; left: 0; z-index: 1;
+  width: 172px; min-width: 152px; white-space: normal;
+}
+.rec-progress thead tr > :first-child { z-index: 2; }
+.rec-progress tbody th { font-weight: 600; color: var(--navy); background: var(--surface); }
+.rec-progress tbody tr:hover > * { background: var(--hover-row); }
+.rec-progress .rec-required { color: var(--primary-hover); font-size: var(--type-section); font-weight: 650; }
+.rec-progress .rec-progress-status { min-width: 192px; white-space: normal; }
+.rec-progress small { margin-top: 2px; white-space: normal; overflow: visible; }
+.rec-progress-evidence {
+  padding: 3px 0; border: 0; background: transparent; color: var(--primary-hover);
+  font-size: var(--type-note); text-align: left; text-decoration: underline; text-underline-offset: 3px;
+}
+dialog:has(.rec-progress-detail) { width: min(910px, calc(100vw - 32px)); }
+.rec-progress-detail .table-scroll { margin-block: 12px; }
+.rec-progress-detail .rec-table th { text-align: start; }
+.rec-progress-detail p { margin-block: 6px; color: var(--muted); font-size: var(--type-table); }
+.rec-progress-detail p:last-child { color: var(--text); }
+
+@media (max-width: 760px) {
+  .rec-panel:has(.rec-progress) .table-scroll { max-height: none; }
+  .rec-progress, .rec-progress tbody { display: block; }
+  .rec-progress thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .rec-progress tbody tr {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px 12px;
+    gap: 8px 12px; border-bottom: 1px solid var(--border-strong);
+  }
+  .rec-progress tbody tr:last-child { border-bottom: 0; }
+  .rec-progress tbody tr > :first-child, .rec-progress tbody tr > :last-child {
+    grid-column: 1 / -1; width: auto; position: static;
+  }
+  .rec-progress tbody tr > :first-child { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; }
+  .rec-progress tbody tr > :is(th, td) {
+    padding: 0; text-align: left; border-bottom: 0; white-space: normal; overflow-wrap: anywhere;
+  }
+  .rec-progress td::before { content: attr(data-label); display: block; color: var(--muted); font-size: var(--type-note); font-weight: 400; }
+  .rec-progress .rec-progress-evidence { min-height: 36px; }
+}

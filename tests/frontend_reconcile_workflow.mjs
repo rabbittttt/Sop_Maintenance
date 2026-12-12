@@ -73,6 +73,16 @@ let writes = true, dialog = '', savedRules, finalizeRequests = [], notices = [],
 let emptyWorkspace = true, manualSnapshot, storedName, saveRequests = [], earlierSaves = [];
 let observationRequest, observationCalls = 0;
 const page = createReconcilePage({host, api:async (url, body) => {
+  if (url === '/api/reconcile/lock-progress') {
+    assert.equal(body, undefined);
+    return {month:'2026-06', months:['2026-06','2026-05'], through:'2026-06-23', rows:[
+      {id:'a', label:'车型甲', plan:3000, locked:1800, cutoff:'2026-06-20', lag_days:3, gap:1200,
+        remaining_days:10, required_daily:120, attainment:0.6, avg7:90, avg28:95, projection:[2700,2750],
+        history:{samples:0, probability:null, reason:'可比月内进度样本不足 12 个'}},
+      {id:'b', label:'车型乙', plan:0, locked:8, cutoff:'2026-06-23', gap:-8, remaining_days:7,
+        required_daily:0, attainment:null, avg7:1, avg28:null, projection:[15]},
+    ]};
+  }
   if (url.startsWith('/api/reconcile/workspace/observations?')) {
     assert.equal(url, '/api/reconcile/workspace/observations?target=model&period=2026-11&metric=sop_plan&location=');
     observationCalls++;
@@ -119,6 +129,18 @@ assert.ok(markup.indexOf('id="rec-tab-sources"') < markup.indexOf('id="rec-tab-r
 assert.match(markup, /<span class="badge blue">实时资料<\/span><span>覆盖 2026-11 至 2027-01<\/span>/);
 assert.match(markup, /id="rec-tab-results"[^>]*aria-selected="true"/);
 assert.match(markup, /data-id="all" aria-pressed="true"/);
+await click('view','progress');
+assert.match(markup, /截至 2026-06-20 · 滞后 3 天/);
+assert.match(markup, /剩余日均所需">120<\/td>/);
+assert.match(markup, /还差 1,200/);
+assert.match(markup, /60.0%/);
+assert.match(markup, /2,700 – 2,750/);
+assert.match(markup, /样本不足/);
+assert.doesNotMatch(markup, /达标概率|NaN|Infinity/);
+await change('lock-target','b');
+assert.match(markup, /超出 8/);
+assert.match(markup, /达成率">—<\/td>/);
+assert.doesNotMatch(markup, /还差 1,200/);
 await click('view','sources');
 assert.match(markup, /暂无导入资料/);
 assert.equal((markup.match(/data-rec="import"/g) || []).length,1);
