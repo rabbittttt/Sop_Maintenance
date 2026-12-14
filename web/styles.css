@@ -655,13 +655,13 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 }
 .annual-sheet .plan-table thead tr:first-child > th {
   height: 38px; padding: 6px 5px;
-  text-align: center; color: #17365e; background: #dceaff;
-  border-color: #bfd2ec; font-size: var(--type-table); font-weight: 650;
+  text-align: center; color: #17365e; background: var(--surface);
+  border-bottom-color: var(--border-strong); font-size: var(--type-table); font-weight: 650;
 }
 .annual-sheet .plan-table thead th { z-index: 5; }
 .option-sheet .plan-table thead th.sticky-name,
 .option-sheet .plan-table thead th.sticky-metric { z-index: 9; }
-.annual-sheet .plan-table thead tr:first-child > th.selected-month { background: #bfd8ff; color: #123fa9; }
+.annual-sheet .plan-table thead tr:first-child > th.selected-month { color: #123fa9; box-shadow: inset 0 -2px var(--primary); }
 .annual-sheet .plan-table thead tr:first-child > th.past-month { color: #475f7d; }
 .annual-sheet .plan-table .month-tag {
   display: block; color: #475f7d; background: none; border: 0;
