@@ -64,6 +64,12 @@ const detail = {id:'workspace', name:'当前资料', months:['2026-11','2027-01'
     {id:'stock-issue',group_key:null,title:'库存缺项',detail:'原始库存记录缺少库区',record_ids:['unmatched-stock']},
     {id:'unknown-issue',group_key:null,title:'未识别记录',detail:'原始期间未知',record_ids:[]}]},
 };
+detail.result.groups[0].plan_difficulty = {
+  id:'model', label:'智界 R7 2027款', plan:3000, locked:1800, cutoff:'2026-11-20', lag_days:3, gap:1200,
+  remaining_days:10, required_daily:120, attainment:0.6, avg7:90, avg28:95, projection:[2700,2750],
+  history:{samples:0, archived_samples:0, plan_samples:0, probability:null, reason:'样本不足', holdout:{brier:null},
+    methods:Object.fromEntries(['recent_7','recent_28','weekday','month_progress'].map(key=>[key,{plan_checks:{}}]))},
+};
 const archived = {...detail, months:['2026-11'], period_cutoffs:undefined,
   metrics:{closing_stock:'期末库存'}, formulas:{expected_closing:{label:'计算期末库存',terms:['+closing_stock']}},
   result:{groups:[{target_id:'model',period:'2026-11',values:{closing_stock:81},balance:{expected_closing:80,difference:1}}],issues:[]}};
@@ -73,16 +79,6 @@ let writes = true, dialog = '', savedRules, finalizeRequests = [], notices = [],
 let emptyWorkspace = true, manualSnapshot, storedName, saveRequests = [], earlierSaves = [];
 let observationRequest, observationCalls = 0, batchUnavailable = false;
 const page = createReconcilePage({host, api:async (url, body) => {
-  if (url === '/api/reconcile/lock-progress') {
-    assert.equal(body, undefined);
-    return {month:'2026-06', months:['2026-06','2026-05'], through:'2026-06-23', rows:[
-      {id:'a', label:'车型甲', plan:3000, locked:1800, cutoff:'2026-06-20', lag_days:3, gap:1200,
-        remaining_days:10, required_daily:120, attainment:0.6, avg7:90, avg28:95, projection:[2700,2750],
-        history:{samples:0, probability:null, reason:'可比月内进度样本不足 12 个'}},
-      {id:'b', label:'车型乙', plan:0, locked:8, cutoff:'2026-06-23', gap:-8, remaining_days:7,
-        required_daily:0, attainment:null, avg7:1, avg28:null, projection:[15]},
-    ]};
-  }
   if (url.startsWith('/api/reconcile/workspace/observations?')) {
     assert.equal(url, '/api/reconcile/workspace/observations?target=model&period=2026-11&metric=sop_plan&location=');
     observationCalls++;
@@ -121,20 +117,11 @@ const page = createReconcilePage({host, api:async (url, body) => {
   getOwner:()=>'测试员',canWrite:()=>writes,rememberOwner(){}});
 const click = async (rec, id='') => listeners.click({target:{closest:()=>({dataset:{rec,id}})}});
 const change = async (recChange, value) => listeners.change({target:{dataset:{recChange},value,checked:value === true}});
-const pendingBatch = page.load();
-assert.match(markup, /正在读取对账/);
-assert.match(markup, /data-rec="mode" data-id="progress"/);
-await click('mode','progress');
-await pendingBatch;
-assert.match(markup, /剩余日均所需">120<\/td>/);
 batchUnavailable = true;
-await click('mode','batch');
-assert.match(markup, /批次读取失败/);
-await click('mode','progress');
 await page.load();
-assert.match(markup, /剩余日均所需">120<\/td>/);
+assert.match(markup, /批次读取失败/);
 batchUnavailable = false;
-await click('mode','batch');
+await click('retry');
 assert.match(markup, /当前筛选下暂无对账数据/);
 assert.equal(controls.get('save-batch').disabled,false);
 assert.match(markup, /class="rec-actions"><button[^>]*primary[^>]*data-rec="import"[^>]*>资料导入<\/button><button[^>]*data-rec="export"[^>]*>导出 Excel<\/button><details class="rec-more"><summary[^>]*>更多<\/summary><div class="rec-menu"><button[^>]*data-rec="metrics"[^>]*>指标维护<\/button><button[^>]*data-rec="summary"[^>]*>例会摘要<\/button><button[^>]*data-rec="save-batch"[^>]*>保存当前对账批次<\/button><\/div><\/details><\/div>/);
@@ -142,31 +129,13 @@ assert.ok(markup.indexOf('id="rec-tab-sources"') < markup.indexOf('id="rec-tab-r
   markup.indexOf('id="rec-tab-records"') < markup.indexOf('id="rec-tab-results"'), 'Tabs follow the import, confirm, result order.');
 assert.match(markup, /<span class="badge blue">实时资料<\/span><span>覆盖 2026-11 至 2027-01<\/span>/);
 assert.match(markup, /id="rec-tab-results"[^>]*aria-selected="true"/);
-assert.match(markup, /data-id="all" aria-pressed="true"/);
+assert.match(markup, /data-id="locks" aria-pressed="true"/);
 const resultPanel = markup.slice(markup.indexOf('id="rec-panel"'));
-assert.equal((resultPanel.match(/data-rec="result-filter"/g) || []).length, 4);
-assert.match(resultPanel, /全部指标.*计划与锁单.*计划与供应.*库存.*仅看异常.*显示空指标.*当前筛选下暂无对账数据/);
+assert.equal((resultPanel.match(/data-rec="result-filter"/g) || []).length, 3);
+assert.match(resultPanel, /计划与锁单.*计划与供应.*库存.*仅看异常.*显示空指标.*当前筛选下暂无对账数据/);
 assert.doesNotMatch(resultPanel, /data-rec-change="(?:report|result-month|result-target)"/);
-assert.match(markup, /data-rec="mode" data-id="batch" aria-pressed="true">批次对账/);
-assert.match(markup, /data-rec="mode" data-id="progress" aria-pressed="false">月末锁单/);
+assert.doesNotMatch(markup, /全部指标|月末锁单|data-rec="mode"/);
 assert.equal((markup.match(/class="rec-step"/g) || []).length, 3);
-assert.doesNotMatch(markup, /rec-tab-progress/);
-await click('mode','progress');
-assert.match(markup, /data-id="progress" aria-pressed="true"/);
-assert.doesNotMatch(markup, /rec-steps|data-rec-change="report"|data-rec="import"/);
-assert.match(markup, /截至 2026-06-20 · 滞后 3 天/);
-assert.match(markup, /剩余日均所需">120<\/td>/);
-assert.match(markup, /还差 1,200/);
-assert.match(markup, /60.0%/);
-assert.match(markup, /2,700 – 2,750/);
-assert.match(markup, /样本不足/);
-assert.doesNotMatch(markup, /达标概率|NaN|Infinity/);
-await change('lock-target','b');
-assert.match(markup, /超出 8/);
-assert.match(markup, /达成率">—<\/td>/);
-assert.doesNotMatch(markup, /还差 1,200/);
-await click('mode','batch');
-assert.match(markup, /id="rec-tab-results"[^>]*aria-selected="true"/);
 await click('view','sources');
 assert.match(markup, /暂无导入资料/);
 assert.doesNotMatch(markup, /data-rec="result-filter"|rec-filter-checks/);
@@ -196,7 +165,7 @@ assert.match(markup, /data-rec="show-issues"[^>]*>查看异常结果/);
 await click('show-issues');
 assert.match(markup, /data-rec-change="only-issues" checked/);
 assert.match(markup, /计划值冲突/);
-assert.match(markup, /库存缺项/);
+assert.doesNotMatch(markup, /库存缺项/);
 assert.match(markup, /未识别记录/);
 assert.doesNotMatch(markup, />413<|>214</);
 await change('result-month','2026-12');
@@ -226,10 +195,26 @@ await click('result-filter','stock');
 assert.doesNotMatch(markup, /计划值冲突/);
 await page.load({showResults:true});
 assert.doesNotMatch(markup, /data-rec-change="only-issues" checked/);
+assert.match(markup, /计划达标难度<span class="rec-tag">计算/);
+assert.match(markup, /需 120 台.天 · 较近 7 天需提速 33.3% · 滞后 3 天/);
+assert.match(markup, /正式计划 3000 台/);
+await click('cell','0:plan_difficulty');
+for (const text of ['截至 2026-11-20','还差 1,200','60.0%','2,700 – 2,750','样本不足']) assert.ok(dialog.includes(text));
+assert.doesNotMatch(dialog, /达标概率|NaN|Infinity/);
 assert.match(markup, /title="官方销量预测偏差 = 月前周报的要货计划 − 交车锁单量">官方销量预测偏差<span class="rec-tag">计算<\/span><\/th>/);
 assert.match(markup, />代表销量预测偏差<span class="rec-tag">计算</);
 assert.match(markup, /title="代表要货与SOP差额 = 计划代表预测销量 − SOP计划量">代表要货与SOP差额<span class="rec-tag">计算</);
+const difficulty = detail.result.groups[0].plan_difficulty;
+detail.result.groups[0].plan_difficulty = {...difficulty,plan:0,gap:-1800,required_daily:0,attainment:null,history:null};
+await page.load();
+assert.match(markup, /计划为 0/);
+await click('cell','0:plan_difficulty');
+assert.match(dialog, /达成率<.span><strong>—/);
+detail.result.groups[0].plan_difficulty = difficulty;
+await click('result-filter','supply');
+assert.doesNotMatch(markup, /计划达标难度/);
 assert.match(markup, /title="供应缺口 = SOP计划量 − 供应计划">供应缺口<span class="rec-tag">计算</);
+await click('result-filter','locks');
 assert.match(markup, /data-id="0:rep_forecast_bias"[^>]*title="预测基准 2026-10-26 周报">-12</);
 assert.match(markup, /data-id="0:official_forecast_bias"[^>]*>0</);
 assert.match(markup, /<option value="" selected>全部月份<\/option>/);
@@ -254,16 +239,20 @@ assert.match(dialog, /本月最近一次计委<small>会议日 2026-11-13 · 三
 assert.match(dialog, /<h3>取数日期 2026-11-16<\/h3>/);
 assert.match(dialog, /data-observe-metric="sop_plan" data-observe-group="model-nov"/);
 assert.match(dialog, /data-rec-cell-issue="plan-issue"[^>]*>计划值冲突/);
+await click('result-filter','stock');
 await click('cell', '0:monthly_stock');
 assert.match(dialog, /2026-11-08 · 0/);
 assert.match(dialog, /日期未注明 · —/);
 assert.match(dialog, /资料.xlsx · 库存A2 · 53/);
 assert.match(dialog, /SOP 基准 · 原基准 · 54/);
 assert.doesNotMatch(dialog, /data-observe-metric/);
+await click('result-filter','locks');
 assert.doesNotMatch(markup, /data-id="0:locked_orders"/);
 await change('show-empty', true);
 assert.match(markup, /data-id="0:locked_orders"/);
+await click('result-filter','supply');
 assert.match(markup, />供应计划<\/th>/);
+await click('result-filter','locks');
 await click('cell', '0:locked_orders');
 assert.match(dialog, /data-observe-metric="locked_orders"/, 'A system metric can show history even without a current value.');
 await change('show-empty', false);
@@ -307,8 +296,6 @@ await change('result-month','2027-01');
 assert.match(markup, /2027-01-31 24:00/);
 assert.doesNotMatch(markup, /2026-11-30 24:00|>912</);
 await change('result-target','other');
-await click('mode','progress');
-await click('mode','batch');
 assert.match(markup, /<option value="2027-01" selected>/);
 assert.match(markup, /<option value="other" selected>/);
 assert.match(markup, />214</);
@@ -324,10 +311,8 @@ await change('result-month','');
 assert.match(markup, />328</);
 await change('result-month','2027-01');
 await change('report','weekly/2026-11-16');
-assert.match(markup, /data-rec="mode" data-id="progress"/);
-await click('mode','progress');
-assert.doesNotMatch(markup, /周报存档|计算期末库存/);
-await click('mode','batch');
+assert.doesNotMatch(markup, /需 120 台/);
+await click('result-filter','stock');
 assert.match(markup, /<option value="weekly\/2026-11-16" selected>/);
 assert.match(markup, /<option value="" selected>全部月份<\/option>/);
 assert.match(markup, /计算期末库存/);
@@ -374,7 +359,8 @@ await click('metrics');
 assert.ok(dialog.indexOf('id="rec-formulas"') < dialog.indexOf('id="rec-base"'));
 assert.match(dialog, /<legend>业务预警阈值<\/legend>/);
 assert.match(dialog, /绝对差 ≥ 500 辆，或绝对差 ≥ 100 辆且偏差率 ≥ 10%。基准为 0 时，绝对差 ≥ 100 辆/);
-assert.match(dialog, /<legend>计算指标[^<]*(?:<[^>]+>)*5/);
+assert.match(dialog, /<legend>计算指标[^<]*(?:<[^>]+>)*6/);
+assert.match(dialog, /value="计划达标难度" readonly.*剩余日均所需/);
 for (const rule of Object.values(detail.formulas)) assert.ok(dialog.includes('value="' + rule.label + '"'));
 assert.match(dialog, /月前周报的要货计划 - 交车锁单量" readonly/);
 assert.match(dialog, /<textarea data-expr readonly[^>]*>本次SOP计划量 − 两个月前一级计委结论计划量/);
@@ -404,7 +390,7 @@ const alerts = [
 detail.result.issues.push(...alerts);
 await click('show-issues');
 assert.ok(markup.indexOf('data-id="plan-alert"') < markup.indexOf('data-id="plan-issue"'));
-assert.ok(markup.indexOf('data-id="plan-alert"') < markup.indexOf('data-id="stock-issue"'));
+assert.doesNotMatch(markup, /库存缺项/);
 await click('result-filter','locks');
 assert.match(markup,/计划量改动过大/);
 assert.match(markup,/要货计划偏差过大/);

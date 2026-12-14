@@ -29,62 +29,34 @@ function difficulty(row) {
   return '较近 ' + period + ' 天需提速 ' + percent(row.required_daily / recent - 1);
 }
 
-function renderRow(row, esc) {
-  const history = row.history;
-  const actualDate = row.cutoff ? '截至 ' + row.cutoff : row.latest ? '最新日量 ' + row.latest : '暂无完整日量';
-  const late = row.lag_days > 0 ? ' · 滞后 ' + row.lag_days + ' 天' : '';
-  const note = reason => reason ? '<small>' + esc(reason) + '</small>' : '';
-  const cell = (label, body, cls='') => '<td class="' + cls + '" data-label="' + label + '">' + body + '</td>';
-  const pace = key => row[key] == null ? '—' + note('连续日量不足') : number(row[key]);
-  let forecast = range(row.projection);
-  if (!row.remaining_days) forecast = '—';
-  else if (row.projection.length === 1 && (row.avg7 == null || row.avg28 == null)) {
-    forecast += note(row.avg7 == null ? '按近 28 天' : '按近 7 天');
-  }
-  const status = difficulty(row);
-  let validation = '';
-  if (history) {
-    const evidence = history.probability == null
-      ? (row.plan && row.gap > 0 ? note(history.reason) : '')
-      : '<strong>达标概率 ' + percent(history.probability) + '</strong>' +
-        note('留出 ' + history.probability_samples + ' 个月');
-    const past = history.samples ? '历史剩余锁单 ' + range(history.remaining_range) + ' 台 · ' + history.samples + ' 个月' : '历史验证 · 暂无可比月';
-    validation = evidence + '<button type="button" class="rec-progress-evidence" data-rec="lock-history" data-id="' +
-      esc(row.id) + '" aria-label="' + esc(row.label) + ' 锁单历史验证">' + past + '</button>';
-  }
-  return '<tr><th scope="row">' + esc(row.label) + note(actualDate + late) + '</th>' +
-    cell('剩余日均所需', number(row.required_daily), 'rec-required') +
-    cell('剩余天数', number(row.remaining_days)) +
-    cell('计划差额', esc(gapText(row)), row.gap > 0 ? 'rec-shortfall' : '') +
-    cell('累计交车锁单', number(row.locked)) +
-    cell('SOP 计划', number(row.plan)) +
-    cell('达成率', percent(row.attainment)) +
-    cell('近 7 天日均', pace('avg7')) + cell('近 28 天日均', pace('avg28')) +
-    cell('月底锁单区间', forecast) +
-    cell('达标难度', esc(status) + note(row.reason !== status ? row.reason : '') + validation, 'rec-progress-status') + '</tr>';
+export function difficultySummary(row) {
+  let text = difficulty(row);
+  if (row.plan > 0 && row.gap != null && (!row.remaining_days || row.gap <= 0)) text = gapText(row);
+  else if (row.required_daily > 0) text = '需 ' + number(row.required_daily) + ' 台/天 · ' + text;
+  return (text || '数据不足') + (row.lag_days > 0 ? ' · 滞后 ' + row.lag_days + ' 天' : '');
 }
 
-export function progressView(report, error, target, {esc, option, emptyState, action}) {
-  if (error) return {content:emptyState(error, action('retry-progress','重新读取'))};
-  if (!report) return {content:'<div class="loading-state" role="status">正在读取月末锁单</div>'};
-  const months = report.months.map((month, index) =>
-    option(month, month + (index ? ' 上月月末' : ' 本月'), report.month)).join('');
-  const models = report.rows.map(row => option(row.id, row.label, target)).join('');
-  const filters = '<label class="field inline-field">锁单月份<select data-rec-change="lock-month">' + months + '</select></label>' +
-    '<label class="field inline-field">车型<select data-rec-change="lock-target">' + option('', '全部车型', target) + models + '</select></label>';
-  const rows = report.rows.filter(row => !target || row.id === target);
-  const titles = ['车型 / 完整截至日','剩余日均所需','剩余天数','计划差额','累计交车锁单','SOP 计划','达成率',
-    '近 7 天日均','近 28 天日均','月底锁单区间','达标难度'];
-  const content = rows.length ? '<div class="table-scroll" tabindex="0" aria-label="月末锁单进度与达标难度">' +
-    '<table class="rec-table rec-progress"><thead><tr>' + titles.map(label => '<th scope="col">' + label + '</th>').join('') +
-    '</tr></thead><tbody>' + rows.map(row => renderRow(row, esc)).join('') + '</tbody></table></div>' : emptyState('该月暂无可对照车型');
-  const meta = (report.month === report.months[0] ? '当前 SOP' : '月末计划回放') +
-    ' · 最晚计至 ' + report.through + ' · 需求侧锁单（台）';
-  return {filters, content, meta:esc(meta)};
+export function difficultyDialog(row, period, esc) {
+  const date = row.cutoff ? '截至 ' + row.cutoff : row.latest ? '最新日量 ' + row.latest : '暂无完整日量';
+  const pace = key => row[key] == null ? '连续日量不足' : number(row[key]);
+  const metrics = [
+    ['剩余日均所需（台/天）', number(row.required_daily)], ['剩余天数', number(row.remaining_days)],
+    ['计划差额（台）', gapText(row)], ['累计交车锁单（台）', number(row.locked)],
+    ['正式 SOP 计划（台）', number(row.plan)], ['达成率', percent(row.attainment)],
+    ['近 7 天日均', pace('avg7')], ['近 28 天日均', pace('avg28')],
+    ['月底锁单区间（台）', range(row.projection)],
+  ];
+  return '<section class="rec-progress-detail"><h2>' + esc(row.label) + ' · 计划达标难度</h2><p>' +
+    esc(period + ' · ' + date + ' · 需求侧锁单') + '</p><strong>' + esc(difficultySummary(row)) + '</strong>' +
+    '<ul class="rec-detail-list">' + metrics.map(([label,value]) => '<li><span>' + label + '</span><strong>' +
+      esc(value) + '</strong></li>').join('') + '</ul>' +
+    (row.reason && !difficultySummary(row).includes(row.reason) ? '<p>' + esc(row.reason) + '</p>' : '') +
+    (row.history ? historyDetail(row, esc) : '') + '</section>';
 }
 
-export function historyDialog(row, esc) {
+function historyDetail(row, esc) {
   const h = row.history;
+  if (!h.samples) return '<h3>历史验证</h3><p>暂无可比月份 · ' + esc(h.reason) + '</p>';
   const sample = (stats, kind) => {
     const n = stats[kind + '_samples'];
     return n ? number(stats[kind + '_mae']) + ' / ' + n + ' 月' : '—';
@@ -102,7 +74,7 @@ export function historyDialog(row, esc) {
     ' · 基准 ' + number(holdout.baseline_brier) + ' · 校准误差 ' + percent(holdout.calibration_error) + '</p>';
   const statement = h.probability == null ? esc(h.reason) :
     '达标概率 ' + percent(h.probability) + ' · 留出样本 ' + h.probability_samples + ' 个月';
-  return '<section class="rec-progress-detail"><h2>' + esc(row.label) + ' · 月末锁单验证</h2>' +
+  return '<h3>历史验证</h3>' +
     '<p>截至 ' + row.cutoff + ' · 距月末 ' + row.remaining_days + ' 天 · 历史剩余锁单 ' +
     range(h.remaining_range) + ' 台（' + h.samples + ' 个月）</p>' +
     '<p>真实留档 ' + h.archived_samples + ' 个月 · 事后回放 ' + (h.samples - h.archived_samples) +
@@ -110,5 +82,5 @@ export function historyDialog(row, esc) {
     '<div class="table-scroll" tabindex="0" aria-label="同期锁单量验证"><table class="rec-table"><thead><tr>' +
     '<th>方法</th><th>预计月底量</th><th>留档误差 / 样本</th><th>回放误差 / 样本</th><th>留档判对 / 有计划</th><th>回放判对 / 有计划</th>' +
     '</tr></thead><tbody>' + rows + '</tbody></table></div><p>月底量与平均绝对误差单位均为台</p>' +
-    '<p>' + statement + '</p>' + quality + '</section>';
+    '<p>' + statement + '</p>' + quality;
 }

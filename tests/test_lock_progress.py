@@ -99,11 +99,20 @@ class ProgressHTTPTest(unittest.TestCase):
             self.assertTrue(row["history"]["reason"])
             self.fx.api(http, self.path + "?month=2026-07", expected=400)
             store.db.execute("PRAGMA query_only=OFF")
+            def difficulty(path):
+                groups = self.fx.api(http, path)["result"]["groups"]
+                return next(g["plan_difficulty"] for g in groups
+                            if g["period"] == "2026-06" and g["target_id"] == row["id"])
+
+            self.assertEqual(difficulty("/workspace"), row)
+            batch = self.fx.api(http, "/manual", {"name": "日量留档", "request_id": "023a786a-5131-4b98-b1bf-45aed345bbcc"})
             self.now = datetime(2026, 6, 23, 8, tzinfo=TZ)
             self.publish(update, "second")
             store.record_sales()
             row, = self.fx.api(http, self.path)["rows"]
             self.assertEqual((row["locked"], row["lag_days"]), (1800, 2))
+            self.assertEqual(difficulty("/workspace")["lag_days"], 2)
+            self.assertEqual(difficulty("/manual/" + batch["id"])["lag_days"], 0)
             self.now = datetime(2026, 7, 1, 8, tzinfo=TZ)
             self.publish(series(date(2026, 6, 17), 14, 90), "third")
             store.record_sales()

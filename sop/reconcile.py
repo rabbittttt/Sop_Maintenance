@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from .lock_progress import LockProgress
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
 from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts
 from .reconcile_baseline import capture_baseline
@@ -123,6 +124,7 @@ class Reconciliation:
         self.store, self.root = store, Path(root)
         self.db = store.db
         self.observations = ObservationHistory()
+        self.lock_progress = LockProgress(store)
         with self.store.lock:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS reconcile_rounds (
@@ -518,6 +520,7 @@ class Reconciliation:
                                  baseline["captured_at"], today)
         if round_id == "workspace":
             add_planning_alerts(result, rules["alert_thresholds"], current, reporting_month=reporting_month)
+            self.lock_progress.attach(result["groups"], today)
         months = [reporting_month] if reporting_month else sorted({g["period"] for g in result["groups"]} | record_months(records))
         cutoffs = {month: f"{month}-{monthrange(int(month[:4]), int(month[5:]))[1]} 24:00"
                    for month in months if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month)}

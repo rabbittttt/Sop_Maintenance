@@ -80,10 +80,7 @@ dialog:has(#snapshot-comparison) { width: min(900px, calc(100vw - 32px)); }
   display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; padding: 0 12px;
   border-bottom: 1px solid var(--border);
 }
-.rec-modes { margin-block: 6px; flex: none; }
-.rec-modes button { font-size: var(--type-body); font-weight: 550; }
-.rec-modes button:hover { color: var(--primary-hover); }
-.rec-modes button[aria-pressed="true"] { background: var(--primary); color: #fff; box-shadow: none; }
+.rec-batch-title { padding-block: 10px; color: var(--navy); font-size: var(--type-body); }
 .rec-head-meta {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 36px;
   color: var(--muted); font-size: var(--type-note); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
@@ -268,8 +265,6 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   .history-archive-body { grid-template-columns: minmax(0, 1fr); }
   .history-archive .snapshot-list { max-height: 175px; }
   .rec-head { padding: 4px 8px 0; }
-  .rec-modes { width: 100%; margin-block: 4px; }
-  .rec-modes button { flex: 1; min-height: 36px; }
   .rec-card .rec-result-options { padding: 6px 8px; gap: 2px 12px; }
   .rec-result-options .rec-segmented { flex: 1 1 auto; }
   .rec-result-options .rec-segmented button { flex: auto; min-height: 36px; padding-inline: 4px; }
@@ -277,8 +272,12 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   .rec-steps .rec-step { padding: 6px; gap: 4px; font-size: var(--type-table); }
   .rec-steps .rec-step:not(:last-child)::after { display: none; }
   .rec-steps .rec-step-count { padding-inline: 4px; }
-  .rec-matrix .rec-col-model { width: 112px; min-width: 112px; max-width: 112px; }
-  .rec-matrix .rec-col-metric { left: 112px; min-width: 104px; white-space: normal; }
+  .rec-matrix .rec-col-model { width: 84px; min-width: 84px; max-width: 84px; }
+  .rec-matrix .rec-col-metric {
+    left: 84px; width: 112px; min-width: 112px; max-width: 112px; white-space: normal; overflow-wrap: anywhere;
+  }
+  .rec-matrix .rec-derived .rec-col-metric { padding: 4px 8px 4px 12px; }
+  .rec-matrix .rec-tag { white-space: nowrap; }
 }
 @media (max-width: 400px) {
   .rec-step-index { display: none; }

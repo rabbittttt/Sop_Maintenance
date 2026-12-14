@@ -150,6 +150,20 @@ class LockProgress:
             self.last_id = version_id
         return sorted((v for v in self.versions if v[0] <= now), key=lambda version: version[0])
 
+    def attach(self, groups, today):
+        """Freeze model-level evidence in the same payload as the batch."""
+        start = date.fromisoformat(today[:7] + "-01")
+        for month in (today[:7], (start - DAY).isoformat()[:7]):
+            eligible = [g for g in groups if g["period"] == month and g["granularity"] == "month"
+                        and not g["location"]]
+            if not eligible:
+                continue
+            rows = {row["id"]: row for row in self.report(month)["rows"]}
+            for group in eligible:
+                row = rows.get(group["target_id"])
+                if row:
+                    group["plan_difficulty"] = row
+
     def report(self, month=""):
         with self.store.lock:
             now = datetime.fromisoformat(stamp(self.store.clock()))

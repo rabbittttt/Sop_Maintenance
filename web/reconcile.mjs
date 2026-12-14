@@ -1,4 +1,4 @@
-import {historyDialog, progressView} from './lock-progress.mjs?v=locks-1';
+import {difficultySummary, difficultyDialog} from './lock-progress.mjs?v=difficulty-1';
 
 const ROOT = '/api/reconcile';
 const PAGE_SIZE = 100;
@@ -24,9 +24,9 @@ const planComparisons = [
   ['previous_month_l1', '上月一级计委'],
   ['current_month_latest', '本月最近一次计委'],
 ];
-const preferredMetrics = ['sop_plan', 'demand_plan', 'rep_forecast', 'locked_orders', 'supply_plan', 'supply_actual', 'inbound_actual', 'monthly_stock'];
+const difficultyLabel = '计划达标难度';
+const difficultyFormula = '剩余日均所需 = max(正式SOP计划量 − 截至完整日累计交车锁单量, 0) ÷ 剩余天数';
 const resultViews = {
-  all: {label:'全部指标'},
   locks: {label:'计划与锁单', metrics:['sop_plan', 'demand_plan', 'rep_forecast', 'locked_orders', 'inbound_actual']},
   supply: {label:'计划与供应', metrics:['sop_plan', 'supply_plan', 'supply_actual']},
   stock: {label:'库存', metrics:['monthly_stock']},
@@ -38,12 +38,11 @@ export function createReconcilePage({
   isActive, getOwner, canWrite:serviceWritable, rememberOwner, isOwnerLocked = () => false,
 }) {
   let rounds = [], weekly = [], monthly = [], manual = [], currentMonth = '', currentDate = '', detail = null;
-  let mode = 'batch', selectedReport = 'workspace';
-  let view = 'results', status = 'pending', resultFilter = 'all', sourceFilter = '', resultTarget = '', resultMonth = '';
+  let selectedReport = 'workspace';
+  let view = 'results', status = 'pending', resultFilter = 'locks', sourceFilter = '', resultTarget = '', resultMonth = '';
   let onlyIssues = false, showEmpty = false, cellEntries = [], cellContext = null;
   let request = 0, pageNumber = 0, selectedRecords = new Set();
   let nextDraftCheck = 0, checkingDraft = false;
-  let lockReport = null, lockError = '', lockTarget = '', lockMonth = '', lockRequest = 0;
   const beijingDay = () => Math.floor((Date.now() + 8 * 3600000) / 86400000);
   let progressDay = beijingDay();
 
@@ -205,28 +204,31 @@ export function createReconcilePage({
   function groupsTable(evidence) {
     const formulas = detail.formulas || {};
     const legacyStock = formulas.expected_closing;
-    const viewMetrics = resultFilter === 'stock' && legacyStock ? legacyStockFields : resultViews[resultFilter].metrics;
+    const locks = resultFilter === 'locks';
+    const extra = locks ? Object.keys(formulas).filter(key => forecastResults.includes(key) || key.startsWith('custom_')) : [];
+    const viewMetrics = locks ? [...resultViews.locks.metrics, ...Object.keys(detail.metrics).filter(key => key.startsWith('custom_'))]
+      : resultFilter === 'stock' && legacyStock ? legacyStockFields : resultViews[resultFilter].metrics;
     const rule = resultFilter === 'stock' ? legacyStock : resultFilter === 'supply' ? formulas.supply_gap : null;
     const scope = rule ? [...new Set([...viewMetrics, ...rule.terms.map(term => term.slice(1))])] : viewMetrics;
     const hasMetric = (group, key) => group.record_ids?.[key]?.length || group.time_slices?.[key]?.slices?.length ||
       group.values?.[key] != null || group.baseline_values?.[key] != null;
     const byGroup = new Map(), unmatched = [];
-    const inProject = record => !scope || scope.includes(record.metric);
+    const inProject = record => scope.includes(record.metric);
     const groupKeys = new Set(detail.result.groups.map(group => group.key));
     const priority = issue => Object.hasOwn(businessAlertViews, issue.type) ? 1 : 0;
     const issues = [...detail.result.issues].sort((a,b) => priority(b) - priority(a));
     for (const issue of issues) {
       const records = [...new Set(issue.record_ids || [])].flatMap(id => evidence.get(id) || []);
       const issueView = issueViews[issue.type];
-      if (issueView && resultFilter !== 'all' && resultFilter !== issueView) continue;
+      if (issueView && resultFilter !== issueView) continue;
       if (issue.group_key && groupKeys.has(issue.group_key)) {
-        if (!issueView && scope && records.length && !records.some(inProject)) continue;
+        if (!issueView && records.length && !records.some(inProject)) continue;
         if (!byGroup.has(issue.group_key)) byGroup.set(issue.group_key, []);
         byGroup.get(issue.group_key).push(issue);
       } else {
         const matches = records.filter(record => (!resultMonth || record.period?.slice(0, 7) === resultMonth) &&
           (!resultTarget || record.target_id === resultTarget) && (issueView || inProject(record)));
-        if (!matches.length && (resultMonth || resultTarget || (scope && !issueView))) continue;
+        if (!matches.length && (resultMonth || resultTarget || (!issueView && (records.length || !locks)))) continue;
         const record = matches[0] || {};
         unmatched.push({group:{target_id:record.target_id, model:record.model || '未归组',
           period:record.period || '—', location:record.location || '—'}, issues:[issue], unmatched:true});
@@ -234,8 +236,8 @@ export function createReconcilePage({
     }
     const groups = detail.result.groups.filter(group =>
       (!resultMonth || group.period?.slice(0, 7) === resultMonth) &&
-      (!resultTarget || group.target_id === resultTarget) && (!scope || scope.some(key => hasMetric(group, key)) ||
-        byGroup.has(group.key) || (resultFilter === 'locks' && forecastResults.some(key => group.calculated?.[key] != null))));
+      (!resultTarget || group.target_id === resultTarget) && (scope.some(key => hasMetric(group, key)) ||
+        byGroup.has(group.key) || (locks && (group.plan_difficulty || extra.some(key => group.calculated?.[key] != null)))));
     const entries = [...unmatched, ...groups.filter(group => !onlyIssues || byGroup.has(group.key))
       .map(group => ({group, issues:byGroup.get(group.key) || []}))];
     if (onlyIssues) entries.sort((a,b) => Number(b.issues.some(priority)) - Number(a.issues.some(priority)));
@@ -243,12 +245,9 @@ export function createReconcilePage({
     const byTarget = new Map((detail?.targets || []).map(target => [target.id, target.label]));
     const sourceNamesById = new Map(detail.sources.map(source => [source.id, source.name]));
     const labels = detail?.metrics || {};
-    const metricKeys = scope?.filter(key => key in labels) || [...new Set([...preferredMetrics, ...Object.keys(labels)])].filter(key => key in labels &&
-      (['sop_plan', 'locked_orders', 'supply_plan'].includes(key) ||
-        (selectedReport === 'workspace' && observedMetrics.includes(key)) || groups.some(group => hasMetric(group, key))));
-    const showGap = resultFilter === 'all' || resultFilter === 'supply';
-    const showStock = legacyStock && (resultFilter === 'stock' || (resultFilter === 'all' &&
-      groups.some(group => legacyStockFields.some(key => hasMetric(group, key)))));
+    const metricKeys = scope.filter(key => key in labels);
+    const showGap = resultFilter === 'supply';
+    const showStock = legacyStock && resultFilter === 'stock';
     function gapNote(group) {
       if (resultFilter !== 'supply' || group.supply_gap != null || !hasMetric(group, 'supply_plan')) return '';
       const fields = (detail.formulas?.supply_gap?.terms || ['+sop_plan', '-supply_plan']).map(term => term.slice(1));
@@ -258,10 +257,7 @@ export function createReconcilePage({
       if (fields.some(key => group.partial_baseline_metrics?.includes(key))) return '基准部分覆盖';
       return '合计范围不一致';
     }
-    const showPlanChange = formulas.plan_change?.basis === 'committee_plans' && ['all','locks'].includes(resultFilter);
-    const extra = resultFilter === 'all' ? Object.keys(formulas).filter(key => !['supply_gap', 'expected_closing'].includes(key) &&
-      !(showPlanChange && key === 'plan_change')) :
-      resultFilter === 'locks' ? forecastResults.filter(key => key in formulas) : [];
+    const showPlanChange = locks && formulas.plan_change?.basis === 'committee_plans';
     function sliceItems(group, key) {
       const series = group.time_slices?.[key], slices = series?.slices || [];
       const used = new Set(series?.record_ids || []);
@@ -307,6 +303,8 @@ export function createReconcilePage({
         }
       }
     }
+    if (locks) defs.push({key:'plan_difficulty', label:difficultyLabel, derived:true, formula:difficultyFormula,
+      value:group => group.plan_difficulty});
     if (showGap) defs.push({key:'supply_gap', label:formulas.supply_gap?.label || '供应缺口', derived:true,
       formula:expression('supply_gap') || 'SOP计划量 − 供应计划',
       value:group => group.supply_gap, tone:group => group.supply_gap > 0 ? ' rec-shortfall' : '', note:gapNote});
@@ -346,6 +344,17 @@ export function createReconcilePage({
     function valueCell(def, index, blockLabel, period) {
       if (index === undefined) return '<td class="rec-void"></td>';
       const group = matched[index].group, value = def.value(group);
+      if (def.key === 'plan_difficulty') {
+        if (!value) {
+          const missing = selectedReport !== 'workspace' && group.period <= (detail.created_at || '').slice(0,7);
+          return '<td class="rec-number rec-difficulty-empty">' + (missing ? '未留存' : '—') + '</td>';
+        }
+        const basis = value.plan != null && value.plan !== group.values?.sop_plan ? '正式计划 ' + fmt(value.plan) + ' 台 · ' : '';
+        const summary = basis + difficultySummary(value);
+        return '<td class="rec-number"><button type="button" class="rec-cell rec-difficulty" data-rec="cell" data-id="' +
+          index + ':plan_difficulty" aria-label="' + esc([blockLabel, period, difficultyLabel, summary].join(' ')) + '">' +
+          esc(summary) + '</button></td>';
+      }
       const badge = def.badge?.(group) || '', note = def.note?.(group) || '';
       const text = def.signed && value > 0 ? '+' + fmt(value) : fmt(value);
       const tone = def.signed ? (value > 0 ? ' rec-delta-up' : value < 0 ? ' rec-delta-down' : value === 0 ? ' rec-delta-flat' : '') :
@@ -366,7 +375,7 @@ export function createReconcilePage({
       return '<tbody class="rec-block' + (hasIssues ? ' has-issues' : '') + '">' + lines.map((line, row) => '<tr' +
         (line.issue ? ' class="rec-issue-row"' : line.derived ? ' class="rec-derived"' : '') + '>' +
         (row ? '' : '<th scope="rowgroup" rowspan="' + lines.length + '" class="rec-col-model">' + esc(block.label) + location + '</th>') +
-        '<th scope="row" class="rec-col-metric"' + (line.formula ? ' title="' + esc(line.label + ' = ' + line.formula) + '"' : '') + '>' +
+        '<th scope="row" class="rec-col-metric"' + (line.formula ? ' title="' + esc(line.key === 'plan_difficulty' ? line.formula : line.label + ' = ' + line.formula) + '"' : '') + '>' +
         esc(line.label) + (line.formula ? '<span class="rec-tag">计算</span>' : '') + '</th>' +
         indexes.map((index, column) => line.issue
           ? '<td class="rec-issue-cell">' + (index === undefined ? '' : chips(matched[index].issues)) + '</td>'
@@ -477,24 +486,13 @@ export function createReconcilePage({
   }
 
   function showPanel(toolbar, head, panel) {
-    const modes = '<div class="segmented rec-modes" role="group" aria-label="资料对账视图">' +
-      [['batch', '批次对账'], ['progress', '月末锁单']].map(([key, label]) =>
-        '<button type="button" data-rec="mode" data-id="' + key + '" aria-pressed="' + (mode === key) + '">' +
-        label + '</button>').join('') + '</div>';
     if (tools) tools.innerHTML = toolbar;
     host.innerHTML = (tools ? '' : toolbar) + '<section class="card rec-card"><div class="rec-head">' +
-      modes + head + '</div>' + panel + '</section>';
+      '<strong class="rec-batch-title">批次对账</strong>' + head + '</div>' + panel + '</section>';
   }
 
   function render() {
     if (!isActive()) return;
-    if (mode === 'progress') {
-      const {filters, content, meta} = progressView(lockReport, lockError, lockTarget, {esc, option, emptyState, action});
-      const toolbar = filters ? '<div class="rec-row rec-tools" role="group" aria-label="月末锁单筛选">' + filters + '</div>' : '';
-      showPanel(toolbar, '<div class="rec-head-meta">' + (meta || '') + '</div>',
-        '<div class="rec-panel" role="region" aria-label="月末锁单">' + content + '</div>');
-      return;
-    }
     const weeklyOptions = weekly.map(item => option('weekly/' + item.week_of, item.week_of + ' 周报', selectedReport)).join('');
     const monthlyOptions = monthly.map(item => option('monthly/' + item.month,
       item.month + ' 月末 · ' + (item.status === 'final' ? '已定稿' : '待补数'), selectedReport)).join('');
@@ -525,42 +523,19 @@ export function createReconcilePage({
   }
 
   function resetResults() {
-    mode = 'batch';
     view = 'results';
-    lockTarget = '';
-    lockMonth = '';
-    resultFilter = 'all';
+    resultFilter = 'locks';
     resultMonth = '';
     resultTarget = '';
     onlyIssues = false;
     clearSelection();
   }
 
-  async function loadProgress() {
-    const ticket = ++lockRequest, parent = request;
-    const active = () => ticket === lockRequest && parent === request && isActive() && mode === 'progress';
-    lockReport = null;
-    lockError = '';
-    if (progressDay !== beijingDay()) lockMonth = '';
-    progressDay = beijingDay();
-    render();
-    try {
-      const report = await api(ROOT + '/lock-progress' + (lockMonth ? '?month=' + encodeURIComponent(lockMonth) : ''));
-      if (!active()) return;
-      lockReport = report;
-      if (!report.rows.some(row => row.id === lockTarget)) lockTarget = '';
-    } catch (error) {
-      if (!active()) return;
-      lockError = error.message;
-    }
-    render();
-  }
-
   async function load({showResults = false} = {}) {
     if (showResults) resetResults();
     const ticket = ++request;
     detail = null;
-    if (mode === 'progress') return loadProgress();
+    progressDay = beijingDay();
     if (isActive()) {
       showPanel('', '', '<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><strong>正在读取对账</strong></div>');
     }
@@ -586,10 +561,7 @@ export function createReconcilePage({
   }
 
   async function pollDraft(canUpdate = () => true) {
-    if (mode === 'progress') {
-      if (isActive() && progressDay !== beijingDay() && canUpdate()) return loadProgress();
-      return;
-    }
+    if (isActive() && selectedReport === 'workspace' && progressDay !== beijingDay() && canUpdate()) return load();
     if (!isActive() || !isMonthly() || detail?.status !== 'pending' || checkingDraft || Date.now() < nextDraftCheck) return;
     const ticket = request;
     checkingDraft = true;
@@ -718,7 +690,9 @@ export function createReconcilePage({
           esc(expression) + '"' + (fixed ? ' readonly' : '') + '></label>' : '') +
         (key.startsWith('custom_') ? '<button type="button" class="button small" data-remove>移除</button>' : '') + '</div>';
     }
-    const formulaRows = Object.entries(formulas).map(([key, rule]) => {
+    const difficultyRule = row('plan_difficulty', difficultyLabel,
+      [difficultyFormula, '所需提速 = 剩余日均所需 ÷ 近7天日均（不足时取近28天）− 1'], true);
+    const formulaRows = difficultyRule + Object.entries(formulas).map(([key, rule]) => {
       if (rule.basis === 'committee_plans') {
         return row(key, rule.label, planComparisons.map(([,label]) => '本次' + labels.sop_plan + ' − ' + label + '结论计划量'), true);
       }
@@ -728,7 +702,7 @@ export function createReconcilePage({
       return row(key, rule.label, expression, fixed);
     }).join('');
     const group = (id, title, rows) => '<fieldset class="rec-rule-group"><legend>' + title +
-      (id === 'rec-base' ? ' · 月末 24:00' : '（<span data-formula-count>' + Object.keys(formulas).length + '</span>）') + '</legend><div id="' +
+      (id === 'rec-base' ? ' · 月末 24:00' : '（<span data-formula-count>' + (Object.keys(formulas).length + 1) + '</span>）') + '</legend><div id="' +
       id + '">' + rows + '</div><button type="button" class="button" data-add="' + id + '">新增' + title + '</button></fieldset>';
     function thresholdExpression(values) {
       const large = values.large_units || '—', units = values.min_units || '—', percent = values.min_percent || '—';
@@ -762,6 +736,7 @@ export function createReconcilePage({
       }
       for (const item of form.querySelectorAll('#rec-formulas [data-rule]')) {
         const key = item.dataset.rule;
+        if (key === 'plan_difficulty') continue;
         if (['pre_month_weekly','committee_plans'].includes(formulas[key]?.basis)) {
           nextFormulas[key] = formulas[key];
           continue;
@@ -938,6 +913,10 @@ export function createReconcilePage({
     const entry = cellEntries[Number(index)], def = cellContext?.defs.get(key);
     if (!entry || !def) return;
     const {group, issues} = entry;
+    if (key === 'plan_difficulty') {
+      if (group.plan_difficulty) openDialog(difficultyDialog(group.plan_difficulty, group.period, esc));
+      return;
+    }
     const {sliceItems, showPlanChange, formulas, byTarget} = cellContext;
     const value = def.value(group), badge = def.badge?.(group) || '', note = def.note?.(group) || '';
     const scope = [group.period, group.location || '全部仓库',
@@ -1105,21 +1084,6 @@ export function createReconcilePage({
     button.closest?.('details.rec-more')?.removeAttribute('open');
     try {
       if (rec === 'retry') await load();
-      else if (rec === 'mode') {
-        if (mode === id) return;
-        mode = id;
-        if (mode === 'progress') {
-          ++request; // Ignore any in-flight batch or draft response.
-          await loadProgress();
-        } else if (detail) render();
-        else await load();
-        if (mode === id && isActive()) host.querySelector('[data-rec="mode"][data-id="' + id + '"]')?.focus();
-      }
-      else if (rec === 'retry-progress') await loadProgress();
-      else if (rec === 'lock-history') {
-        const row = lockReport?.rows.find(item => item.id === id);
-        if (row?.history) openDialog(historyDialog(row, esc));
-      }
       else if (rec === 'retry-observations') await loadObservations(button.closest('[data-observe-metric]'));
       else if (rec === 'save-batch') saveBatch();
       else if (rec === 'supplement' && isMonthly() && detail.status === 'pending' && serviceWritable()) await selectReport('workspace', 'sources');
@@ -1186,12 +1150,6 @@ export function createReconcilePage({
     } else if (recChange) {
       if (recChange === 'report') {
         await selectReport(event.target.value);
-      } else if (recChange === 'lock-month') {
-        lockMonth = event.target.value === lockReport.months[0] ? '' : event.target.value;
-        await loadProgress();
-      } else if (recChange === 'lock-target') {
-        lockTarget = event.target.value;
-        render();
       } else {
         clearSelection();
         if (recChange === 'status') status = event.target.value;
