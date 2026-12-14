@@ -1,4 +1,6 @@
-import {difficultyLabel, difficultySummary, difficultyDialog} from './lock-progress.mjs?v=batch-views-1';
+import {
+  difficultyLabel, difficultySummary, difficultyDialog, difficultyMetrics, difficultyValue, lockDate,
+} from './lock-progress.mjs?v=difficulty-metrics-1';
 
 const ROOT = '/api/reconcile';
 const PAGE_SIZE = 100;
@@ -333,8 +335,15 @@ export function createReconcilePage({
         }
       }
     }
-    if (showDifficulty) defs.push({key:'plan_difficulty', label:difficultyLabel, derived:true, formula:difficultyFormula,
-      value:group => group.plan_difficulty});
+    if (showDifficulty) {
+      defs.push({key:'plan_difficulty', label:difficultyLabel, derived:true, formula:difficultyFormula,
+        value:group => group.plan_difficulty});
+      for (const metric of difficultyMetrics) {
+        defs.push({key:metric.key, label:metric.label, derived:true, progress:true, unit:metric.unit,
+          value:group => difficultyValue(group.plan_difficulty, metric),
+          note:group => metric.key === 'locked' && group.plan_difficulty ? lockDate(group.plan_difficulty) : ''});
+      }
+    }
     if (supply && formulas.supply_gap) defs.push({key:'supply_gap', label:formulas.supply_gap.label, derived:true,
       formula:expression('supply_gap') || 'SOP计划量 − 供应计划',
       value:group => group.supply_gap, tone:group => group.supply_gap > 0 ? ' rec-shortfall' : '', note:gapNote});
@@ -386,6 +395,15 @@ export function createReconcilePage({
           esc(summary) + '</button></td>';
       }
       const badge = def.badge?.(group) || '', note = def.note?.(group) || '';
+      if (def.progress) {
+        if (value == null && !note) return '<td class="rec-number rec-difficulty-empty">—</td>';
+        const unit = value != null ? def.unit : '';
+        const label = [blockLabel, period, def.label, note, value ?? '—', unit].filter(Boolean).join(' ');
+        return '<td class="rec-number"><button type="button" class="rec-cell rec-progress-value" data-rec="cell" data-id="' +
+          index + ':' + def.key + '" aria-label="' + esc(label) + '">' +
+          (note ? '<small class="rec-lock-date">' + esc(note) + '</small> ' : '') + esc(value ?? '—') +
+          (unit ? ' <small>' + unit + '</small>' : '') + '</button></td>';
+      }
       const text = def.signed && value > 0 ? '+' + fmt(value) : fmt(value);
       const tone = def.signed ? (value > 0 ? ' rec-delta-up' : value < 0 ? ' rec-delta-down' : value === 0 ? ' rec-delta-flat' : '') :
         def.tone?.(group) || '';
@@ -398,7 +416,9 @@ export function createReconcilePage({
     const body = visibleBlocks.map(block => {
       const indexes = periods.map(period => block.cells.get(period));
       const hasIssues = indexes.some(index => index !== undefined && matched[index].issues.length);
-      let rows = defs.filter(def => def.formula || showEmpty || indexes.some(index => index !== undefined && filled(def, matched[index].group)));
+      const hasProgress = showDifficulty && indexes.some(index => index !== undefined && matched[index].group.plan_difficulty);
+      let rows = defs.filter(def => (!def.progress || hasProgress) &&
+        (def.formula || showEmpty || indexes.some(index => index !== undefined && filled(def, matched[index].group))));
       if (!rows.length) rows = defs.slice(0, 1);
       const lines = [...(hasIssues ? [{issue:true, label:'异常'}] : []), ...rows];
       const location = block.location && block.location !== '全部仓库' ? '<small>' + esc(block.location) + '</small>' : '';
@@ -944,7 +964,7 @@ export function createReconcilePage({
     const entry = cellEntries[Number(index)], def = cellContext?.defs.get(key);
     if (!entry || !def) return;
     const {group, issues} = entry;
-    if (key === 'plan_difficulty') {
+    if (key === 'plan_difficulty' || def.progress) {
       if (group.plan_difficulty) openDialog(difficultyDialog(group.plan_difficulty, group.period, esc));
       return;
     }

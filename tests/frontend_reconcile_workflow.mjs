@@ -227,12 +227,22 @@ assert.doesNotMatch(markup, /较两个月前一级计委|官方销量预测偏�
 assert.match(markup, /计划量达成难度<span class="rec-tag">计算/);
 assert.match(markup, /需 120 台.天 · 较近 7 天需提速 33.3% · 滞后 3 天/);
 assert.match(markup, /正式计划 3000 台/);
+const progressCells = () => Object.fromEntries(
+  [...markup.matchAll(/rec-progress-value"[^>]*data-id="0:([^"]+)"[^>]*>(.*?)<\/button>/g)]
+    .map(([,key,html]) => [key, html.replace(/<[^>]*>/g, '')]));
+assert.deepEqual(progressCells(), {
+  locked:'截至 2026-11-20 1,800 台', attainment:'60.0%', gap:'还差 1,200 台', remaining_days:'10 天',
+  required_daily:'120 台/天', avg7:'90 台/天', avg28:'95 台/天', projection:'2,700 – 2,750 台',
+});
+assert.doesNotMatch(markup, /rec-progress-value"[^>]*data-id="[12]:/, 'Future months have no daily progress.');
+await click('cell','0:required_daily');
+assert.match(dialog, /截至 2026-11-20.*还差 1,200.*历史验证/);
 await click('cell','0:plan_difficulty');
 for (const text of ['截至 2026-11-20','还差 1,200','60.0%','2,700 – 2,750','样本不足']) assert.ok(dialog.includes(text));
 assert.doesNotMatch(dialog, /达标概率|NaN|Infinity/);
 assert.match(dialog, /计划量达成难度/);
 await click('result-filter','forecast');
-assert.doesNotMatch(markup, /:plan_difficulty|较两个月前一级计委|代表要货与SOP差额/);
+assert.doesNotMatch(markup, /:plan_difficulty|rec-progress-value|较两个月前一级计委|代表要货与SOP差额/);
 assert.match(markup, /title="官方销量预测偏差 = 月前周报的要货计划 − 交车锁单量">官方销量预测偏差<span class="rec-tag">计算<\/span><\/th>/);
 assert.match(markup, />代表销量预测偏差<span class="rec-tag">计算</);
 await click('result-filter','difficulty');
@@ -240,8 +250,25 @@ const difficulty = detail.result.groups[0].plan_difficulty;
 detail.result.groups[0].plan_difficulty = {...difficulty,plan:0,gap:-1800,required_daily:0,attainment:null,history:null};
 await page.load();
 assert.match(markup, /计划为 0/);
+assert.equal(progressCells().attainment, undefined);
+assert.equal(progressCells().required_daily, '0 台/天');
 await click('cell','0:plan_difficulty');
 assert.match(dialog, /达成率<.span><strong>—/);
+detail.result.groups[0].plan_difficulty = {...difficulty, cutoff:'2026-11-30', lag_days:0, remaining_days:0,
+  required_daily:null, projection:[], history:null};
+await page.load();
+assert.equal(progressCells().gap, '最终差 1,200 台');
+assert.equal(progressCells().remaining_days, '0 天');
+assert.equal(progressCells().required_daily, undefined);
+assert.equal(progressCells().projection, undefined);
+detail.result.groups[0].plan_difficulty = {...difficulty, cutoff:null, latest:'2026-11-20', locked:null,
+  attainment:null, gap:null, required_daily:null, avg7:0, avg28:null, projection:[], reason:'缺少月初日量', history:null};
+await page.load();
+assert.deepEqual(progressCells(), {locked:'最新日量 2026-11-20 —', remaining_days:'10 天', avg7:'0 台/天'});
+assert.match(markup, /缺少月初日量/);
+await change('result-month','2027-01');
+assert.doesNotMatch(markup, /累计交车锁单<\/th>|剩余日均所需<\/th>|近 7 天日均|rec-progress-value/);
+await change('result-month','');
 detail.result.groups[0].plan_difficulty = difficulty;
 await click('result-filter','supply');
 assert.doesNotMatch(markup, /:plan_difficulty|较上月一级计委|官方销量预测偏差/);

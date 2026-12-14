@@ -1,5 +1,14 @@
 .rec-cell.rec-difficulty { color: var(--primary-hover); white-space: normal; text-wrap: balance; min-width: 136px; max-width: clamp(136px, 100vw - 226px, 360px); margin-left: auto; }
 .rec-matrix .rec-difficulty-empty { padding-inline: 12px; color: var(--muted); }
+.rec-cell.rec-progress-value { min-height: 30px; padding-block: 4px; font-weight: 500; }
+.rec-progress-value small { color: var(--muted); font-size: var(--type-note); }
+.rec-lock-date { margin-right: 8px; }
+@media (max-width: 760px) {
+  .rec-lock-date { display: block; margin-right: 0; }
+}
+@media (pointer: coarse) {
+  .rec-cell.rec-progress-value { min-height: 44px; }
+}
 .rec-progress-detail .rec-detail-list { padding: 0; margin-block: 10px; }
 dialog:has(.rec-progress-detail) { width: min(910px, calc(100vw - 32px)); }
 .rec-progress-detail .table-scroll { margin-block: 12px; }

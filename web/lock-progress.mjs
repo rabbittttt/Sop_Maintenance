@@ -37,16 +37,36 @@ export function difficultySummary(row) {
   return (text || '数据不足') + (row.lag_days > 0 ? ' · 滞后 ' + row.lag_days + ' 天' : '');
 }
 
+export function lockDate(row) {
+  return row.cutoff ? '截至 ' + row.cutoff : row.latest ? '最新日量 ' + row.latest : '';
+}
+
+// Both views use the complete-day figures frozen with the batch. The monthly
+// reconciliation cells can have a different cutoff or a different plan.
+export const difficultyMetrics = [
+  {key:'locked', label:'累计交车锁单', unit:'台'},
+  {key:'attainment', label:'达成率', format:row => percent(row.attainment)},
+  {key:'gap', label:'计划差额', unit:'台', format:row => row.gap === 0 ? '0' : gapText(row)},
+  {key:'remaining_days', label:'剩余天数', unit:'天'},
+  {key:'required_daily', label:'剩余日均所需', unit:'台/天'},
+  {key:'avg7', label:'近 7 天日均', unit:'台/天'},
+  {key:'avg28', label:'近 28 天日均', unit:'台/天'},
+  {key:'projection', label:'月底锁单区间', unit:'台', format:row => range(row.projection)},
+];
+
+export function difficultyValue(row, metric) {
+  const value = row?.[metric.key];
+  if (value == null || (Array.isArray(value) && !value.length)) return null;
+  return metric.format ? metric.format(row) : number(value);
+}
+
 export function difficultyDialog(row, period, esc) {
-  const date = row.cutoff ? '截至 ' + row.cutoff : row.latest ? '最新日量 ' + row.latest : '暂无完整日量';
-  const pace = key => row[key] == null ? '连续日量不足' : number(row[key]);
-  const metrics = [
-    ['剩余日均所需（台/天）', number(row.required_daily)], ['剩余天数', number(row.remaining_days)],
-    ['计划差额（台）', gapText(row)], ['累计交车锁单（台）', number(row.locked)],
-    ['正式 SOP 计划（台）', number(row.plan)], ['达成率', percent(row.attainment)],
-    ['近 7 天日均', pace('avg7')], ['近 28 天日均', pace('avg28')],
-    ['月底锁单区间（台）', range(row.projection)],
-  ];
+  const date = lockDate(row) || '暂无完整日量';
+  const metrics = [['正式 SOP 计划（台）', number(row.plan)]];
+  for (const metric of difficultyMetrics) {
+    const missing = metric.key === 'avg7' || metric.key === 'avg28' ? '连续日量不足' : '—';
+    metrics.push([metric.label + (metric.unit ? '（' + metric.unit + '）' : ''), difficultyValue(row, metric) ?? missing]);
+  }
   return '<section class="rec-progress-detail"><h2>' + esc(row.label) + ' · ' + difficultyLabel + '</h2><p>' +
     esc(period + ' · ' + date + ' · 需求侧锁单') + '</p><strong>' + esc(difficultySummary(row)) + '</strong>' +
     '<ul class="rec-detail-list">' + metrics.map(([label,value]) => '<li><span>' + label + '</span><strong>' +
