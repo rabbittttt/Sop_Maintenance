@@ -26,9 +26,12 @@
 #snapshot-detail .detail-table :is(th, td) { padding: 7px 10px; }
 #snapshot-detail .table-footer { padding: 8px 14px; }
 #snapshot-comparison #comparison-result { margin-top: 10px; }
+#snapshot-comparison .panel-head { padding: 8px 0; }
+#snapshot-comparison td { overflow-wrap: anywhere; }
+#snapshot-comparison td.number { white-space: nowrap; }
 #snapshot-comparison .table-scroll { max-height: 45vh; }
 #snapshot-comparison .dialog-actions { margin: 10px 0 0; }
-dialog:has(#snapshot-comparison) { width: min(760px, calc(100vw - 32px)); }
+dialog:has(#snapshot-comparison) { width: min(900px, calc(100vw - 32px)); }
 
 .adjustment-report { min-width: 0; }
 .adjustment-report .panel-head { padding: 10px 14px; gap: 6px 12px; }

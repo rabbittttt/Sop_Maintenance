@@ -76,7 +76,7 @@ function matchingFixture(params) {
 async function checkSnapshotComparison(page) {
   await page.locator('[data-snapshot="2"]').click();
   await page.locator('#snapshot-detail h2').filter({hasText:'测试快照2'}).waitFor();
-  await page.getByRole('button',{name:'比较快照',exact:true}).click();
+  await page.locator('.history-archive-nav').getByRole('button',{name:'比较快照',exact:true}).click();
   assert.equal(await page.getByLabel('基准快照').inputValue(),'1');
   assert.equal(await page.getByLabel('对比快照').inputValue(),'2');
   await page.getByRole('button',{name:'查看变化'}).click();
@@ -87,8 +87,19 @@ async function checkSnapshotComparison(page) {
     ['维护人','甲','乙'],['调整原因','原原因','新原因'],['调整说明','—','<已复核>'],['SOP计划量','待维护','0'],
   ]) {
     const row=result.getByRole('row').filter({has:page.getByRole('cell',{name:field,exact:true})});
-    assert.deepEqual((await row.getByRole('cell').allTextContents()).slice(-2),[before,after]);
+    assert.deepEqual((await row.getByRole('cell').allTextContents()).slice(-3),[before,after,'—']);
   }
+  await result.getByLabel('目标月').selectOption('2026-11');
+  assert.equal(await result.locator('tbody tr').count(),1);
+  await result.getByLabel('目标月').selectOption('2026-10');
+  assert.equal(await result.locator('td.number').first().innerText(),'+100');
+  assert.equal(await result.locator('td.number').nth(1).innerText(),'-50');
+  assert.ok(await page.getByRole('dialog').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await page.getByRole('button',{name:'互换快照'}).click();
+  assert.equal(await result.innerText(),'');
+  assert.equal(await page.getByLabel('基准快照').inputValue(),'2');
+  assert.equal(await page.getByLabel('对比快照').inputValue(),'1');
+  await page.getByRole('button',{name:'互换快照'}).click();
   await page.getByLabel('基准快照').selectOption('2');
   assert.equal(await page.getByRole('button',{name:'查看变化'}).isDisabled(),true);
   assert.equal(await result.innerText(),'');
@@ -389,7 +400,8 @@ async function main() {
         assert.equal(url.searchParams.get('left'),'1');
         assert.equal(url.searchParams.get('right'),'2');
         return route.fulfill({json:{items:[
-          {product_id:'x',month:'2026-10',label_before:'旧款',label_after:'新款',changed_fields:['owner','reason','notes'],
+          {product_id:'x',month:'2026-10',label_before:'旧款',label_after:'新款',changed_fields:['forecast','actual_receipt','owner','reason','notes'],
+            forecast_before:0,forecast_after:100,actual_receipt_before:50,actual_receipt_after:0,
             owner_before:'甲',owner_after:'乙',reason_before:'原原因',reason_after:'新原因',notes_before:'',notes_after:'<已复核>'},
           {product_id:'b',month:'2026-11',label_before:'历史版本',changed_fields:['sop'],sop_before:null,sop_after:0},
         ]}});
@@ -685,7 +697,10 @@ async function main() {
     }
     if(process.argv.includes('--check-snapshot-comparison')){
       await page.locator('.top-nav').getByRole('button',{name:'历史快照',exact:true}).click();
-      await checkSnapshotComparison(page);
+      for(const width of [1440,375]){
+        await page.setViewportSize({width,height:900});
+        await checkSnapshotComparison(page);
+      }
       assert.deepEqual(errors,[]);
       console.log('历史快照比较验收通过');
       return;

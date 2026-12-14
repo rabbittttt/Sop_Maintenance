@@ -226,18 +226,22 @@ function openSnapshotComparison() {
   if(snapshotList.length<2)return;
   const index=snapshotList.findIndex(s=>s.id===currentSnapshot?.snapshot?.id);
   const newerIndex=Math.max(0,Math.min(index,snapshotList.length-2));
-  const options=selected=>snapshotList.map(s=>opt(String(s.id),`${s.label||s.business_date} · ${dateText(s.cutoff_at)}`,String(selected))).join('');
+  const options=selected=>snapshotList.map(s=>opt(String(s.id),`#${s.id} · ${s.label||s.business_date} · ${dateText(s.cutoff_at)}`,String(selected))).join('');
   openDialog(`<section id="snapshot-comparison"><h2>比较快照</h2>
     <div class="form-grid"><label class="field">基准快照<select id="snapshot-left">${options(snapshotList[newerIndex+1].id)}</select></label>
     <label class="field">对比快照<select id="snapshot-right">${options(snapshotList[newerIndex].id)}</select></label></div>
-    <div class="dialog-actions">${button('查看变化','compare-snapshots','primary')}</div>
+    <div class="dialog-actions"><button type="button" class="button" id="swap-snapshots">互换快照</button>${button('查看变化','compare-snapshots','primary')}</div>
     <div id="comparison-result" aria-live="polite"></div></section>`);
+  const left=$('#snapshot-left'),right=$('#snapshot-right');
   const refresh=()=>{
     $('#comparison-result').innerHTML='';
-    $('[data-action="compare-snapshots"]').disabled=$('#snapshot-left').value===$('#snapshot-right').value;
+    $('[data-action="compare-snapshots"]').disabled=left.value===right.value;
   };
-  $('#snapshot-left').onchange=refresh;
-  $('#snapshot-right').onchange=refresh;
+  left.onchange=right.onchange=refresh;
+  $('#swap-snapshots').onclick=()=>{
+    [left.value,right.value]=[right.value,left.value];
+    refresh();
+  };
 }
 async function historyPage(saved=null) {
   if(page!=='history')return;
@@ -262,10 +266,10 @@ async function historyPage(saved=null) {
     <span class="history-backups" title="${esc(backups.directory)}">Excel备份 ${backups.ready}/${backups.total}${backups.pending?` · ${backups.pending} 份待完成`:''}
       ${button('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8a9 9 0 1 0 1 7M20 3v6h-6"/></svg>','refresh-backups','small','aria-label="刷新备份状态" title="刷新备份状态"')}</span>
     ${rows?'<label class="field inline-field snapshot-filter"><input id="snapshot-filter" type="search" placeholder="筛选快照名称或日期" aria-label="筛选快照"></label>':''}
-    <div class="toolbar"><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled':''}>比较快照</button>
-        ${button('保存临时计划快照','create-snapshot','primary small')}</div>`;
+    <div class="toolbar">${button('保存临时计划快照','create-snapshot','primary small')}</div>`;
   $('#app').innerHTML=pageHeading('history')+`<section class="history-archive" aria-label="快照档案">${backupWarning}
     <div class="history-archive-body"><div class="history-archive-nav"><section class="card" aria-label="快照列表">
+      <div class="panel-head"><h2>计划快照</h2><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled title="至少需要两份快照"':''}>比较快照</button></div>
       ${rows?`<div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
     </section>${committeeHistory(committees.items,decisionId)}</div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
   $('#open-snapshot-comparison').onclick=openSnapshotComparison;
@@ -338,11 +342,31 @@ async function compareSnapshots() {
     if(field==='forecast'||field==='sop')return value==null?'待维护':fmt(value);
     return esc(value||'—');
   };
-  const rows=response.items.map(item=>{
+  if(!response.items.length){
+    result.innerHTML='<div class="empty-state compact">两份快照的计划数量、入库量、维护人、调整原因和说明均相同。</div>';
+    return;
+  }
+  const months=[...new Set(response.items.map(item=>item.month))].sort();
+  result.innerHTML=`<div class="panel-head"><strong id="comparison-count"></strong>
+    <label class="field inline-field">目标月<select id="comparison-month">${opt('','全部月份','')}${months.map(m=>opt(m,m,'')).join('')}</select></label></div>
+    <div class="table-scroll" tabindex="0" aria-label="计划变化"><table class="detail-table"><thead><tr><th>车型 / 版本 · 月份</th><th>变更字段</th><th>基准值</th><th>对比值</th><th class="number">增减（台）</th></tr></thead><tbody></tbody></table></div>`;
+  const month=$('#comparison-month',result);
+  const renderItem=item=>{
     const names=[...new Set([item.label_before,item.label_after].filter(Boolean))];
     const name=names.join(' → ')||item.product_id;
-    return item.changed_fields.map((field,i)=>`<tr>${i===0?`<td rowspan="${item.changed_fields.length}">${esc(name)}<small>${esc(item.month)}</small></td>`:''}
-      <td>${fields[field]}</td><td>${display(field,item[field+'_before'])}</td><td>${display(field,item[field+'_after'])}</td></tr>`).join('');
-  }).join('');
-  result.innerHTML=rows?`<p class="form-help">${response.items.length} 条计划有变化</p><div class="table-scroll" tabindex="0" aria-label="计划变化"><table class="detail-table"><thead><tr><th>车型 / 版本 · 月份</th><th>变更字段</th><th>基准值</th><th>对比值</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty-state compact">两份快照的计划数量、维护人、调整原因和说明均相同。</div>';
+    return item.changed_fields.map((field,i)=>{
+      const before=item[field+'_before'],after=item[field+'_after'];
+      const delta=Number.isFinite(before)&&Number.isFinite(after)?adjustmentSigned(after-before):'—';
+      return `<tr>${i===0?`<td rowspan="${item.changed_fields.length}">${esc(name)}<small>${esc(item.month)}</small></td>`:''}
+        <td>${fields[field]}</td><td>${display(field,before)}</td><td>${display(field,after)}</td><td class="number">${delta}</td></tr>`;
+    }).join('');
+  };
+  const renderChanges=()=>{
+    const items=response.items.filter(item=>!month.value||item.month===month.value);
+    $('#comparison-count',result).textContent=`${items.length} 条计划有变化`;
+    $('tbody',result).innerHTML=items.map(renderItem).join('');
+    $('.table-scroll',result).scrollTop=0;
+  };
+  month.onchange=renderChanges;
+  renderChanges();
 }
