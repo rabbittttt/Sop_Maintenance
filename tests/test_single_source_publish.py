@@ -124,6 +124,10 @@ class SingleSourcePublishTest(unittest.TestCase):
 
         try:
             self.assertEqual(visible(), (.2, 10))
+            status, interval = get('/api/option-mix?basis=day%3A2026-08-17..2026-08-18')
+            self.assertEqual(status, 200, interval)
+            power = next(row for row in interval['rows'] if row['option'] == '增程')
+            self.assertEqual((power['count'], power['sample_count'], power['share']), (4, 20, .2))
             self.save_source(30, .7)
             self.now = 60
             self.assertEqual(self.watcher.poll()['status'], 'waiting')

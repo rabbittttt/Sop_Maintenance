@@ -1,4 +1,4 @@
-"""The split source is the displayed near-28-day percentage, not a recomputation."""
+"""Single-period shares and quantity-weighted intervals from the lock workbook."""
 from datetime import datetime
 from pathlib import Path
 import tempfile
@@ -68,6 +68,35 @@ class OptionMixTest(unittest.TestCase):
         self.assertEqual(next(row for row in result["rows"] if row["dimension"] == "版本")["share"], 0)
         self.assertEqual(result["missing_summaries"], [{"generation": "尊界 X6M 2026款汇总",
             "error": "原始锁单选配表缺少该汇总代际自身的 by天 比例。"}])
+
+    def test_day_range_uses_only_inclusive_date_columns_and_reports_gaps(self):
+        book = openpyxl.Workbook()
+        sheet = book.active
+        sheet.title = "智界 R7 2026款by天"
+        sheet.append(["指标", "统计类型", "分类", "26/4/29", "26/4/30", "26/5/3",
+                      "26/5/1", "26/5/4", "近28天", "总计"])
+        sheet.append(["动力", "占比", "增程", 1, .9, .1, .5, 1, .8, .7])
+        sheet.append(["动力", "数量", "增程", 100, 9, 20, 50, 100, 400, 500])
+        sheet.append([None, None, "纯电", 0, 1, 180, 50, 0, 600, 700])
+        sheet.append(["内饰", "数量", "黑", 1, 0, 1, None, 1, 1, 1])
+        sheet.append([None, None, "白", 1, 1, 1, 1, 1, 1, 1])
+        book.save(self.path)
+        book.close()
+
+        result = read_option_mix(self.root, basis="day:2026-04-30..2026-05-03")
+        self.assertEqual(result["basis_label"], "2026-04-30 至 2026-05-03")
+        self.assertEqual((result["covered_days"], result["window_days"]), (3, 4))
+        rows = {row["option"]: row for row in result["rows"]}
+        self.assertEqual((rows["增程"]["count"], rows["增程"]["sample_count"]), (79, 310))
+        self.assertEqual(rows["增程"]["source_cell"], "E3、G3、F3")
+        self.assertEqual(rows["增程"]["share_display"], "25.48%")
+        self.assertAlmostEqual(rows["纯电"]["share"], 231 / 310)
+        for option in ("黑", "白"):
+            self.assertIsNone(rows[option]["share"])
+            self.assertIn("缺失", rows[option]["source_error"])
+        for basis in ("day:2026-05-03..2026-04-30", "day:2026-04-30..2026-05-32"):
+            with self.assertRaises(OptionMixError):
+                read_option_mix(self.root, basis=basis)
 
     def test_month_range_uses_summed_counts_and_requires_complete_dimension(self):
         self.save(("享界 X4 2026款", .7))

@@ -152,11 +152,12 @@ function optionPageRender() {
     if(periods.length)modes.push([grain===id?selectedBasis:periods[0],'指定'+label]);
   }
   let periodControl='';
-  if(grain==='month') {
-    const [start,end=start]=selectedBasis.slice(6).split('..');
-    const months=periodsFor('month').map(key=>key.slice(6));
-    periodControl=`<label class="field inline-field">起始月<select id="option-month-start">${months.map(m=>opt(m,m,start)).join('')}</select></label>
-      <label class="field inline-field">结束月<select id="option-month-end">${months.filter(m=>m>=start).map(m=>opt(m,m,end)).join('')}</select></label>`;
+  if(grain==='day'||grain==='month') {
+    const unit=grain==='day'?'日':'月';
+    const [start,end=start]=selectedBasis.slice(grain.length+1).split('..');
+    const periods=periodsFor(grain).map(key=>choices[key]);
+    periodControl=`<label class="field inline-field">起始${unit}<select id="option-${grain}-start" data-option-period="${grain}">${periods.map(p=>opt(p,p,start)).join('')}</select></label>
+      <label class="field inline-field">结束${unit}<select id="option-${grain}-end" data-option-period="${grain}">${periods.filter(p=>p>=start).map(p=>opt(p,p,end)).join('')}</select></label>`;
   } else if(periodNames[grain]) {
     periodControl=`<label class="field inline-field">${periodNames[grain]}<select id="option-period">${periodsFor(grain).map(id=>opt(id,choices[id],selectedBasis)).join('')}</select></label>`;
   }
@@ -189,7 +190,12 @@ function optionPageRender() {
     const dimensionGroups=sourceEntry?.groups,name=member?generation:`${group.brand} · ${group.model}`;
     const children=member?[]:optionMemberGroups(group,sourceFor);
     const source=dimensionGroups?.values().next().value?.[0];
-    const sourceMeta=source?.latest_date?`<small class="option-sample">${esc(source.latest_date)}${showCoverage?` · ${Number(source.covered_days)||0}/28天`:''}</small>`:'';
+    let sample=source?.latest_date||'';
+    if(sample&&showCoverage)sample+=` · ${Number(source.covered_days)||0}/28天`;
+    if(grain==='day'&&selectedBasis.includes('..')){
+      sample=source?.covered_days<optionMix.window_days?`覆盖 ${source.covered_days}/${optionMix.window_days} 天`:'';
+    }
+    const sourceMeta=sample?`<small class="option-sample">${esc(sample)}</small>`:'';
     const folded=optionCollapsed.has(group.id);
     const foldToggle=`<button type="button" class="button ghost small option-fold-btn" data-option-fold="${esc(group.id)}" aria-expanded="${!folded}" title="${folded?'展开选配明细':'收起选配明细'}">${folded?'展开':'收起'}</button>`;
     const modelLabel=children.length?`<button type="button" class="model-name" data-option-expand="${esc(group.id)}" aria-label="${optionExpanded.has(group.id)?'收起':'展开'}${esc(name)}的单代际" aria-expanded="${optionExpanded.has(group.id)}"><span>${esc(name)}</span></button>`:`<span class="model-name"><span>${esc(name)}</span></span>`;
