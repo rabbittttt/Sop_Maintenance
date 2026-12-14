@@ -104,7 +104,21 @@ def live_baseline(service, records, current, *, reporting_month=None, forecast_h
 
     sales = service.store.read_sales()
     months = {reporting_month} if reporting_month else _workspace_months(service, records, current, sales, forecast_history)
-    baseline = capture_baseline(service.store, current, current, months=sorted(months), sales=sales)
+    earlier = set()
+    if forecast_history:
+        earlier.update(row[0] for row in service.db.execute("""
+            SELECT month FROM plans WHERE month < ? AND (sop IS NOT NULL OR forecast IS NOT NULL)
+            UNION SELECT month FROM demand_plans WHERE month < ? AND quantity IS NOT NULL""", (current, current)))
+        for data in (sales, sales.get("generation_members", {})):
+            for field in ("sales", "model_sales"):
+                earlier.update(r["month"] for r in data.get(field, []) if r.get("metric") == "locked_orders"
+                               and r.get("value") is not None and r.get("month") and r["month"] < current)
+        earlier.difference_update(months)
+    baseline = capture_baseline(service.store, current, current, months=sorted(months | earlier), sales=sales)
+    if earlier:
+        baseline["records"] = [r for r in baseline["records"] if r["period"] in months
+                               or r["metric"] in {"sop_plan", "demand_plan", "rep_forecast", "locked_orders"}]
+    baseline["regular_months"] = months
     ids = {t["id"] for t in baseline["targets"]}
     old = service._baseline(service._round("workspace"))
     baseline["targets"].extend(t for t in old["targets"] if t["id"] not in ids)

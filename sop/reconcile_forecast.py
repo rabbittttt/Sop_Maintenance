@@ -1,14 +1,71 @@
-"""Find the last report actually published before each completed forecast month."""
+"""Read the exact Beijing midnight snapshot for each demand comparison."""
 from bisect import bisect_left
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import json
 
+from .reconcile_baseline import capture_baseline
 from .reconcile_engine import _metric_value
-from .store import TZ
+from .store import TZ, stamp
+
+
+def month_openings(store, targets, current, *, only=None):
+    """Automatic snapshots exclude events at 00:00. Never substitute a nearby
+    weekly report, a manual snapshot or a subsequently edited plan.
+    """
+    target_index = {t["id"]: t for t in targets}
+    reports = {}
+    for snapshot_id, business_day, cutoff in store.db.execute("""
+            SELECT id,business_date,cutoff_at FROM snapshots
+            WHERE kind IN ('daily','sunday') AND auto_key IS NOT NULL
+              AND substr(cutoff_at,9,2)='01' AND substr(cutoff_at,1,7)<=?
+            ORDER BY cutoff_at""", (current,)):
+        period = cutoff[:7]
+        if only and period != only:
+            continue
+        start = date.fromisoformat(period + "-01")
+        if (business_day != (start - timedelta(days=1)).isoformat()
+                or stamp(datetime.fromisoformat(cutoff)) != stamp(datetime.combine(start, datetime.min.time(), TZ))):
+            continue
+        frozen = capture_baseline(store, period, period, snapshot_id, opening=True)
+        report = {"snapshot_id": snapshot_id, "targets": {}}
+        reports[period] = report
+        old = {t["id"]: t for t in frozen["targets"]}
+        for record in frozen["records"]:
+            key = record["target_id"]
+            before = old[key]
+            after = target_index.get(key)
+            if not after:
+                targets.append(before)
+                target_index[key] = before
+            line = report["targets"].setdefault(key, {"model": before["label"], "values": {}, "missing": {}})
+            metric = record["metric"]
+            if after and set(after.get("product_ids", [])) != set(before.get("product_ids", [])):
+                line["missing"][metric] = "车型范围已变"
+            elif record.get("partial"):
+                line["missing"][metric] = "冻结明细不完整"
+            elif (record.get("as_of") or "") >= start.isoformat():
+                line["missing"][metric] = "晚于冻结时点"
+            else:
+                line["values"][metric] = record["quantity"]
+    return reports
+
+
+def opening_for(reports, period, target, location):
+    report = reports.get(period)
+    cutoff = (date.fromisoformat(period + "-01") - timedelta(days=1)).isoformat() + " 24:00"
+    basis = {"cutoff": cutoff, "snapshot_id": report and report["snapshot_id"], "values": {}, "missing": {}}
+    if location:
+        basis["reason"] = "冻结量未分库区"
+    elif report is None:
+        basis["reason"] = "缺少月初快照"
+    elif target in report["targets"]:
+        basis.update(report["targets"][target])
+    return basis
 
 
 def frozen_forecasts(db, months, current_month):
+    """Keep legacy rounds on their original weekly comparison basis."""
     months = sorted(month for month in months if month < current_month)
     if not months:
         return {}

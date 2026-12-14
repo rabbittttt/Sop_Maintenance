@@ -97,19 +97,28 @@ def _supply_shortfall(group, rules):
 
 def _forecast_bias(group, rules):
     locks = group.get("alert_inputs", {}).get("locked_orders")
-    if not locks or not _settled(locks, group["period"]):
+    if group.get("opening"):
+        actual = group.get("plan_difficulty", {}).get("locked")
+        if actual is None:
+            return None
+    elif locks and _settled(locks, group["period"]):
+        actual = locks["quantity"]
+    else:
         return None
-    actual = locks["quantity"]
     details = []
     for key, name in (("official_forecast_bias", "官方预测"), ("rep_forecast_bias", "计划代表预测")):
         ref = group.get("forecast_basis", {}).get(key)
         delta = group.get("calculated", {}).get(key)
-        if (ref and ref.get("week_of") and ref.get("forecast") is not None
+        if not ref:
+            continue
+        basis = ref.get("cutoff") or (ref["week_of"] + " 周报" if ref.get("week_of") else "")
+        if (basis and ref.get("forecast") is not None
                 and ref.get("locked_orders") == actual and _material(delta, actual, rules)):
             direction = "偏高" if delta > 0 else "偏低"
-            details.append(f"{ref['week_of']} 周报的{name}为 {ref['forecast']} 辆，{direction} {_magnitude(delta, actual)}")
+            details.append(f"{basis} 的{name}为 {ref['forecast']} 辆，{direction} {_magnitude(delta, actual)}")
     if details:
-        return _issue(group, "forecast_bias_large", "销量预测偏差较大", [f"交车锁单量 {actual} 辆", *details], locks["record_ids"])
+        ids = locks["record_ids"] if locks and locks["quantity"] == actual else []
+        return _issue(group, "forecast_bias_large", "销量预测偏差较大", [f"交车锁单量 {actual} 辆", *details], ids)
 
 
 def add_planning_alerts(result, rules, current_month, reporting_month=None):

@@ -48,7 +48,7 @@ def _forecast_columns(group):
     basis = group.get("forecast_basis", {})
     official = basis.get("official_forecast_bias") or {}
     representative = basis.get("rep_forecast_bias") or {}
-    return (official.get("week_of") or representative.get("week_of"),
+    return (official.get("cutoff") or representative.get("cutoff") or official.get("week_of") or representative.get("week_of"),
             official.get("forecast"), representative.get("forecast"))
 
 
@@ -97,7 +97,8 @@ def workbook_bytes(detail):
                         if key != "rep_sop_gap" and rule.get("basis") != "committee_plans"}
     has_plan_change = formulas.get("plan_change", {}).get("basis") == "committee_plans"
     change_headers = [f"计划量改动（{name}）" for name in COMMITTEE_WINDOWS.values()] if has_plan_change else []
-    forecast_headers = ["预测基准周报", "基准要货计划", "基准代表预测销量"] if any(
+    opening = any(rule.get("basis") == "pre_month_snapshot" for rule in formulas.values())
+    forecast_headers = ["预测冻结时点（北京时间）" if opening else "预测基准周报", "基准要货计划", "基准代表预测销量"] if opening or any(
         rule.get("basis") == "pre_month_weekly" for rule in formulas.values()) else []
     cutoffs = detail.get("period_cutoffs")
     has_slices = any(group.get("time_slices") for group in groups.values())

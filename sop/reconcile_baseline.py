@@ -28,7 +28,7 @@ def _restore_legacy_receipts(store, plans, start, end, cutoff, last_event):
             row["actual_receipt"] = event["amount"]
 
 
-def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=None):
+def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=None, opening=False):
     months = month_range(start, end) if months is None else sorted(set(months))
     if months:
         start, end = months[0], months[-1]
@@ -54,14 +54,20 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
         captured = frozen["snapshot"]["cutoff_at"]
         last_event = frozen.get("meta", {}).get("history_event_id") or 0
 
-    _restore_legacy_receipts(store, plans, start, end, captured, last_event)
+    if opening:
+        # A receipt correction can never be a target, even in a migrated snapshot.
+        plans = [dict(p, sop=None, auto_sop=None, partial=True)
+                 if p.get("actual_receipt") is not None or p.get("reason") == "按实际入库量修正" else p
+                 for p in plans]
+    else:
+        _restore_legacy_receipts(store, plans, start, end, captured, last_event)
     demand = {(r["brand"], r["model"], r["month"]): dict(r) for r in demand_rows}
     members = sales.get("generation_members", {})
     products = [p for p in [*sales["products"], *members.get("products", [])] if not p.get("read_only")]
     by_id = {p["id"]: p for p in products}
     plan_index = {(row["product_id"], row["month"]): row for row in plans}
     # SOP and forecast share a maintenance row but can be revised on different dates.
-    changes = store.db.execute("""SELECT product_id,month,
+    changes = () if opening else store.db.execute("""SELECT product_id,month,
         MAX(CASE WHEN json_extract(before_json,'$.sop') IS NOT json_extract(after_json,'$.sop') THEN recorded_at END),
         MAX(CASE WHEN json_extract(before_json,'$.forecast') IS NOT json_extract(after_json,'$.forecast') THEN recorded_at END)
         FROM business_events WHERE entity='plan' AND month BETWEEN ? AND ? AND recorded_at <= ?
@@ -96,7 +102,9 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                     for source in sales.get("sources", []) if isinstance(source, dict)}
     targets, records = [], []
 
-    def add(target, month, metric, value, reference, partial=False, as_of=None):
+    def add(target, month, metric, value, reference, partial=False, as_of=None, *, unknown_cutoff=False):
+        if opening and metric not in {"sop_plan", "demand_plan", "rep_forecast"}:
+            return
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 10**12 or value != int(value):
             return
         records.append({"id": f"baseline:{target['id']}:{month}:{metric}", "source_id": "baseline",
@@ -104,6 +112,7 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                         "model": target["label"], "period": month, "granularity": "month", "metric": metric,
                         "quantity": int(value), "location": "", "batch": "", "scope": "total", "status": "confirmed",
                         "baseline": True, "partial": partial,
+                        **({"unknown_cutoff": True} if unknown_cutoff else {}),
                         **({"as_of": as_of[:10]} if as_of else {})})
 
     def add_lock(target, month, rows, evidence=None):
@@ -120,8 +129,10 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
         partial = any(row.get("known_generations", 0) < row.get("total_generations", 0) for row in rows)
         dates = {row.get("as_of") for row in rows}
         cutoff = dates.pop() if len(dates) == 1 else None
+        unknown = len(dates) > 1 or any(row.get("complete") is False and not row.get("as_of")
+                                       or row.get("coverage_status") == "monthly_source_cutoff_unknown" for row in rows)
         add(target, month, "locked_orders", sum(row["value"] for row in rows), reference or "SOP 锁单来源",
-            partial, cutoff)
+            partial, cutoff, unknown_cutoff=unknown)
 
     groups, _ = generation_model_groups(products)
     for (brand, model, parent), group in groups:

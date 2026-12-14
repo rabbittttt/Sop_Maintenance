@@ -157,6 +157,12 @@ dialog:has(#snapshot-comparison) { width: min(900px, calc(100vw - 32px)); }
 .rec-matrix thead th { vertical-align: bottom; }
 .rec-matrix thead .rec-col-model, .rec-matrix thead .rec-col-metric { z-index: 4; padding: 8px 12px; vertical-align: bottom; background: var(--sheet-header); text-align: left; }
 .rec-matrix .rec-derived .rec-col-metric { padding-left: 24px; color: var(--muted); font-weight: 400; }
+.rec-matrix .rec-basis {
+  display: block; padding-bottom: 3px; max-width: 198px; white-space: normal; overflow-wrap: anywhere;
+  color: var(--muted); font-size: 11px; font-weight: 400; line-height: 1.35; text-wrap: balance;
+}
+.rec-matrix tbody .rec-col-metric:has(.rec-basis) { padding-top: 3px; }
+.rec-matrix .rec-lock-date { color: var(--muted); font-size: var(--type-note); font-weight: 400; }
 .rec-tag {
   display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px;
   background: var(--blue-soft); color: var(--primary); font-size: 11px; font-weight: 600; line-height: 1.6; vertical-align: 1px;

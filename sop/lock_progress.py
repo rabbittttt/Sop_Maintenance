@@ -150,19 +150,79 @@ class LockProgress:
             self.last_id = version_id
         return sorted((v for v in self.versions if v[0] <= now), key=lambda version: version[0])
 
-    def attach(self, groups, today):
-        """Freeze model-level evidence in the same payload as the batch."""
-        start = date.fromisoformat(today[:7] + "-01")
-        for month in (today[:7], (start - DAY).isoformat()[:7]):
-            eligible = [g for g in groups if g["period"] == month and g["granularity"] == "month"
-                        and not g["location"]]
-            if not eligible:
-                continue
-            rows = {row["id"]: row for row in self.report(month)["rows"]}
-            for group in eligible:
-                row = rows.get(group["target_id"])
-                if row:
-                    group["plan_difficulty"] = row
+    @staticmethod
+    def _series(versions, targets, today):
+        """Merge each published daily series once, even for a multi-year table."""
+        by_target = {key: [] for key in targets}
+        for recorded, observed, sheets in versions:
+            for key, part in load_daily_locks(sheets, targets, min(today, observed)).items():
+                by_target[key].append((recorded, part))
+        for key, parts in by_target.items():
+            latest = parts[-1][1] if parts else {}
+            comparable = [(ts, p) for ts, p in parts if p["sources"] and p["sources"] == latest.get("sources")]
+            daily = {}
+            for _, part in comparable:
+                _merge(daily, part)
+            yield key, (daily, comparable, latest.get("reason"))
+
+    def attach(self, groups, today, openings):
+        """Use the same frozen targets and comparable lock totals for both tabs."""
+        eligible = [g for g in groups if "opening" in g and not g["location"] and
+                    (g["opening"]["values"] or any(g["record_ids"].get(k) for k in
+                     ("sop_plan", "locked_orders", "rep_forecast", "demand_plan")))]
+        if not eligible:
+            return
+        with self.store.lock:
+            now = datetime.fromisoformat(stamp(self.store.clock()))
+            scope = current_scope(self.store)
+            targets = {}
+            for period in {g["period"] for g in eligible}:
+                targets.update(current_plans(self.store, period, scope))
+            versions = self._load_versions(now)
+        day = date.fromisoformat(today)
+        series = dict(self._series(versions, targets, day))
+        for group in eligible:
+            key, period, basis = group["target_id"], group["period"], group["opening"]
+            start = date.fromisoformat(period + "-01")
+            end = _end(start)
+            plan = basis["values"].get("sop_plan")
+            daily, comparable, error = series.get(key, ({}, [], "未留存版本级日量"))
+            actual = group.get("alert_inputs", {}).get("locked_orders")
+            conflict = "locked_orders" in group["conflicts"]
+            if period < today[:7]:
+                # A partial month cannot become final simply because the calendar rolled over.
+                monthly = (actual and actual["scope"] == ["total"] and not group.get("unknown_lock_cutoff")
+                           and all(not d or d >= end.isoformat() for d in actual["dates"]))
+                locked = actual["quantity"] if monthly else _sum_days(daily, end, end.day)
+                if conflict:
+                    locked = None
+                gap = plan - locked if plan is not None and locked is not None else None
+                row = {"plan": plan, "locked": locked, "gap": gap, "remaining_days": 0,
+                       "attainment": locked / plan if plan and locked is not None else None,
+                       "cutoff": end.isoformat() if locked is not None else None,
+                       "reason": "" if locked is not None else "月末锁单未确认",
+                       "lock_source": "月结交车锁单" if monthly else "完整日量汇总" if locked is not None else ""}
+            else:
+                row = progress_row(daily, start, day, plan)
+                row["lock_source"] = "月初至完整截至日累计"
+                if not daily or error:
+                    row["reason"] = error or "缺少已发布的交车锁单日量"
+                if row["cutoff"] and row["remaining_days"]:
+                    cutoff = date.fromisoformat(row["cutoff"])
+                    origins = _origins(daily, cutoff)
+                    thresholds = {d: openings.get(d.isoformat()[:7], {}).get("targets", {}).get(
+                        key, {}).get("values", {}).get("sop_plan") for d in origins}
+                    row["history"] = evaluate_history(daily, cutoff, plan, archived_plans=thresholds,
+                                                       archived_daily=_vintage_series(comparable, origins, now))
+            reason = basis.get("reason") or basis["missing"].get("sop_plan", "未留存冻结计划")
+            row.update(id=key, label=group["model"], plan_cutoff=basis["cutoff"], plan_reason=reason if plan is None else "")
+            group["plan_difficulty"] = row
+            for formula, metric in (("official_forecast_bias", "demand_plan"), ("rep_forecast_bias", "rep_forecast")):
+                forecast = basis["values"].get(metric)
+                group["forecast_basis"][formula] = {"cutoff": basis["cutoff"], "forecast": forecast,
+                                                     "locked_orders": row["locked"]}
+                if period < today[:7] and forecast is not None and row["locked"] is not None:
+                    group["calculated"][formula] = forecast - row["locked"]
 
     def report(self, month=""):
         with self.store.lock:
@@ -182,24 +242,14 @@ class LockProgress:
                 for key, target in targets.items():
                     target["plan"] = final[key].get(previous_end)
                     target["plan_reason"] = "" if target["plan"] is not None else "缺少月末已录入的完整 SOP 计划"
-        by_target = {key: [] for key in targets}
-        for recorded, observed, sheets in versions:
-            locks = load_daily_locks(sheets, targets, min(today, observed))
-            for key, part in locks.items():
-                by_target[key].append((recorded, part))
         rows = []
         histories = {}
         cutoffs = set()
-        for key, target in targets.items():
-            parts = by_target[key]
-            latest = parts[-1][1] if parts else {}
-            comparable = [(ts, p) for ts, p in parts if p["sources"] and p["sources"] == latest.get("sources")]
-            daily = {}
-            for _, part in comparable:
-                _merge(daily, part)
+        for key, (daily, comparable, error) in self._series(versions, targets, today):
+            target = targets[key]
             row = progress_row(daily, start, today, target["plan"])
-            if not daily or latest.get("reason"):
-                row["reason"] = latest.get("reason") or "缺少已发布的交车锁单日量"
+            if not daily or error:
+                row["reason"] = error or "缺少已发布的交车锁单日量"
             row.update(id=key, label=target["label"], plan_reason=target["plan_reason"], history=None)
             rows.append(row)
             if row["cutoff"] and row["remaining_days"] and start == current:

@@ -1,4 +1,4 @@
-export const difficultyLabel = '计划量达成难度';
+export const difficultyLabel = '计划量达成';
 const numbers = new Intl.NumberFormat('zh-CN', {maximumFractionDigits:2});
 const number = value => value == null ? '—' : numbers.format(value);
 const percent = value => value == null ? '—' : (value * 100).toFixed(1) + '%';
@@ -62,13 +62,14 @@ export function difficultyValue(row, metric) {
 
 export function difficultyDialog(row, period, esc) {
   const date = lockDate(row) || '暂无完整日量';
-  const metrics = [['正式 SOP 计划（台）', number(row.plan)]];
+  const metrics = [[row.plan_cutoff ? '冻结 SOP 计划（台）' : '正式 SOP 计划（台）', number(row.plan)]];
   for (const metric of difficultyMetrics) {
     const missing = metric.key === 'avg7' || metric.key === 'avg28' ? '连续日量不足' : '—';
     metrics.push([metric.label + (metric.unit ? '（' + metric.unit + '）' : ''), difficultyValue(row, metric) ?? missing]);
   }
   return '<section class="rec-progress-detail"><h2>' + esc(row.label) + ' · ' + difficultyLabel + '</h2><p>' +
-    esc(period + ' · ' + date + ' · 需求侧锁单') + '</p><strong>' + esc(difficultySummary(row)) + '</strong>' +
+    esc([period, row.plan_cutoff && ('计划冻结于 ' + row.plan_cutoff), row.lock_source, date, '需求侧锁单'].filter(Boolean).join(' · ')) +
+    '</p><strong>' + esc(difficultySummary(row)) + '</strong>' +
     '<ul class="rec-detail-list">' + metrics.map(([label,value]) => '<li><span>' + label + '</span><strong>' +
       esc(value) + '</strong></li>').join('') + '</ul>' +
     (row.reason && !difficultySummary(row).includes(row.reason) ? '<p>' + esc(row.reason) + '</p>' : '') +

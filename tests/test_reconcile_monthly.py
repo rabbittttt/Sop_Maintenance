@@ -178,3 +178,28 @@ class MonthEndTest(unittest.TestCase):
                             for g in history["result"]["groups"]))
         self.service.ensure_weekly()
         self.assertNotIn("2026-11", self.service.weekly("latest")["months"])
+
+    def test_comparison_history_preserves_missing_cutoff_zero_and_cross_year_freeze(self):
+        self.sales["sales"].extend([
+            {"product_id":"a", "month":"2024-03", "metric":"locked_orders", "value":36,
+             "coverage_status":"monthly_source_cutoff_unknown", "complete":False},
+            {"product_id":"a", "month":"2027-01", "metric":"locked_orders", "value":0, "as_of":"2027-01-31"},
+        ])
+        self.path.write_text(json.dumps(self.sales), encoding="utf-8")
+        self.now = datetime(2026, 12, 31, 23, 59, tzinfo=TZ)
+        self.store.save_plans({"owner":"计划员","changes":[{"product_id":"a", "month":"2027-01",
+                             "sop":0,"forecast":0,"revision":0}]})
+        self.now = datetime(2027, 2, 1, 8, tzinfo=TZ)
+        self.store.ensure_daily_snapshots()
+        view = self.service.detail("workspace")
+        cells = {g["period"]:g for g in view["result"]["groups"] if g["target_id"] == "a"}
+        old = cells["2024-03"]
+        self.assertTrue(old["comparison_only"])
+        self.assertIsNone(old["opening"]["snapshot_id"])
+        self.assertIsNone(old["plan_difficulty"]["locked"])
+        self.assertIsNone(old["plan_difficulty"]["plan"])
+        jan = cells["2027-01"]
+        self.assertEqual(jan["opening"]["cutoff"], "2026-12-31 24:00")
+        self.assertEqual(jan["plan_difficulty"]["plan"], 0)
+        self.assertIsNone(jan["plan_difficulty"]["attainment"])
+        self.assertEqual(jan["calculated"]["rep_forecast_bias"], 0)

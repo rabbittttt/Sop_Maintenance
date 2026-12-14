@@ -463,11 +463,13 @@ class ReconcileHTTPTest(unittest.TestCase):
             self.assertEqual((entry["owner"], entry["action"]), (PRINCIPAL, "保存当前对账批次"))
 
     def test_month_end_exports_frozen_forecasts_with_late_actuals(self):
+        from sop import demand
         from sop.reconcile import Reconciliation
 
         sales = json.loads(self.source.read_text(encoding="utf-8"))
         sales.update(sales=[], model_sales=[])
         self.source.write_text(json.dumps(sales), encoding="utf-8")
+        self.clock = lambda: datetime(2026, 10, 26, 9, tzinfo=TZ)
         with self.running() as (http, store):
             service = Reconciliation(store, self.root)
             def plan(forecast, revision):
@@ -477,12 +479,19 @@ class ReconcileHTTPTest(unittest.TestCase):
             with patch.object(store, "clock", return_value=datetime(2026, 10, 26, 9, tzinfo=TZ)):
                 plan(1550, 0)
                 model = next(p["model"] for p in store.read_sales()["products"] if p["id"] == "max")
-                store.db.execute("INSERT INTO demand_plans VALUES (?,?,?,?,?,?,?,?)",
-                                 ("test", "智界", model, "2026-11", 1680, 1, "测试", "2026-10-26"))
                 service.ensure_weekly()
+            with patch.object(store, "clock", return_value=datetime(2026, 10, 31, 23, 59, 59, tzinfo=TZ)):
+                plan(1560, 1)
+                entries = [{"brand":"智界", "model":model, "plans":[{"month":"2026-11", "sop":1680}]}]
+                with patch.object(demand, "_parse", return_value=(None, entries)):
+                    demand.import_content(store, b"fixture", base_revision=demand.revision(store), owner="测试")
+            with patch.object(store, "clock", return_value=datetime(2026, 11, 1, 0, tzinfo=TZ)):
+                plan(1800, 2)
+                store.db.execute("UPDATE demand_plans SET quantity=2000")
             with patch.object(store, "clock", return_value=datetime(2026, 11, 10, 9, tzinfo=TZ)):
-                plan(1800, 1)
-                store.db.execute("UPDATE demand_plans SET quantity=2000 WHERE model_key='test'")
+                group = next(g for g in service.detail("workspace")["result"]["groups"] if g["values"]["demand_plan"] == 2000)
+                self.assertEqual(group["opening"]["values"], {"sop_plan":1400, "demand_plan":1680, "rep_forecast":1560})
+                self.assertIsNone(group["calculated"]["official_forecast_bias"])
                 service.ensure_weekly()
             with patch.object(store, "clock", return_value=datetime(2026, 12, 1, 9, tzinfo=TZ)):
                 service.ensure_monthly()
@@ -510,7 +519,7 @@ class ReconcileHTTPTest(unittest.TestCase):
                 self.assertEqual((final["status"], final["finalized_by"]), ("final", PRINCIPAL))
                 group = next(g for g in final["result"]["groups"] if g["target_id"] == target)
                 self.assertEqual(group["calculated"]["official_forecast_bias"], 180)
-                self.assertEqual(group["calculated"]["rep_forecast_bias"], 50)
+                self.assertEqual(group["calculated"]["rep_forecast_bias"], 60)
                 self.api(http, "/workspace/records", {"revision": pool["revision"],
                          "changes": [{"id": record["id"], "quantity": 1300}]})
                 self.assertEqual(self.api(http, month_path), final)
@@ -523,8 +532,8 @@ class ReconcileHTTPTest(unittest.TestCase):
                     headers, *rows = list(book["对账结果"].values)
                     self.assertNotIn("代表要货与SOP差额", headers)
                     row = next(dict(zip(headers, values)) for values in rows if values[headers.index("官方销量预测偏差")] == 180)
-                    self.assertEqual([row[key] for key in ("预测基准周报", "基准要货计划", "基准代表预测销量")],
-                                     ["2026-10-26", 1680, 1550])
+                    self.assertEqual([row[key] for key in ("预测冻结时点（北京时间）", "基准要货计划", "基准代表预测销量")],
+                                     ["2026-10-31 24:00", 1680, 1560])
                     self.assertIn("已定稿", list(book["对账基准"].values)[1])
                 finally:
                     book.close()

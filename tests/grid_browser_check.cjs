@@ -178,8 +178,8 @@ async function checkModuleControls(page) {
   await capture('reconcile','[data-rec-change="result-month"]');
   const results=page.locator('#rec-panel');
   assert.deepEqual(await results.locator('[data-rec="result-filter"]').allTextContents(),
-    ['计划量改动','计划量达成难度','销量预测偏差','计划与供应']);
-  const locks=results.getByRole('button',{name:'计划量达成难度',exact:true});
+    ['计划量改动','计划量达成','销量预测偏差','计划与供应']);
+  const locks=results.getByRole('button',{name:'计划量达成',exact:true});
   assert.equal(await header.locator('[data-rec="result-filter"], .rec-filter-checks').count(),0);
   await locks.click();
   assert.equal(await locks.getAttribute('aria-pressed'),'true');

@@ -22,9 +22,9 @@ METRICS = {
 FORMULAS = {
     "supply_gap": {"label": "供应缺口", "terms": ["+sop_plan", "-supply_plan"]},
     "official_forecast_bias": {"label": "官方销量预测偏差", "terms": ["+demand_plan", "-locked_orders"],
-                               "basis": "pre_month_weekly"},
+                               "basis": "pre_month_snapshot"},
     "rep_forecast_bias": {"label": "代表销量预测偏差", "terms": ["+rep_forecast", "-locked_orders"],
-                          "basis": "pre_month_weekly"},
+                          "basis": "pre_month_snapshot"},
     "plan_change": {"label": "计划量改动", "terms": ["+sop_plan"], "basis": "committee_plans"},
 }
 LEGACY_INVENTORY = {"transit": "在途车辆", "inbound_forecast": "预计入库", "opening_stock": "期初库存",
@@ -274,7 +274,8 @@ def _historical_balance(formula, expected, values, coverage, metrics, issue):
             "missing": [key for key in keys if values[key] is None]}
 
 
-def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=None, as_of=None, time_slices=True):
+def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=None, as_of=None, time_slices=True,
+              openings=None):
     """Calculate evidence groups and retain links to every supporting record."""
     issues = []
 
@@ -313,6 +314,10 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
         grouped[identity].append(clean_record)
         records_by_id[id_] = clean_record
 
+    # A target can still have a valid frozen plan after the live plan was cleared.
+    for period, snapshot in (openings or {}).items():
+        for target in snapshot["targets"]:
+            grouped.setdefault((target, "", period, "month"), [])
     groups = []
     for (target, location, period, grain), rows in sorted(grouped.items()):
         group_key = json.dumps([target, location, period, grain], ensure_ascii=False, separators=(",", ":"))
@@ -354,7 +359,7 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
                 # service attaches those three deltas to the completed group.
                 calculated[key] = None
                 continue
-            if rule.get("basis") != "pre_month_weekly":
+            if rule.get("basis") not in ("pre_month_weekly", "pre_month_snapshot"):
                 calculated[key] = _formula_value(rule, values, coverage, metrics, group_issue)
                 continue
             calculated[key] = None
@@ -377,7 +382,8 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
                         f"同口径差额 {gap} 辆。", evidence, "warning")
 
         group = {
-            "key": group_key, "target_id": target, "model": (baseline or rows)[0]["model"], "location": location,
+            "key": group_key, "target_id": target, "location": location,
+            "model": (baseline or rows)[0]["model"] if rows else openings[period]["targets"][target]["model"],
             "period": period, "granularity": grain, "values": values, "supply_gap": gap,
             "baseline_values": {row["metric"]: row["quantity"] for row in baseline},
             "partial_baseline_metrics": [row["metric"] for row in baseline if row.get("partial") is True],
@@ -387,6 +393,8 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
         }
         if versions:
             group["time_slices"] = versions
+        if any(r.get("unknown_cutoff") for r in metrics.get("locked_orders", [])):
+            group["unknown_lock_cutoff"] = True
         if alert_inputs:
             group["alert_inputs"] = alert_inputs
         if forecast_basis:

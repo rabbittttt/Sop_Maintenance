@@ -20,7 +20,7 @@ from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts
 from .reconcile_baseline import capture_baseline
 from .reconcile_committee import add_plan_changes
 from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, MAX_SAFE_INTEGER, METRICS, reconcile, validate_record
-from .reconcile_forecast import frozen_forecasts
+from .reconcile_forecast import frozen_forecasts, month_openings, opening_for
 from .reconcile_observations import ObservationHistory, VERSIONED_METRICS
 from .reconcile_weekly import live_baseline, record_months, seed_workspace
 from .source_rules import normalize_generation
@@ -50,6 +50,8 @@ def _active_rules(saved, *, manual=False):
             continue
         if FORMULAS.get(key, {}).get("basis"):
             formulas[key]["label"] = rule["label"]
+            if manual and rule.get("basis") == "pre_month_weekly":
+                formulas[key]["basis"] = rule["basis"]
             continue
         keys = [term[1:] for term in rule["terms"]]
         mapped = [METRIC_ALIASES.get(k, k) for k in keys]
@@ -375,9 +377,11 @@ class Reconciliation:
         if not isinstance(labels, dict) or not METRICS.keys() <= labels.keys() or len(labels) > 64:
             raise ValidationError("须保留基础指标，最多可设置64个指标。")
         required = FORMULAS.keys()
+        existing_formulas = {}
         if round_id not in ("defaults", "workspace"):
             with self.store.lock:
-                required = required & self._rules(round_id, historical=True)["formulas"].keys()
+                existing_formulas = self._rules(round_id, historical=True)["formulas"]
+                required = required & existing_formulas.keys()
         if not isinstance(formulas, dict) or not required <= formulas.keys() or len(formulas.keys() - FORMULAS.keys()) > 31:
             raise ValidationError("须保留内置计算指标，最多可设置31个自定义公式。")
         names = set()
@@ -394,7 +398,8 @@ class Reconciliation:
         for key, formula in formulas.items():
             terms = formula.get("terms")
             standard = FORMULAS.get(key, {})
-            if formula.get("basis") != standard.get("basis") or (standard.get("basis") and terms != standard["terms"]):
+            basis = existing_formulas.get(key, standard).get("basis")
+            if formula.get("basis") != basis or (basis and terms != standard["terms"]):
                 raise ValidationError(f"{formula['label']}的计算基准不可更改。")
             if not isinstance(terms, list) or not 1 <= len(terms) <= 32 or not all(
                 isinstance(t, str) and t[:1] in {"+", "-"} and t[1:] in labels for t in terms
@@ -496,6 +501,8 @@ class Reconciliation:
             baseline = (live_baseline(self, records, current, reporting_month=reporting_month,
                                       forecast_history=not first_month and not reporting_month)
                         if round_id == "workspace" else self._baseline(row))
+            openings = (month_openings(self.store, baseline["targets"], current, only=reporting_month or first_month)
+                        if round_id == "workspace" else {})
             row["baseline_at"] = baseline["captured_at"]
             sources = [dict(item) for item in self.db.execute("""
                 SELECT id,name,type,created_at,as_of,owner,previous_id,content IS NOT NULL AS has_file
@@ -515,14 +522,22 @@ class Reconciliation:
             with self.store.lock:
                 forecasts = frozen_forecasts(self.db, record_months(evidence), current)
         result = reconcile(evidence, rules["metrics"], rules["formulas"], frozen_forecasts=forecasts,
-                           as_of=today, time_slices=round_id == "workspace")
+                           as_of=today, time_slices=round_id == "workspace", openings=openings)
+        if round_id == "workspace":
+            for group in result["groups"]:
+                period = group["period"]
+                if group["granularity"] == "month" and period <= current:
+                    group["opening"] = opening_for(openings, period, group["target_id"], group["location"])
+                    if period not in baseline["regular_months"]:
+                        group["comparison_only"] = True
         if round_id == "workspace" and "plan_change" in rules["formulas"]:
             with self.store.lock:
-                add_plan_changes(self.db, result["groups"], committee_targets, baseline["records"],
+                add_plan_changes(self.db, [g for g in result["groups"] if not g.get("comparison_only")],
+                                 committee_targets, baseline["records"],
                                  baseline["captured_at"], today)
         if round_id == "workspace":
+            self.lock_progress.attach(result["groups"], today, openings)
             add_planning_alerts(result, rules["alert_thresholds"], current, reporting_month=reporting_month)
-            self.lock_progress.attach(result["groups"], today)
         months = [reporting_month] if reporting_month else sorted({g["period"] for g in result["groups"]} | record_months(records))
         cutoffs = {month: f"{month}-{monthrange(int(month[:4]), int(month[5:]))[1]} 24:00"
                    for month in months if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month)}
