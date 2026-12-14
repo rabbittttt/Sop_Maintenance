@@ -67,6 +67,7 @@ dialog:has(#snapshot-comparison) { width: min(900px, calc(100vw - 32px)); }
 .rec-tools { min-width: 0; gap: 8px; }
 .rec-tools select { min-width: 0; text-overflow: ellipsis; }
 .rec-tools [data-rec-change="report"] { max-width: 202px; }
+.rec-tools [data-rec-change="brand"] { max-width: 144px; }
 .rec-tools [data-rec-change="result-target"] { max-width: 190px; }
 #page-tools[popover] .rec-tools {
   display: grid; grid-template-columns: minmax(0, 1fr); width: 100%;
@@ -86,31 +87,8 @@ dialog:has(#snapshot-comparison) { width: min(900px, calc(100vw - 32px)); }
   color: var(--muted); font-size: var(--type-note); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
 .rec-head .rec-actions { justify-content: flex-end; padding-block: 7px; }
-.rec-head .rec-actions > .button, .rec-more > summary { min-height: var(--control-height); padding-inline: 12px; font-size: var(--type-body); }
+.rec-head .rec-actions > .button { min-height: var(--control-height); padding-inline: 10px; font-size: var(--type-body); }
 
-.rec-more { position: relative; }
-.rec-more > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; user-select: none; }
-.rec-more > summary::-webkit-details-marker { display: none; }
-.rec-more > summary::after {
-  content: ""; width: 6px; height: 6px; margin-top: -3px;
-  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg);
-  transition: transform .15s ease;
-}
-.rec-more[open] > summary::after { margin-top: 3px; transform: rotate(-135deg); }
-.rec-menu {
-  position: absolute; right: 0; top: calc(100% + 6px); z-index: 15;
-  display: grid; min-width: 184px; padding: 6px;
-  border: 1px solid var(--border); border-radius: var(--radius-panel);
-  background: var(--surface); box-shadow: 0 12px 32px rgba(13, 33, 61, .14);
-}
-.rec-menu .button {
-  justify-content: flex-start; width: 100%; min-height: 34px; padding: 6px 10px;
-  border: 0; background: transparent; box-shadow: none; text-align: left; font-size: var(--type-table);
-}
-.rec-menu .button:not(:disabled):hover { background: var(--hover-row); }
-
-/* Let the More menu extend below a short result, clipping only the table corners. */
-.rec-card { overflow: visible; }
 .rec-panel { overflow: clip; border-radius: 0 0 var(--radius) var(--radius); }
 .rec-steps[role="tablist"] {
   display: flex; flex-wrap: wrap; gap: 2px;
@@ -265,6 +243,8 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   .history-archive-body { grid-template-columns: minmax(0, 1fr); }
   .history-archive .snapshot-list { max-height: 175px; }
   .rec-head { padding: 4px 8px 0; }
+  .rec-head .rec-actions { width: 100%; padding-block: 4px; }
+  .rec-head .rec-actions > .button { flex: 1 0 auto; min-height: 40px; padding-inline: 8px; }
   .rec-card .rec-result-options { padding: 6px 8px; gap: 2px 12px; }
   .rec-result-options .rec-segmented { flex: 1 1 auto; }
   .rec-result-options .rec-segmented button { flex: auto; min-height: 36px; padding-inline: 4px; }
@@ -281,6 +261,7 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
 }
 @media (max-width: 400px) {
   .rec-step-index { display: none; }
+  .rec-result-options .rec-segmented { display: grid; grid-template-columns: repeat(2, 1fr); }
 }
 @media (pointer: coarse) {
   .rec-steps .rec-step, .rec-check, .rec-cell, .history-backups .button { min-height: 44px; }
@@ -288,7 +269,7 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
 }
 @media (prefers-reduced-motion: reduce) {
   dialog:has(.rec-detail) { animation: none; }
-  .rec-cell, .rec-steps .rec-step, .rec-more > summary::after { transition: none; }
+  .rec-cell, .rec-steps .rec-step { transition: none; }
 }
 
 .rec-rule-group { grid-column: 1 / -1; min-width: 0; margin: 0; border: 1px solid #ccd8e1; border-radius: var(--radius-panel); padding: .75rem; }

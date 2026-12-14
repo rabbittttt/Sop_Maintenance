@@ -169,15 +169,17 @@ async function checkModuleControls(page) {
   await capture('matching','.match-year');
 
   await tab('资料对账').click();
-  await page.locator('.rec-more > summary').click();
-  for(const name of ['资料导入','指标维护','导出 Excel','保存当前对账批次'])
+  await header.locator('[data-rec-change="brand"]').waitFor();
+  assert.equal(await page.locator('main .rec-more').count(),0);
+  for(const name of ['资料导入','指标维护','导出 Excel','例会摘要','保存当前对账批次'])
     await page.locator('main').getByRole('button',{name,exact:true}).waitFor();
-  await page.locator('.rec-more > summary').click();
   await page.getByRole('checkbox',{name:'仅看异常'}).waitFor();
   assert.equal(await scope.isVisible(),false);
   await capture('reconcile','[data-rec-change="result-month"]');
   const results=page.locator('#rec-panel');
-  const locks=results.getByRole('button',{name:'计划与锁单',exact:true});
+  assert.deepEqual(await results.locator('[data-rec="result-filter"]').allTextContents(),
+    ['计划量改动','计划量达成难度','销量预测偏差','计划与供应']);
+  const locks=results.getByRole('button',{name:'计划量达成难度',exact:true});
   assert.equal(await header.locator('[data-rec="result-filter"], .rec-filter-checks').count(),0);
   await locks.click();
   assert.equal(await locks.getAttribute('aria-pressed'),'true');

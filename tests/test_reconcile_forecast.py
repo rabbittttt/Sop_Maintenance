@@ -34,7 +34,7 @@ class FrozenForecastTests(unittest.TestCase):
         self.assertEqual(set(frozen), {"2026-11"})
         all_warehouses, south = reconcile(rows, frozen_forecasts=frozen)["groups"]
         self.assertEqual(all_warehouses["calculated"]["official_forecast_bias"], -90)
-        self.assertEqual(all_warehouses["calculated"]["rep_sop_gap"], 100)
+        self.assertNotIn("rep_sop_gap", all_warehouses["calculated"])
         self.assertIsNone(all_warehouses["calculated"]["rep_forecast_bias"])
         self.assertEqual(south["calculated"]["rep_forecast_bias"], 35)
         self.assertIsNone(south["calculated"]["official_forecast_bias"])

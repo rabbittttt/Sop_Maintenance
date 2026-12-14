@@ -21,7 +21,6 @@ METRICS = {
 }
 FORMULAS = {
     "supply_gap": {"label": "供应缺口", "terms": ["+sop_plan", "-supply_plan"]},
-    "rep_sop_gap": {"label": "代表要货与SOP差额", "terms": ["+rep_forecast", "-sop_plan"]},
     "official_forecast_bias": {"label": "官方销量预测偏差", "terms": ["+demand_plan", "-locked_orders"],
                                "basis": "pre_month_weekly"},
     "rep_forecast_bias": {"label": "代表销量预测偏差", "terms": ["+rep_forecast", "-locked_orders"],

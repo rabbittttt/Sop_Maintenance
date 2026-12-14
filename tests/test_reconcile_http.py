@@ -252,18 +252,24 @@ class ReconcileHTTPTest(unittest.TestCase):
     def test_fixed_forecast_rules_and_preexisting_manual_round(self):
         with self.running() as (http, store):
             detail = self.api(http, "/workspace")
+            self.assertEqual({t["brand"] for t in detail["targets"]}, {"智界"})
             original = detail["formulas"]
+            self.assertNotIn("rep_sop_gap", original)
             body = {"revision": detail["revision"], "metrics": detail["metrics"]}
             key = "official_forecast_bias"
             for change in [{"basis": None}, {"terms": ["+sop_plan", "-locked_orders"]}]:
                 changed = {**original, key: {**original[key], **change}}
                 self.api(http, "/workspace/metrics", {**body, "formulas": changed}, expected=400)
-            editable = {**original, "rep_sop_gap": {**original["rep_sop_gap"], "terms": ["+rep_forecast"]}}
+            editable = {**original, "custom_prediction": {"label": "代表预测参考值", "terms": ["+rep_forecast"]}}
+            previous = {**editable, "rep_sop_gap": {"label": "代表要货与SOP差额", "terms": ["+rep_forecast", "-sop_plan"]}}
+            store.db.execute("UPDATE reconcile_rules SET payload=? WHERE round_id='workspace'",
+                             (json.dumps({"metrics": body["metrics"], "formulas": previous}),))
+            self.assertEqual(self.api(http, "/workspace")["formulas"], editable)
             for change in [{"basis": None}, {"terms": ["+demand_plan"]}]:
                 altered = {**original, "plan_change": {**original["plan_change"], **change}}
                 self.api(http, "/workspace/metrics", {**body, "formulas": altered}, expected=400)
             changed = self.api(http, "/workspace/metrics", {**body, "formulas": editable})
-            self.assertEqual(changed["formulas"]["rep_sop_gap"], editable["rep_sop_gap"])
+            self.assertEqual(changed["formulas"], editable)
 
             key = self.api(http, body={"name":"原手工批次", "start_month":"2026-11", "end_month":"2026-11"})["id"]
             legacy = {"metrics": body["metrics"], "formulas": {"supply_gap": original["supply_gap"]}}
@@ -485,7 +491,7 @@ class ReconcileHTTPTest(unittest.TestCase):
                 group = next(g for g in draft["result"]["groups"] if g["values"]["demand_plan"] == 2000)
                 target = group["target_id"]
                 self.assertEqual(draft["status"], "pending")
-                self.assertEqual(group["calculated"]["rep_sop_gap"], 400)
+                self.assertNotIn("rep_sop_gap", group["calculated"])
                 self.assertIsNone(group["calculated"]["official_forecast_bias"])
                 self.assertIsNone(group["calculated"]["rep_forecast_bias"])
 
@@ -515,6 +521,7 @@ class ReconcileHTTPTest(unittest.TestCase):
                 book = openpyxl.load_workbook(BytesIO(request(http, url + "/export")[2]), read_only=True)
                 try:
                     headers, *rows = list(book["对账结果"].values)
+                    self.assertNotIn("代表要货与SOP差额", headers)
                     row = next(dict(zip(headers, values)) for values in rows if values[headers.index("官方销量预测偏差")] == 180)
                     self.assertEqual([row[key] for key in ("预测基准周报", "基准要货计划", "基准代表预测销量")],
                                      ["2026-10-26", 1680, 1550])

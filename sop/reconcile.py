@@ -212,6 +212,8 @@ class Reconciliation:
         row = self.db.execute("SELECT payload FROM reconcile_rules WHERE round_id=?", (round_id,)).fetchone()
         manual = round_id not in ("", "workspace")
         rules = json.loads(row[0]) if row else {"metrics": {}, "formulas": {}}
+        # Older workspaces may have persisted the retired built-in as an editable rule.
+        rules["formulas"].pop("rep_sop_gap", None)
         if historical and round_id not in ("", "workspace") and "expected_closing" in rules["formulas"]:
             labels = {k: v for k, v in METRICS.items() if k != "monthly_stock"}
             return {**rules, "metrics": {**labels, **LEGACY_INVENTORY, **rules["metrics"]}}
@@ -532,7 +534,8 @@ class Reconciliation:
             row.pop("end_month")
         return {**row, "months": months, **({} if historical else {"period_cutoffs": cutoffs}), "sources": sources,
                 "records": (baseline["records"] + records if include_baseline else review),
-                "targets": [{key: t[key] for key in ("id", "label", "level")} for t in baseline["targets"]],
+                "targets": [{"id": t["id"], "label": t["label"], "level": t["level"], "brand": t.get("brand", "")}
+                            for t in baseline["targets"]],
                 "result": result, "baseline_count": len(baseline["records"]), **rules,
                 "baseline_records": [r for r in baseline["records"] if r["id"] in issue_record_ids]}
 

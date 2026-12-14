@@ -93,7 +93,8 @@ def workbook_bytes(detail):
     monthly = detail["id"] == "workspace" or bool(detail.get("week_of") or detail.get("month_of") or detail.get("manual_id"))
     period_headers = ["月份"] if monthly else ["期间", "粒度"]
     formulas = detail["formulas"]
-    numeric_formulas = {key: rule for key, rule in formulas.items() if rule.get("basis") != "committee_plans"}
+    numeric_formulas = {key: rule for key, rule in formulas.items()
+                        if key != "rep_sop_gap" and rule.get("basis") != "committee_plans"}
     has_plan_change = formulas.get("plan_change", {}).get("basis") == "committee_plans"
     change_headers = [f"计划量改动（{name}）" for name in COMMITTEE_WINDOWS.values()] if has_plan_change else []
     forecast_headers = ["预测基准周报", "基准要货计划", "基准代表预测销量"] if any(

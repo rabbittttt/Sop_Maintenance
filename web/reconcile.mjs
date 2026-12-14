@@ -1,18 +1,18 @@
-import {difficultySummary, difficultyDialog} from './lock-progress.mjs?v=difficulty-1';
+import {difficultyLabel, difficultySummary, difficultyDialog} from './lock-progress.mjs?v=batch-views-1';
 
 const ROOT = '/api/reconcile';
 const PAGE_SIZE = 100;
 const statusNames = {pending:'待确认', confirmed:'已确认', excluded:'已排除'};
 const sourceNames = {excel:'Excel', text:'消息', image:'截图', shared:'共享 Excel'};
 const targetLevels = {summary:'汇总车型', model:'单代际', generation:'单代际', version:'版本'};
-const legacyStockFields = ['opening_stock', 'inbound_actual', 'locked_orders', 'adjustments', 'closing_stock'];
-const forecastResults = ['official_forecast_bias', 'rep_forecast_bias', 'rep_sop_gap'];
+const legacyStockFields = ['opening_stock', 'locked_orders', 'adjustments', 'closing_stock'];
+const forecastResults = ['official_forecast_bias', 'rep_forecast_bias'];
 const observedMetrics = ['sop_plan', 'rep_forecast', 'demand_plan', 'locked_orders'];
 const businessAlertViews = {
-  plan_change_large:'locks', demand_plan_deviation:'locks', forecast_bias_large:'locks',
+  plan_change_large:'change', demand_plan_deviation:'forecast', forecast_bias_large:'forecast',
   supply_actual_shortfall:'supply',
 };
-const issueViews = {...businessAlertViews, supply_gap:'supply', balance_mismatch:'stock'};
+const issueViews = {...businessAlertViews, supply_gap:'supply', balance_mismatch:'supply'};
 const defaultThresholds = {min_units:100, min_percent:10, large_units:500};
 const thresholdFields = [
   ['large_units', '大额差值（辆）'],
@@ -24,12 +24,12 @@ const planComparisons = [
   ['previous_month_l1', '上月一级计委'],
   ['current_month_latest', '本月最近一次计委'],
 ];
-const difficultyLabel = '计划达标难度';
 const difficultyFormula = '剩余日均所需 = max(正式SOP计划量 − 截至完整日累计交车锁单量, 0) ÷ 剩余天数';
 const resultViews = {
-  locks: {label:'计划与锁单', metrics:['sop_plan', 'demand_plan', 'rep_forecast', 'locked_orders', 'inbound_actual']},
-  supply: {label:'计划与供应', metrics:['sop_plan', 'supply_plan', 'supply_actual']},
-  stock: {label:'库存', metrics:['monthly_stock']},
+  change: {label:'计划量改动', metrics:['sop_plan']},
+  difficulty: {label:difficultyLabel, metrics:['sop_plan', 'locked_orders']},
+  forecast: {label:'销量预测偏差', metrics:['demand_plan', 'rep_forecast', 'locked_orders']},
+  supply: {label:'计划与供应', metrics:['sop_plan', 'supply_plan', 'supply_actual', 'inbound_actual', 'monthly_stock']},
 };
 const path = id => ROOT + '/' + encodeURIComponent(id);
 
@@ -38,8 +38,8 @@ export function createReconcilePage({
   isActive, getOwner, canWrite:serviceWritable, rememberOwner, isOwnerLocked = () => false,
 }) {
   let rounds = [], weekly = [], monthly = [], manual = [], currentMonth = '', currentDate = '', detail = null;
-  let selectedReport = 'workspace';
-  let view = 'results', status = 'pending', resultFilter = 'locks', sourceFilter = '', resultTarget = '', resultMonth = '';
+  let selectedReport = 'workspace', selectedBrand = '';
+  let view = 'results', status = 'pending', resultFilter = 'change', sourceFilter = '', resultTarget = '', resultMonth = '';
   let onlyIssues = false, showEmpty = false, cellEntries = [], cellContext = null;
   let request = 0, pageNumber = 0, selectedRecords = new Set();
   let nextDraftCheck = 0, checkingDraft = false;
@@ -123,16 +123,32 @@ export function createReconcilePage({
       (pageNumber + 1 < pages ? action('next', '下一页') : '') + '</div></div>';
   }
 
-  function sourcesTable() {
+  function brandScope() {
+    // Older snapshots stored "brand model · version" without a separate brand field.
+    const brands = new Map(detail.targets.map(target =>
+      [target.id, target.brand || target.label?.match(/^(\S+)\s+/)?.[1] || '']));
+    const choices = [...new Set(brands.values())].filter(Boolean);
+    if (!choices.includes(selectedBrand)) selectedBrand = '';
+    const picker = '<label class="field inline-field">品牌<select data-rec-change="brand">' +
+      option('', '全部品牌', selectedBrand) + choices.map(name => option(name, name, selectedBrand)).join('') +
+      '</select></label>';
+    const matches = row => !selectedBrand || brands.get(row.target_id) === selectedBrand;
+    if (!selectedBrand) return {picker, matches, records:detail.records, sources:detail.sources};
+    const records = detail.records.filter(matches);
+    const ids = new Set(records.map(record => record.source_id));
+    return {picker, matches, records, sources:detail.sources.filter(source => ids.has(source.id))};
+  }
+
+  function sourcesTable({records, sources}) {
     const counts = new Map();
-    for (const record of detail.records) {
+    for (const record of records) {
       const count = counts.get(record.source_id) || {total:0, pending:0};
       count.total++;
       if (record.status === 'pending') count.pending++;
       counts.set(record.source_id, count);
     }
     const byId = new Map(detail.sources.map(source => [source.id, source]));
-    const rows = visiblePage(detail.sources).map(source => {
+    const rows = visiblePage(sources).map(source => {
       const count = counts.get(source.id) || {total:0, pending:0};
       const previous = byId.get(source.previous_id);
       const name = '<td><strong>' + esc(source.name) + '</strong>' +
@@ -143,24 +159,37 @@ export function createReconcilePage({
         '</td><td>' + action('source', '查看原始资料', {id:source.id}) + '</td></tr>';
     });
     return table(['资料名称', '类型', '资料日期', '导入时间', '操作人', '记录数', '待确认', '操作'], rows, '暂无资料', {pinActions:true}) +
-      pager(detail.sources.length);
+      pager(sources.length);
   }
 
-  function inbox() {
-    return {content:detail?.sources.length ? sourcesTable() : emptyState('暂无导入资料', '',
+  function inbox(scope) {
+    return {content:detail?.sources.length ? sourcesTable(scope) : emptyState('暂无导入资料', '',
       '点击右上角「资料导入」，可导入 Excel、消息、截图或旧版备份；识别出的记录先进入待确认。')};
   }
 
-  function filteredRecords() {
-    return detail.records.filter(record =>
-      (!status || record.status === status) && (!sourceFilter || record.source_id === sourceFilter));
+  function firstIssueView({matches, records}) {
+    if (!detail.result.issues.length) return '';
+    const groups = new Map(detail.result.groups.map(group => [group.key, group]));
+    const evidence = new Map([...records, ...(detail.baseline_records || []).filter(matches)]
+      .map(record => [record.id, record.metric]));
+    for (const issue of detail.result.issues) {
+      const group = issue.group_key && groups.get(issue.group_key);
+      const id = issue.record_ids?.find(key => evidence.has(key));
+      if (group ? !matches(group) : selectedBrand && !id) continue;
+      if (issueViews[issue.type]) return issueViews[issue.type];
+      const metric = evidence.get(id);
+      if (legacyStockFields.includes(metric) && detail.formulas?.expected_closing) return 'supply';
+      return Object.keys(resultViews).find(key => resultViews[key].metrics.includes(metric)) || 'change';
+    }
+    return '';
   }
 
-  function recordsView() {
+  function recordsView(scope) {
     if (!detail?.records.length) return {content:emptyState('暂无待确认记录', action('view', '打开收件箱', {id:'sources'}))};
     const byId = new Map(detail.sources.map(source => [source.id, source]));
     const byTarget = new Map(detail.targets.map(target => [target.id, target.label]));
-    const records = filteredRecords();
+    const records = scope.records.filter(record =>
+      (!status || record.status === status) && (!sourceFilter || record.source_id === sourceFilter));
     const rows = visiblePage(records).map(record => {
       const source = byId.get(record.source_id);
       const name = byTarget.get(record.target_id) || [record.model, record.variant].filter(Boolean).join(' / ');
@@ -180,7 +209,7 @@ export function createReconcilePage({
     const filters = '<label class="field inline-field">状态<select data-rec-change="status">' +
       option('', '全部', status) + Object.entries(statusNames).map(([id, name]) => option(id, name, status)).join('') +
       '</select></label><label class="field inline-field">资料<select data-rec-change="source">' +
-      option('', '全部', sourceFilter) + detail.sources.map(source => option(source.id, source.name, sourceFilter)).join('') +
+      option('', '全部', sourceFilter) + scope.sources.map(source => option(source.id, source.name, sourceFilter)).join('') +
       '</select></label>';
     const actions = '<div class="rec-row rec-filter"><span class="rec-count">' + records.length + ' 条</span><div class="rec-actions">' +
       '<span class="rec-count" data-rec-selected-count aria-live="polite">已选 ' + selectedRecords.size + '</span>' +
@@ -192,28 +221,34 @@ export function createReconcilePage({
     if (status !== 'pending' || records.length) {
       body = table(['选择', '车型', '指标', '月份 / 库区', '数量', '核对状态', '原始资料', '操作'],
         rows, '没有符合条件的记录', {pinActions:true}) + pager(records.length);
-    } else if (sourceFilter && detail.records.some(record => record.status === 'pending')) {
+    } else if (sourceFilter && scope.records.some(record => record.status === 'pending')) {
       body = emptyState('该资料没有待确认记录', action('view', '查看全部待确认', {id:'records'}));
     } else {
-      body = emptyState('暂无待确认记录', detail.result?.issues?.length
-        ? action('show-issues', '查看异常结果') : action('view', '查看对账结果', {id:'results'}));
+      const issueView = firstIssueView(scope);
+      body = emptyState('暂无待确认记录', issueView
+        ? action('show-issues', '查看异常结果', {id:issueView}) : action('view', '查看对账结果', {id:'results'}));
     }
     return {filters, content:actions + body};
   }
 
-  function groupsTable(evidence) {
+  function groupsTable(evidence, matchesBrand) {
     const formulas = detail.formulas || {};
-    const legacyStock = formulas.expected_closing;
-    const locks = resultFilter === 'locks';
-    const extra = locks ? Object.keys(formulas).filter(key => forecastResults.includes(key) || key.startsWith('custom_')) : [];
-    const viewMetrics = locks ? [...resultViews.locks.metrics, ...Object.keys(detail.metrics).filter(key => key.startsWith('custom_'))]
-      : resultFilter === 'stock' && legacyStock ? legacyStockFields : resultViews[resultFilter].metrics;
-    const rule = resultFilter === 'stock' ? legacyStock : resultFilter === 'supply' ? formulas.supply_gap : null;
-    const scope = rule ? [...new Set([...viewMetrics, ...rule.terms.map(term => term.slice(1))])] : viewMetrics;
+    const changes = resultFilter === 'change', supply = resultFilter === 'supply';
+    const showDifficulty = resultFilter === 'difficulty';
+    const legacyStock = supply && formulas.expected_closing;
+    const custom = key => key.startsWith('custom_');
+    const extra = changes ? Object.keys(formulas).filter(custom) :
+      resultFilter === 'forecast' ? forecastResults.filter(key => formulas[key]) : [];
+    const scope = new Set(resultViews[resultFilter].metrics);
+    if (changes) Object.keys(detail.metrics).filter(custom).forEach(key => scope.add(key));
+    if (legacyStock) legacyStockFields.forEach(key => scope.add(key));
+    if (supply) for (const term of formulas.supply_gap?.terms || []) scope.add(term.slice(1));
+    const labels = detail.metrics;
+    const metricKeys = [...scope].filter(key => key in labels);
     const hasMetric = (group, key) => group.record_ids?.[key]?.length || group.time_slices?.[key]?.slices?.length ||
       group.values?.[key] != null || group.baseline_values?.[key] != null;
     const byGroup = new Map(), unmatched = [];
-    const inProject = record => scope.includes(record.metric);
+    const inProject = record => scope.has(record.metric);
     const groupKeys = new Set(detail.result.groups.map(group => group.key));
     const priority = issue => Object.hasOwn(businessAlertViews, issue.type) ? 1 : 0;
     const issues = [...detail.result.issues].sort((a,b) => priority(b) - priority(a));
@@ -226,28 +261,23 @@ export function createReconcilePage({
         if (!byGroup.has(issue.group_key)) byGroup.set(issue.group_key, []);
         byGroup.get(issue.group_key).push(issue);
       } else {
-        const matches = records.filter(record => (!resultMonth || record.period?.slice(0, 7) === resultMonth) &&
+        const matches = records.filter(record => matchesBrand(record) && (!resultMonth || record.period?.slice(0, 7) === resultMonth) &&
           (!resultTarget || record.target_id === resultTarget) && (issueView || inProject(record)));
-        if (!matches.length && (resultMonth || resultTarget || (!issueView && (records.length || !locks)))) continue;
+        if (!matches.length && (selectedBrand || resultMonth || resultTarget || (!issueView && (records.length || !changes)))) continue;
         const record = matches[0] || {};
         unmatched.push({group:{target_id:record.target_id, model:record.model || '未归组',
           period:record.period || '—', location:record.location || '—'}, issues:[issue], unmatched:true});
       }
     }
-    const groups = detail.result.groups.filter(group =>
+    const groups = detail.result.groups.filter(group => matchesBrand(group) &&
       (!resultMonth || group.period?.slice(0, 7) === resultMonth) &&
-      (!resultTarget || group.target_id === resultTarget) && (scope.some(key => hasMetric(group, key)) ||
-        byGroup.has(group.key) || (locks && (group.plan_difficulty || extra.some(key => group.calculated?.[key] != null)))));
+      (!resultTarget || group.target_id === resultTarget) && (metricKeys.some(key => hasMetric(group, key)) ||
+        byGroup.has(group.key) || (showDifficulty && group.plan_difficulty) || extra.some(key => group.calculated?.[key] != null)));
     const entries = [...unmatched, ...groups.filter(group => !onlyIssues || byGroup.has(group.key))
       .map(group => ({group, issues:byGroup.get(group.key) || []}))];
     if (onlyIssues) entries.sort((a,b) => Number(b.issues.some(priority)) - Number(a.issues.some(priority)));
-    const showIssues = entries.some(entry => entry.issues.length);
     const byTarget = new Map((detail?.targets || []).map(target => [target.id, target.label]));
     const sourceNamesById = new Map(detail.sources.map(source => [source.id, source.name]));
-    const labels = detail?.metrics || {};
-    const metricKeys = scope.filter(key => key in labels);
-    const showGap = resultFilter === 'supply';
-    const showStock = legacyStock && resultFilter === 'stock';
     function gapNote(group) {
       if (resultFilter !== 'supply' || group.supply_gap != null || !hasMetric(group, 'supply_plan')) return '';
       const fields = (detail.formulas?.supply_gap?.terms || ['+sop_plan', '-supply_plan']).map(term => term.slice(1));
@@ -257,7 +287,7 @@ export function createReconcilePage({
       if (fields.some(key => group.partial_baseline_metrics?.includes(key))) return '基准部分覆盖';
       return '合计范围不一致';
     }
-    const showPlanChange = locks && formulas.plan_change?.basis === 'committee_plans';
+    const showPlanChange = changes && formulas.plan_change?.basis === 'committee_plans';
     function sliceItems(group, key) {
       const series = group.time_slices?.[key], slices = series?.slices || [];
       const used = new Set(series?.record_ids || []);
@@ -303,12 +333,12 @@ export function createReconcilePage({
         }
       }
     }
-    if (locks) defs.push({key:'plan_difficulty', label:difficultyLabel, derived:true, formula:difficultyFormula,
+    if (showDifficulty) defs.push({key:'plan_difficulty', label:difficultyLabel, derived:true, formula:difficultyFormula,
       value:group => group.plan_difficulty});
-    if (showGap) defs.push({key:'supply_gap', label:formulas.supply_gap?.label || '供应缺口', derived:true,
+    if (supply && formulas.supply_gap) defs.push({key:'supply_gap', label:formulas.supply_gap.label, derived:true,
       formula:expression('supply_gap') || 'SOP计划量 − 供应计划',
       value:group => group.supply_gap, tone:group => group.supply_gap > 0 ? ' rec-shortfall' : '', note:gapNote});
-    if (showStock) defs.push({key:'expected_closing', label:legacyStock.label, derived:true, formula:expression('expected_closing'),
+    if (legacyStock) defs.push({key:'expected_closing', label:legacyStock.label, derived:true, formula:expression('expected_closing'),
       value:group => group.balance?.expected_closing},
       {key:'stock_difference', label:'库存差额', derived:true, formula:'实际期末库存 − ' + legacyStock.label,
         value:group => group.balance?.difference});
@@ -398,7 +428,7 @@ export function createReconcilePage({
       .map(period => period?.slice(0, 7)).filter(month => /^\d{4}-\d{2}$/.test(month)))].sort();
   }
 
-  function resultsView() {
+  function resultsView({matches}) {
     if (!detail) return {content:emptyState('暂无对账数据')};
     const issueIds = new Set(detail.result.issues.flatMap(issue => issue.record_ids || []));
     const records = [...detail.records, ...(detail.baseline_records || [])];
@@ -410,7 +440,7 @@ export function createReconcilePage({
     }
     const months = coveredMonths(issueRecords);
     if (resultMonth && !months.includes(resultMonth)) resultMonth = '';
-    const targetIds = new Set([...detail.result.groups, ...issueRecords].map(row => row.target_id));
+    const targetIds = new Set([...detail.result.groups, ...issueRecords].filter(matches).map(row => row.target_id));
     if (resultTarget && !targetIds.has(resultTarget)) resultTarget = '';
     const targets = (detail?.targets || []).filter(target => targetIds.has(target.id));
     const toggles = '<div class="segmented rec-segmented" role="group" aria-label="对账项目">' +
@@ -428,13 +458,13 @@ export function createReconcilePage({
     const options = '<div class="rec-row rec-filter rec-result-options">' + toggles +
       '<div class="rec-filter-checks">' + check('only-issues', onlyIssues, '仅看异常') +
       check('show-empty', showEmpty, '显示空指标') + '</div></div>';
-    return {filters:monthPicker + picker, content:options + groupsTable(evidence)};
+    return {filters:monthPicker + picker, content:options + groupsTable(evidence, matches)};
   }
 
-  function workflow(activeView) {
-    const pending = detail?.records.filter(record => record.status === 'pending').length || 0;
+  function workflow(activeView, {records, sources}) {
+    const pending = records.filter(record => record.status === 'pending').length;
     const steps = [
-      ['sources', '资料', detail?.sources.length || 0, false],
+      ['sources', '资料', sources.length, false],
       ['records', '待确认', pending, true],
       ['results', '对账结果', 0, false],
     ];
@@ -507,16 +537,17 @@ export function createReconcilePage({
     const monthActions = isMonthly() && detail && detail.status !== 'final'
       ? action('supplement', '去补数', {disabled:!serviceWritable()}) + action('retry', '刷新草案') +
         action('finalize', '定稿', {primary:true, disabled:!canFinalize()}) : '';
-    const more = '<details class="rec-more"><summary class="button small">更多</summary><div class="rec-menu">' +
-      action('metrics', '指标维护', {write:true}) + action('summary', '例会摘要', {disabled:!detail}) +
-      action('save-batch', '保存当前对账批次', {disabled:!serviceWritable()}) + '</div></details>';
-    const head = workflow(view) +
+    const scope = brandScope();
+    const head = workflow(view, scope) +
       '<div class="rec-head-meta"><span class="badge ' + tone + '">' + kind + '</span>' + batchMeta() + '</div>' +
       '<div class="rec-actions">' + monthActions + action('import', '资料导入', {primary:!monthActions, disabled:!serviceWritable()}) +
-      action('export', '导出 Excel', {disabled:!detail}) + more + '</div>';
+      action('metrics', '指标维护', {write:true}) + action('export', '导出 Excel', {disabled:!detail}) +
+      action('summary', '例会摘要', {disabled:!detail}) +
+      action('save-batch', '保存当前对账批次', {disabled:!serviceWritable()}) + '</div>';
     const panels = {sources:inbox, records:recordsView, results:resultsView};
-    const {filters = '', content} = panels[view]();
-    const toolbar = '<div class="rec-row rec-tools" role="group" aria-label="资料对账筛选">' + picker + filters + '</div>';
+    const {filters = '', content} = panels[view](scope);
+    const toolbar = '<div class="rec-row rec-tools" role="group" aria-label="资料对账筛选">' +
+      picker + scope.picker + filters + '</div>';
     showPanel(toolbar, head,
       '<div class="rec-panel" role="tabpanel" id="rec-panel" tabindex="0" aria-labelledby="rec-tab-' + view + '">' +
       content + '</div>');
@@ -524,7 +555,7 @@ export function createReconcilePage({
 
   function resetResults() {
     view = 'results';
-    resultFilter = 'locks';
+    resultFilter = 'change';
     resultMonth = '';
     resultTarget = '';
     onlyIssues = false;
@@ -983,6 +1014,7 @@ export function createReconcilePage({
         const newSources = updated.sources.filter(source => !existing.has(source.id));
         ++request;
         selectedReport = 'workspace';
+        selectedBrand = '';
         resetResults();
         detail = updated;
         if (!updated.added_records) {
@@ -999,12 +1031,6 @@ export function createReconcilePage({
   }
 
   host.addEventListener('keydown', event => {
-    const menu = event.key === 'Escape' && event.target.closest?.('details.rec-more[open]');
-    if (menu) {
-      menu.removeAttribute('open');
-      menu.querySelector('summary').focus();
-      return;
-    }
     const tab = event.target.closest('[role="tab"]');
     if (!tab || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
     event.preventDefault();
@@ -1081,7 +1107,6 @@ export function createReconcilePage({
     const button = event.target.closest('button[data-rec]');
     if (!button || !isActive()) return;
     const {rec, id} = button.dataset;
-    button.closest?.('details.rec-more')?.removeAttribute('open');
     try {
       if (rec === 'retry') await load();
       else if (rec === 'retry-observations') await loadObservations(button.closest('[data-observe-metric]'));
@@ -1114,6 +1139,7 @@ export function createReconcilePage({
         showSelection();
       } else if (rec === 'show-issues') {
         resetResults();
+        if (Object.hasOwn(resultViews, id)) resultFilter = id;
         onlyIssues = true;
         render();
         host.querySelector('[data-rec-change="only-issues"]')?.focus();
@@ -1152,7 +1178,12 @@ export function createReconcilePage({
         await selectReport(event.target.value);
       } else {
         clearSelection();
-        if (recChange === 'status') status = event.target.value;
+        if (recChange === 'brand') {
+          selectedBrand = event.target.value;
+          resultTarget = '';
+          sourceFilter = '';
+        }
+        else if (recChange === 'status') status = event.target.value;
         else if (recChange === 'only-issues') onlyIssues = event.target.checked;
         else if (recChange === 'show-empty') showEmpty = event.target.checked;
         else if (recChange === 'result-target') resultTarget = event.target.value;
