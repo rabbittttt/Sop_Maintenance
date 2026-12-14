@@ -15,9 +15,6 @@
 .snapshot-filter input { width: clamp(200px, 20vw, 280px); }
 .history-archive .snapshot-list { max-height: min(44vh, 480px); overflow: auto; padding: 6px; }
 .history-archive .snapshot-item { padding: 8px 10px; }
-.history-archive .snapshot-item.active {
-  box-shadow: inset 3px 0 0 var(--primary);
-}
 .history-archive .snapshot-item + .snapshot-item { margin-top: 2px; }
 .history-archive .snapshot-item small { display: block; margin-top: 3px; }
 .history-archive-nav .page-section { margin: 10px 0 0; }
