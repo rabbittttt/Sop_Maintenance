@@ -1,23 +1,20 @@
 """Material planning warnings for one reconciliation report and its adopted evidence."""
 from calendar import monthrange
+from datetime import date
 from decimal import Decimal
 from hashlib import sha256
 
+from .store import month_add
 
-DEFAULT_ALERT_THRESHOLDS = {"min_units": 100, "min_percent": 10, "large_units": 500}
+DEFAULT_ALERT_THRESHOLDS = {"min_percent": 10}
 PLAN_WINDOWS = (("two_months_prior_l1", "两个月前一级计委"), ("previous_month_l1", "上月一级计委"),
                 ("current_month_latest", "本月最近一次计委"))
-ALERT_TYPES = {"plan_change_large", "demand_plan_deviation", "supply_actual_shortfall", "forecast_bias_large"}
+FORECASTS = (("official_forecast_bias", "demand_plan", "官方预测"),
+             ("rep_forecast_bias", "rep_forecast", "代表预测"))
 
 
 def _material(delta, reference, rules):
-    if delta is None or reference is None or delta == 0:
-        return False
-    units = abs(delta)
-    if reference == 0:
-        return units >= rules["min_units"]
-    return (units >= rules["large_units"] or units >= rules["min_units"]
-            and units * 100 >= abs(reference) * rules["min_percent"])
+    return delta is not None and reference not in (None, 0) and abs(delta) * 100 >= abs(reference) * rules["min_percent"]
 
 
 def _magnitude(delta, reference):
@@ -28,9 +25,10 @@ def _magnitude(delta, reference):
     return f"{abs(delta)} 辆（{rate}）"
 
 
-def _issue(group, kind, title, sentences, evidence):
+def _issue(group, kind, title, sentences, evidence=(), *, view="change", category="risk"):
     digest = sha256(group["key"].encode("utf-8")).hexdigest()
-    return {"id": f"{kind}-{digest}", "type": kind, "title": title, "severity": "warning",
+    return {"id": f"{kind}-{view}-{digest}", "type": kind, "title": title, "severity": "warning",
+            "view": view, "category": category,
             "group_key": group["key"], "detail": "。".join(sentences) + "。",
             "record_ids": list(dict.fromkeys(evidence))}
 
@@ -59,7 +57,20 @@ def _plan_change(group, rules):
             triggers.append(f"{name}（{ref['meeting_date']}，结论 #{ref['decision_id']}）为 {plan} 辆，"
                             f"本次{movement} {_magnitude(delta, plan)}")
     if triggers:
-        return _issue(group, "plan_change_large", "计划量改动较大", [f"本次正式 SOP 计划 {current} 辆", *triggers], [evidence])
+        label = "冻结 SOP 计划" if group.get("restored_plan") else "本次正式 SOP 计划"
+        return _issue(group, "plan_change_large", "计划量改动较大", [f"{label} {current} 辆", *triggers], [evidence])
+
+
+def _reversal(group, rules):
+    items = [group.get("plan_change", {}).get(key) or {} for key, _ in PLAN_WINDOWS]
+    if any(item.get("decision_id") is None or item.get("plan") is None for item in items):
+        return
+    first, second, last = (item["plan"] for item in items)
+    if ((second - first) * (last - second) < 0 and _material(second - first, first, rules)
+            and _material(last - second, second, rules)):
+        return _issue(group, "plan_reversal", "计委计划反向调整",
+                      [" → ".join(f"{r['meeting_date']} {r['plan']} 辆" for r in items),
+                       f"前次调整 {_magnitude(second - first, first)}，后次调整 {_magnitude(last - second, second)}"])
 
 
 def _demand_deviation(group, rules):
@@ -78,7 +89,7 @@ def _demand_deviation(group, rules):
                 details.append(f"{label} {projected['quantity']} 辆，{direction} SOP 计划 {_magnitude(delta, plan)}")
                 evidence.extend(projected["record_ids"])
     if details:
-        return _issue(group, "demand_plan_deviation", "销量预测与 SOP 计划偏离", [f"SOP 计划 {plan} 辆", *details], evidence)
+        return _issue(group, "demand_plan_deviation", "销量预测与 SOP 计划偏离", [f"对账时 SOP 计划 {plan} 辆", *details], evidence)
 
 
 def _supply_shortfall(group, rules):
@@ -92,7 +103,7 @@ def _supply_shortfall(group, rules):
         details = [f"供应计划（月末截止有效）为 {quantity} 辆，计划资料日期为{'、'.join(plan['dates'])}",
                    f"实际供应 {actual['quantity']} 辆，少于计划 {_magnitude(delta, quantity)}"]
         return _issue(group, "supply_actual_shortfall", "供应兑现不足", details,
-                      [*plan["record_ids"], *actual["record_ids"]])
+                      [*plan["record_ids"], *actual["record_ids"]], view="supply")
 
 
 def _forecast_bias(group, rules):
@@ -118,25 +129,227 @@ def _forecast_bias(group, rules):
             details.append(f"{basis} 的{name}为 {ref['forecast']} 辆，{direction} {_magnitude(delta, actual)}")
     if details:
         ids = locks["record_ids"] if locks and locks["quantity"] == actual else []
-        return _issue(group, "forecast_bias_large", "销量预测偏差较大", [f"交车锁单量 {actual} 辆", *details], ids)
+        return _issue(group, "forecast_bias_large", "销量预测偏差较大", [f"交车锁单量 {actual} 辆", *details], ids,
+                      view="forecast")
 
 
-def add_planning_alerts(result, rules, current_month, reporting_month=None):
-    """Refresh the report's business warnings without changing existing quality checks."""
-    existing = [issue for issue in result["issues"] if issue["type"] not in ALERT_TYPES]
+def _progress(group, rules, current):
+    row = group.get("plan_difficulty") or {}
+    plan, locked = row.get("plan"), row.get("locked")
+    if current and (row.get("lag_days") or 0) >= 2 and (row.get("cutoff") or row.get("latest")):
+        end = row.get("cutoff") or row.get("latest")
+        yield _issue(group, "lock_lag", "锁单更新滞后",
+                     [f"锁单数据截至 {end}，较昨日滞后 {row['lag_days']} 天"], view="difficulty", category="missing")
+    if not plan or locked is None:
+        return
+    detail = [f"冻结 SOP 计划 {plan} 辆，{row.get('cutoff') or group['period']} 交车锁单 {locked} 辆"]
+    if locked > plan and _material(locked - plan, plan, rules):
+        yield _issue(group, "locks_over_plan", "锁单超计划较多",
+                     [*detail, "超出 " + _magnitude(locked - plan, plan)], view="difficulty")
+    elif not current and locked < plan and row.get("remaining_days") == 0 and _material(plan - locked, plan, rules):
+        yield _issue(group, "plan_missed", "月末计划未达成",
+                     [*detail, "少于计划 " + _magnitude(plan - locked, plan)], view="difficulty")
+    elif (current and row.get("remaining_days") and row.get("projection") and
+          row.get("avg7") is not None and row.get("avg28") is not None):
+        upper = max(row["projection"])
+        if locked < plan and upper < plan and _material(plan - upper, plan, rules):
+            yield _issue(group, "attainment_risk", "本月计划达成风险",
+                         [*detail, f"近 7 天和 28 天日均外推的月底上限为 {upper} 辆，"
+                          f"仍差 {_magnitude(plan - upper, plan)}，剩余日均需 {row['required_daily']:g} 辆"], view="difficulty")
+
+
+def _forecast_pair(group, past):
+    if past:
+        values = group.get("opening", {}).get("values", {})
+        return values.get("demand_plan"), values.get("rep_forecast"), []
+    inputs = group.get("alert_inputs", {})
+    official, rep = inputs.get("demand_plan"), inputs.get("rep_forecast")
+    if official and rep and official["scope"] == rep["scope"]:
+        return official["quantity"], rep["quantity"], official["record_ids"] + rep["record_ids"]
+    return None, None, []
+
+
+def _disagreement(group, rules, past):
+    official, rep, ids = _forecast_pair(group, past)
+    if official is not None and rep is not None and _material(rep - official, official, rules):
+        when = "上月末冻结" if past else "对账时"
+        return _issue(group, "forecast_disagreement", "官方与代表预测分歧较大",
+                      [f"{when}官方预测 {official} 辆，代表预测 {rep} 辆",
+                       "相对官方预测相差 " + _magnitude(rep - official, official)], ids,
+                      view="forecast" if past else "change")
+
+
+def _bias_run(group, rules, lookup):
+    """Require three adjacent calendar months with settled, comparable frozen estimates."""
+    periods = [month_add(group["period"], i) for i in (-2, -1, 0)]
+    series = [lookup.get((group["target_id"], group["location"], period)) for period in periods]
+    if not all(series):
+        return
+    details = []
+    for key, metric, label in FORECASTS:
+        direction, amounts = None, []
+        for item in series:
+            ref = item.get("forecast_basis", {}).get(key) or {}
+            delta = item.get("calculated", {}).get(key)
+            actual = item.get("plan_difficulty", {}).get("locked")
+            if (not ref.get("cutoff") or ref.get("locked_orders") != actual or not _material(delta, actual, rules)
+                    or ref.get("forecast") != item.get("opening", {}).get("values", {}).get(metric)):
+                break
+            trend = "偏高" if delta > 0 else "偏低"
+            if direction and direction != trend:
+                break
+            direction = trend
+            amounts.append(f"{item['period']} {_magnitude(delta, actual)}")
+        else:
+            details.append(f"{label}相对月结锁单连续 3 个月{direction}，" + "、".join(amounts))
+    if details:
+        return _issue(group, "forecast_bias_run", "预测连续 3 个月同向偏差", details, view="forecast")
+
+
+def _zero_references(group, past):
+    notes = {}
+
+    def note(view, message):
+        notes.setdefault(view, []).append(message)
+
+    current = group.get("current_sop_plan")
+    for key, name in PLAN_WINDOWS:
+        ref = group.get("plan_change", {}).get(key) or {}
+        if current and ref.get("decision_id") is not None and ref.get("plan") == 0:
+            note("change", f"{name}结论为 0，SOP 计划 {current} 辆")
+    inputs = group.get("alert_inputs", {})
+    sop = inputs.get("sop_plan")
+    if not past and sop and sop["quantity"] == 0:
+        for _, metric, label in FORECASTS:
+            other = inputs.get(metric)
+            if other and other["scope"] == sop["scope"] and other["quantity"]:
+                note("change", f"SOP 计划为 0，{label} {other['quantity']} 辆")
+    official, rep, _ = _forecast_pair(group, past)
+    if official == 0 and rep:
+        note("forecast" if past else "change", f"官方预测为 0，代表预测 {rep} 辆")
+    row = group.get("plan_difficulty") or {}
+    if row.get("plan") == 0 and row.get("locked"):
+        note("difficulty", f"冻结计划为 0，累计交车锁单 {row['locked']} 辆")
+    if past:
+        for key, _, label in FORECASTS:
+            ref = group.get("forecast_basis", {}).get(key) or {}
+            if ref.get("locked_orders") == 0 and group.get("calculated", {}).get(key):
+                if group.get("opening") or (inputs.get("locked_orders") and _settled(inputs["locked_orders"], group["period"])):
+                    note("forecast", f"交车锁单量 0 辆，{label} {ref['forecast']} 辆")
+    for view, details in notes.items():
+        yield _issue(group, "zero_baseline", "零基准有差异", [*details, "不计算偏差率"], view=view, category="quality")
+
+
+def _quality(group, past):
+    """Only compare scopes and source dates for quantities actually used together."""
+    inputs = group.get("alert_inputs", {})
+    pairs = [("sop_plan", "supply_plan", "SOP 计划与供应计划", "supply")]
+    if past:
+        pairs.append(("month_end_supply_plan", "supply_actual", "月末供应计划与实际供应", "supply"))
+    else:
+        pairs += [("sop_plan", "demand_plan", "SOP 计划与官方预测", "change"),
+                  ("sop_plan", "rep_forecast", "SOP 计划与代表预测", "change"),
+                  ("demand_plan", "rep_forecast", "官方与代表预测", "change")]
+    mismatches, dates = {}, {}
+    for first, second, name, view in pairs:
+        left, right = inputs.get(first), inputs.get(second)
+        if not left or not right:
+            values = group.get("values", {})
+            if values.get(first) is not None and values.get(second) is not None:
+                mismatches.setdefault(view, []).append(name + "覆盖不完整")
+            continue
+        if left["scope"] != right["scope"]:
+            mismatches.setdefault(view, []).append(name + "统计范围不一致")
+        elif not past and left["dates"] and right["dates"] and all(left["dates"] + right["dates"]):
+            a, b = max(left["dates"]), max(right["dates"])
+            if abs((date.fromisoformat(a) - date.fromisoformat(b)).days) > 31:
+                dates.setdefault(view, []).append(f"{name}的取数日期分别为 {a}、{b}")
+    opening = group.get("opening", {})
+    if opening.get("reason") == "冻结量未分库区" and any(group.get("values", {}).get(key) is not None
+                                              for key in ("locked_orders", "demand_plan", "rep_forecast")):
+        mismatches.setdefault("forecast", []).append("冻结量未分库区，无法与分库区资料比较")
+    for metric, reason in opening.get("missing", {}).items():
+        if reason in ("车型范围已变", "冻结明细不完整"):
+            view = "difficulty" if metric == "sop_plan" else "forecast"
+            label = {"sop_plan":"SOP 计划", "demand_plan":"官方预测", "rep_forecast":"代表预测"}[metric]
+            mismatches.setdefault(view, []).append(label + " · " + reason)
+    for view, details in mismatches.items():
+        yield _issue(group, "scope_mismatch", "统计范围不匹配", details, view=view, category="quality")
+    for view, details in dates.items():
+        yield _issue(group, "source_date_gap", "资料日期相差超过 31 天", details, view=view, category="quality")
+
+
+def _missing(group, target, current_month, today):
+    period = group["period"]
+    if group["location"] or not target or period not in target.get("active_months", [period]):
+        return
+    opening = group.get("opening", {})
+    live, frozen = group["values"], opening.get("values", {})
+    row = group.get("plan_difficulty") or {}
+    keys = {"sop_plan": "SOP 计划", "rep_forecast": "代表预测"}
+    if target["level"] != "version":
+        keys["demand_plan"] = "官方预测"
+    # Avoid alerts for retired models, empty months and all-zero placeholders.
+    if not (any(values.get(k) for k in (*keys, "locked_orders") for values in (live, frozen)) or row.get("locked")):
+        return
+    missing = {}
+    if period >= current_month:
+        absent = [name for k, name in keys.items() if live.get(k) is None and k not in group["conflicts"]]
+        if absent:
+            missing["change"] = ["对账时缺少" + "、".join(absent)]
+    if period <= current_month and opening:
+        if opening.get("reason"):
+            missing["difficulty"] = [opening["reason"]]
+        else:
+            for k, name in keys.items():
+                if frozen.get(k) is not None:
+                    continue
+                reason = opening.get("missing", {}).get(k)
+                view = "difficulty" if k == "sop_plan" else "forecast"
+                if reason in ("车型范围已变", "冻结明细不完整"):
+                    continue
+                missing.setdefault(view, []).append(name + " · " + (reason or "未留存冻结值"))
+        if row.get("locked") is None and "locked_orders" not in group["conflicts"]:
+            if period < current_month:
+                missing.setdefault("difficulty", []).append("月结锁单未确认")
+            elif today and today[-2:] != "01" and target["level"] != "version" and (row.get("lag_days") or 0) < 2:
+                missing.setdefault("difficulty", []).append(row.get("reason") or "缺少完整日量")
+    for view, details in missing.items():
+        yield _issue(group, "missing_data", "关键数据缺失", details, view=view, category="missing")
+
+
+def add_planning_alerts(result, rules, current_month, reporting_month=None, *, targets=(), today=None, history=()):
+    """Refresh planning warnings, preserving the reconciliation engine's own checks."""
+    existing = [issue for issue in result["issues"] if "view" not in issue]
+    target_index = {t["id"]: t for t in targets}
+    lookup = {(g["target_id"], g["location"], g["period"]): g for g in (*history, *result["groups"])
+              if g["granularity"] == "month"}
     changes, deviations = [], []
     for group in result["groups"]:
         period = group["period"]
         if group["granularity"] != "month" or reporting_month and period != reporting_month:
             continue
-        change = _plan_change(group, rules)
-        if change:
-            changes.append(change)
-        checks = (_demand_deviation,) if period >= current_month else (_supply_shortfall, _forecast_bias)
-        for check in checks:
+        past = period < current_month
+        for check in (_plan_change, _reversal):
+            warning = check(group, rules)
+            if warning:
+                changes.append(warning)
+        for check in ((_supply_shortfall, _forecast_bias) if past else (_demand_deviation,)):
             warning = check(group, rules)
             if warning:
                 deviations.append(warning)
+        disagreement = _disagreement(group, rules, past)
+        if disagreement:
+            deviations.append(disagreement)
+        if period <= current_month:
+            deviations.extend(_progress(group, rules, period == current_month))
+        if past:
+            trend = _bias_run(group, rules, lookup)
+            if trend:
+                deviations.append(trend)
+        deviations.extend(_zero_references(group, past))
+        deviations.extend(_quality(group, past))
+        deviations.extend(_missing(group, target_index.get(group["target_id"]), current_month, today))
     if changes:
         errors = [i for i in existing if i.get("severity") != "warning"]
         warnings = [i for i in existing if i.get("severity") == "warning"]

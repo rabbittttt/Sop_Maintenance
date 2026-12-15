@@ -53,6 +53,10 @@ def _forecast_columns(group):
 
 
 def _threshold_text(limits):
+    if "large_units" not in limits:
+        return (f"偏差率绝对值 ≥ {limits['min_percent']}%。基准为 0 且有差异时单独提醒，不计偏差率。"
+                "供应缺口 > 0 台即提醒。")
+    # Stored batches keep the thresholds that produced their original warnings.
     units, percent, large = limits["min_units"], limits["min_percent"], limits["large_units"]
     return (f"差额绝对值达到 {large} 辆，或达到 {units} 辆且偏差率达到 {percent}%。"
             f"基准为 0 时，差额达到 {units} 辆即提醒。")

@@ -345,7 +345,7 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
                 dated = any(row.get("as_of") for row in evidence)
             values[metric], coverage[metric] = _metric_value(evidence, labels[metric], group_issue,
                 corroborate=dated or (time_slices and metric == "inbound_actual"))
-            if time_slices and grain == "month" and metric in {"sop_plan", "demand_plan", "rep_forecast", "locked_orders", "supply_actual"}:
+            if time_slices and grain == "month" and metric in {"sop_plan", "demand_plan", "rep_forecast", "locked_orders", "supply_actual", "supply_plan"}:
                 accepted = _alert_input(evidence, values[metric], coverage[metric])
                 if accepted:
                     alert_inputs[metric] = accepted
@@ -393,6 +393,8 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
         }
         if versions:
             group["time_slices"] = versions
+        if any(row.get("corrected_plan") for row in baseline):
+            group["restored_plan"] = True
         if any(r.get("unknown_cutoff") for r in metrics.get("locked_orders", [])):
             group["unknown_lock_cutoff"] = True
         if alert_inputs:

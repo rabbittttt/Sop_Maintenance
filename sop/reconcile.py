@@ -20,7 +20,7 @@ from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts
 from .reconcile_baseline import capture_baseline
 from .reconcile_committee import add_plan_changes
 from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, MAX_SAFE_INTEGER, METRICS, reconcile, validate_record
-from .reconcile_forecast import frozen_forecasts, month_openings, opening_for
+from .reconcile_forecast import frozen_forecasts, isolate_receipt_corrections, month_openings, opening_for
 from .reconcile_observations import ObservationHistory, VERSIONED_METRICS
 from .reconcile_weekly import live_baseline, record_months, seed_workspace
 from .source_rules import normalize_generation
@@ -82,18 +82,20 @@ def _active_rules(saved, *, manual=False):
             index += 1
     rules = {"metrics": labels, "formulas": formulas}
     if not manual or "alert_thresholds" in saved:
-        rules["alert_thresholds"] = dict(saved.get("alert_thresholds", DEFAULT_ALERT_THRESHOLDS))
+        limits = saved.get("alert_thresholds", DEFAULT_ALERT_THRESHOLDS)
+        rules["alert_thresholds"] = dict(limits) if manual else {"min_percent": limits["min_percent"]}
     return rules
 
 
 def _validate_alert_thresholds(value):
-    if not isinstance(value, dict) or value.keys() != DEFAULT_ALERT_THRESHOLDS.keys():
-        raise ValidationError("请完整填写提醒的起报量、偏差百分比和大额差异量。")
+    # Older clients can still submit all three fields, but only the rate is retained.
+    if not isinstance(value, dict) or value.keys() not in ({"min_percent"}, {"min_percent", "min_units", "large_units"}):
+        raise ValidationError("请填写业务预警偏差率。")
     if any(type(n) is not int or not 1 <= n <= MAX_SAFE_INTEGER for n in value.values()):
         raise ValidationError("提醒阈值须为安全范围内的正整数。")
     if value["min_percent"] > 100:
         raise ValidationError("偏差百分比须为 1 至 100。")
-    if value["large_units"] < value["min_units"]:
+    if "large_units" in value and value["large_units"] < value["min_units"]:
         raise ValidationError("大额差异量不能小于起报量。")
 
 
@@ -408,7 +410,7 @@ class Reconciliation:
         rules = {"metrics": labels, "formulas": formulas}
         if "alert_thresholds" in body:
             _validate_alert_thresholds(body["alert_thresholds"])
-            rules["alert_thresholds"] = body["alert_thresholds"]
+            rules["alert_thresholds"] = {"min_percent": body["alert_thresholds"]["min_percent"]}
         with self._transaction():
             current = self._rules("" if round_id == "defaults" else round_id)
             if "alert_thresholds" not in rules and "alert_thresholds" in current:
@@ -484,6 +486,24 @@ class Reconciliation:
                     if values:
                         series["observations"] = values
 
+    def _bias_history(self, month, today, targets, records, rules):
+        """Read two prior months for a single-month draft without expanding its evidence or export."""
+        history = []
+        for offset in (-2, -1):
+            period = month_add(month, offset)
+            openings = month_openings(self.store, list(targets), today[:7], only=period)
+            if not openings:
+                continue
+            baseline = capture_baseline(self.store, period, period)
+            locks = [r for r in baseline["records"] + records if r["period"] == period and
+                     r["granularity"] == "month" and r["metric"] == "locked_orders"]
+            groups = reconcile(locks, rules["metrics"], rules["formulas"], as_of=today, openings=openings)["groups"]
+            for group in groups:
+                group["opening"] = opening_for(openings, period, group["target_id"], group["location"])
+            self.lock_progress.attach(groups, today, openings)
+            history.extend(groups)
+        return history
+
     def detail(self, round_id, *, include_baseline=False, first_month=None, reporting_month=None):
         with self.store.lock:
             if round_id == "workspace":
@@ -493,6 +513,7 @@ class Reconciliation:
             historical = "expected_closing" in rules["formulas"]
             records = self._records(round_id, historical=historical)
             if reporting_month:
+                all_records = records
                 records = [r for r in records if r["granularity"] == "month" and r["period"] == reporting_month]
             elif first_month:
                 records = [r for r in records if r["granularity"] == "month" and r["period"] >= first_month]
@@ -503,6 +524,8 @@ class Reconciliation:
                         if round_id == "workspace" else self._baseline(row))
             openings = (month_openings(self.store, baseline["targets"], current, only=reporting_month or first_month)
                         if round_id == "workspace" else {})
+            if round_id == "workspace":
+                baseline["records"] = list(isolate_receipt_corrections(baseline["records"], openings))
             row["baseline_at"] = baseline["captured_at"]
             sources = [dict(item) for item in self.db.execute("""
                 SELECT id,name,type,created_at,as_of,owner,previous_id,content IS NOT NULL AS has_file
@@ -537,7 +560,13 @@ class Reconciliation:
                                  baseline["captured_at"], today)
         if round_id == "workspace":
             self.lock_progress.attach(result["groups"], today, openings)
-            add_planning_alerts(result, rules["alert_thresholds"], current, reporting_month=reporting_month)
+            history = []
+            if reporting_month and any(g.get("calculated", {}).get(k) is not None for g in result["groups"]
+                                       for k in ("official_forecast_bias", "rep_forecast_bias")):
+                with self.store.lock:
+                    history = self._bias_history(reporting_month, today, committee_targets, all_records, rules)
+            add_planning_alerts(result, rules["alert_thresholds"], current, reporting_month=reporting_month,
+                                targets=committee_targets, today=today, history=history)
         months = [reporting_month] if reporting_month else sorted({g["period"] for g in result["groups"]} | record_months(records))
         cutoffs = {month: f"{month}-{monthrange(int(month[:4]), int(month[5:]))[1]} 24:00"
                    for month in months if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month)}

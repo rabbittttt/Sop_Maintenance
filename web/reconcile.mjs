@@ -15,12 +15,9 @@ const businessAlertViews = {
   supply_actual_shortfall:'supply',
 };
 const issueViews = {...businessAlertViews, supply_gap:'supply', balance_mismatch:'supply'};
-const defaultThresholds = {min_units:100, min_percent:10, large_units:500};
-const thresholdFields = [
-  ['large_units', '大额差值（辆）'],
-  ['min_units', '最小差值（辆）'],
-  ['min_percent', '最小偏差率（%）'],
-];
+const issueCategories = {risk:'业务风险', missing:'待补数据', quality:'数据质量'};
+const categoryOf = issue => issue.category || (Object.hasOwn(issueViews, issue.type) ? 'risk' : 'quality');
+const severity = issue => ({risk:'rec-issue-severe', missing:'rec-issue-missing', quality:'rec-issue-warn'})[categoryOf(issue)];
 const planComparisons = [
   ['two_months_prior_l1', '两个月前一级计委'],
   ['previous_month_l1', '上月一级计委'],
@@ -53,7 +50,7 @@ export function createReconcilePage({
   let rounds = [], weekly = [], monthly = [], manual = [], currentMonth = '', currentDate = '', detail = null;
   let selectedReport = 'workspace', selectedBrand = '';
   let view = 'results', status = 'pending', resultFilter = 'change', sourceFilter = '', resultTarget = '', resultMonth = '';
-  let onlyIssues = false, showEmpty = false, cellEntries = [], cellContext = null;
+  let onlyIssues = false, issueCategory = '', showEmpty = false, cellEntries = [], cellContext = null;
   let request = 0, pageNumber = 0, selectedRecords = new Set();
   let nextDraftCheck = 0, checkingDraft = false;
   const beijingDay = () => Math.floor((Date.now() + 8 * 3600000) / 86400000);
@@ -86,6 +83,7 @@ export function createReconcilePage({
   // Live plan-vs-demand warnings also cover future months. Keep them reachable
   // in the view that shows the live plan rather than the frozen forecast.
   function issueViewFor(issue) {
+    if (issue.view && Object.hasOwn(resultViews, issue.view)) return issue.view;
     if (issue.type === 'demand_plan_deviation' && detail.formulas?.official_forecast_bias?.basis === 'pre_month_snapshot') return 'change';
     return issueViews[issue.type];
   }
@@ -278,9 +276,10 @@ export function createReconcilePage({
     const byGroup = new Map(), unmatched = [];
     const inProject = record => scope.has(record.metric);
     const groupKeys = new Set(detail.result.groups.map(group => group.key));
-    const priority = issue => Object.hasOwn(businessAlertViews, issue.type) ? 1 : 0;
+    const priority = issue => categoryOf(issue) === 'risk' ? 1 : 0;
     const issues = [...detail.result.issues].sort((a,b) => priority(b) - priority(a));
     for (const issue of issues) {
+      if (onlyIssues && issueCategory && categoryOf(issue) !== issueCategory) continue;
       const records = [...new Set(issue.record_ids || [])].flatMap(id => evidence.get(id) || []);
       const issueView = issueViewFor(issue);
       if (issueView && resultFilter !== issueView) continue;
@@ -433,7 +432,6 @@ export function createReconcilePage({
       }
       blockByKey.get(key).cells.set(group.period, index);
     });
-    const severity = issue => Object.hasOwn(businessAlertViews, issue.type) ? 'rec-issue-severe' : 'rec-issue-warn';
     const chips = issues => issues.map(issue => action('issue', issue.title,
       {id:issue.id, title:issue.detail, cls:'rec-chip ' + severity(issue)})).join('');
     const filled = (def, group) => def.value(group) != null || !!def.badge?.(group) || !!def.note?.(group);
@@ -532,7 +530,9 @@ export function createReconcilePage({
       else if (line.key === 'supply_gap') formula = line.label + ' = ' + line.formula;
       else if (line.key === 'attainment') formula = '达成率 = 累计锁单 ÷ ' + (frozen ? '冻结计划量' : '正式计划量');
       else {
-        const text = line.basis || basisLabels[line.key] || line.formula || '对账时已确认的月度资料';
+        const restored = line.key === 'sop_plan' && !frozen && matched.some(({group}) => group.restored_plan);
+        const text = restored ? '已按入库修正的历史计划取上月末冻结值，其余取对账时采用值' :
+          line.basis || basisLabels[line.key] || line.formula || '对账时已确认的月度资料';
         if (!basis.has(text)) basis.set(text, []);
         basis.get(text).push(line.label);
       }
@@ -590,9 +590,19 @@ export function createReconcilePage({
       '</select></label>';
     const check = (key, checked, label) => '<label class="rec-check"><input type="checkbox" data-rec-change="' + key + '"' +
       (checked ? ' checked' : '') + '>' + label + '</label>';
+    const categories = onlyIssues ? '<select class="control" data-rec-change="issue-category" aria-label="异常类别">' +
+      option('', '全部异常', issueCategory) + Object.entries(issueCategories).map(([key,label]) =>
+        option(key, label, issueCategory)).join('') + '</select>' : '';
+    // Future plans are outside the frozen forecast matrix. Link to the live comparisons.
+    const liveAlerts = onlyIssues && resultFilter === 'forecast' && (!issueCategory || issueCategory === 'risk')
+      ? new Set(detail.result.issues.filter(i => i.view === 'change' &&
+        ['demand_plan_deviation', 'forecast_disagreement'].includes(i.type)).map(i => i.group_key)) : new Set();
+    const liveLink = liveAlerts.size && detail.result.groups.some(g => liveAlerts.has(g.key) && matches(g) &&
+      (!resultTarget || g.target_id === resultTarget) && (!resultMonth || g.period === resultMonth))
+      ? action('result-filter', '查看实时预测与计划偏差', {id:'change'}) : '';
     const options = '<div class="rec-row rec-filter rec-result-options">' + toggles +
-      '<div class="rec-filter-checks">' + check('only-issues', onlyIssues, '仅看异常') +
-      check('show-empty', showEmpty, '显示空指标') + '</div></div>';
+      '<div class="rec-filter-checks">' + check('only-issues', onlyIssues, '仅看异常') + categories +
+      check('show-empty', showEmpty, '显示空指标') + liveLink + '</div></div>';
     return {filters:monthPicker + picker, content:options + groupsTable(evidence, matches)};
   }
 
@@ -695,6 +705,7 @@ export function createReconcilePage({
     resultMonth = '';
     resultTarget = '';
     onlyIssues = false;
+    issueCategory = '';
     clearSelection();
   }
 
@@ -844,7 +855,7 @@ export function createReconcilePage({
   function editMetrics() {
     if (!canWrite()) return;
     const {metrics: labels, formulas, revision} = detail;
-    const thresholds = {...defaultThresholds, ...detail.alert_thresholds};
+    const percent = detail.alert_thresholds?.min_percent ?? 10;
     const url = roundPath() + '/metrics';
     const newKey = () => 'custom_' + Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(36)).join('');
     function row(key, label, expression, fixed = false) {
@@ -871,28 +882,16 @@ export function createReconcilePage({
     const group = (id, title, rows) => '<fieldset class="rec-rule-group"><legend>' + title +
       (id === 'rec-base' ? ' · 月末 24:00' : '（<span data-formula-count>' + (Object.keys(formulas).length + 1) + '</span>）') + '</legend><div id="' +
       id + '">' + rows + '</div><button type="button" class="button" data-add="' + id + '">新增' + title + '</button></fieldset>';
-    function thresholdExpression(values) {
-      const large = values.large_units || '—', units = values.min_units || '—', percent = values.min_percent || '—';
-      return '绝对差 ≥ ' + large + ' 辆，或绝对差 ≥ ' + units + ' 辆且偏差率 ≥ ' + percent +
-        '%。基准为 0 时，绝对差 ≥ ' + units + ' 辆。';
-    }
     const alertSettings = '<fieldset class="rec-rule-group"><legend>业务预警阈值</legend><div class="rec-threshold-fields">' +
-      thresholdFields.map(([key,label]) => '<label class="field">' + label + '<input type="number" name="' + key +
-        '" data-rec-threshold min="1" step="1" required' + (key === 'min_percent' ? ' max="100"' : '') +
-        ' value="' + esc(thresholds[key]) + '"></label>').join('') + '</div><p data-threshold-expression>' +
-      esc(thresholdExpression(thresholds)) + '</p></fieldset>';
+      '<label class="field">最小偏差率（%）<input type="number" name="min_percent" min="1" max="100" step="1" required value="' +
+      esc(percent) + '"></label><p>按偏差率绝对值判断。零基准有差异时单独提醒。供应缺口大于 0 台即提醒。</p></div></fieldset>';
     const fields = group('rec-formulas', '计算指标', formulaRows) + alertSettings +
       group('rec-base', '基础指标', Object.entries(labels).map(([key, label]) => row(key, label)).join('')) +
       ownerInput();
     formDialog('指标维护', fields, '保存', async values => {
-      const metrics = {}, nextFormulas = {}, nextThresholds = {};
-      for (const [key,label] of thresholdFields) {
-        const value = Number(values[key]);
-        if (!Number.isSafeInteger(value) || value < 1) throw new Error(label + '须为正整数。');
-        nextThresholds[key] = value;
-      }
+      const metrics = {}, nextFormulas = {}, nextThresholds = {min_percent:Number(values.min_percent)};
+      if (!Number.isSafeInteger(nextThresholds.min_percent) || nextThresholds.min_percent < 1) throw new Error('偏差率须为正整数。');
       if (nextThresholds.min_percent > 100) throw new Error('最小偏差率须在 1% 至 100% 之间。');
-      if (nextThresholds.large_units < nextThresholds.min_units) throw new Error('大额差值须大于或等于最小差值。');
       for (const item of form.querySelectorAll('#rec-base [data-rule]')) {
         metrics[item.dataset.rule] = item.querySelector('[data-label]').value.trim();
       }
@@ -925,11 +924,6 @@ export function createReconcilePage({
       toast('指标已保存');
     });
     const form = document.getElementById('rec-form');
-    form.addEventListener('input', event => {
-      if (event.target.hasAttribute('data-rec-threshold')) {
-        form.querySelector('[data-threshold-expression]').textContent = thresholdExpression(Object.fromEntries(new FormData(form)));
-      }
-    });
     form.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (button?.hasAttribute('data-remove')) {
@@ -1057,7 +1051,7 @@ export function createReconcilePage({
     const baselines = new Set(detail.baseline_records || []);
     const records = [...baselines, ...detail.records].filter(record => ids.has(record.id));
     const returnToIssue = () => {
-      const remaining = detail.result.issues.find(item => item.type === issue.type && item.group_key === issue.group_key &&
+      const remaining = detail.result.issues.find(item => item.type === issue.type && item.view === issue.view && item.group_key === issue.group_key &&
         item.record_ids.length === ids.size && item.record_ids.every(recordId => ids.has(recordId)));
       if (remaining) issueDialog(remaining.id);
     };
@@ -1124,7 +1118,7 @@ export function createReconcilePage({
       esc(group.key) + '"><h3>快照观测</h3><div data-observations aria-live="polite"></div></section>');
     if (issues.length) sections.push('<section class="rec-detail-section"><h3>关联异常</h3><div class="rec-detail-issues">' +
       issues.map(issue => '<button type="button" class="button small rec-chip ' +
-        (Object.hasOwn(businessAlertViews, issue.type) ? 'rec-issue-severe' : 'rec-issue-warn') + '" data-rec-cell-issue="' +
+        severity(issue) + '" data-rec-cell-issue="' +
         esc(issue.id) + '" title="' + esc(issue.detail) + '">' + esc(issue.title) + '</button>').join('') + '</div></section>');
     const text = def.signed && value > 0 ? '+' + fmt(value) : fmt(value);
     openDialog('<div class="rec-detail"><h2>' + esc(byTarget.get(group.target_id) || group.model) + '</h2><div class="rec-count">' +
@@ -1334,7 +1328,8 @@ export function createReconcilePage({
           sourceFilter = '';
         }
         else if (recChange === 'status') status = event.target.value;
-        else if (recChange === 'only-issues') onlyIssues = event.target.checked;
+        else if (recChange === 'only-issues') { onlyIssues = event.target.checked; issueCategory = ''; }
+        else if (recChange === 'issue-category') issueCategory = event.target.value;
         else if (recChange === 'show-empty') showEmpty = event.target.checked;
         else if (recChange === 'result-target') resultTarget = event.target.value;
         else if (recChange === 'result-month') resultMonth = event.target.value;

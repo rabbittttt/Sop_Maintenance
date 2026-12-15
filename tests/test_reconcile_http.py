@@ -178,12 +178,12 @@ class ReconcileHTTPTest(unittest.TestCase):
     def test_alert_threshold_validation_inheritance_and_legacy_updates(self):
         with self.running() as (http, store):
             index = self.api(http)
-            preset = {"min_units":100, "min_percent":10, "large_units":500}
+            preset = {"min_percent":10}
             self.assertEqual(index["alert_thresholds"], preset)
             defaults = {k:index[k] for k in ("metrics", "formulas")}
-            inherited = {"min_units":20, "min_percent":100, "large_units":20}
+            inherited = {"min_percent":100}
             self.api(http, "/defaults/metrics", {**defaults, "revision":index["defaults_revision"],
-                                                "alert_thresholds":inherited})
+                                                "alert_thresholds":{**inherited, "min_units":20, "large_units":20}})
             pool = self.api(http, "/workspace")
             self.assertEqual(pool["alert_thresholds"], inherited)
             body = {key:pool[key] for key in ("metrics", "formulas", "revision")}

@@ -66,6 +66,11 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
     products = [p for p in [*sales["products"], *members.get("products", [])] if not p.get("read_only")]
     by_id = {p["id"]: p for p in products}
     plan_index = {(row["product_id"], row["month"]): row for row in plans}
+    corrected = {(r["product_id"], r["month"]) for r in plans if r.get("actual_receipt") is not None
+                 or r.get("reason") == "按实际入库量修正"}
+
+    def active(p, month):
+        return (not p.get("start_month") or p["start_month"] <= month) and (not p.get("end_month") or month <= p["end_month"])
     # SOP and forecast share a maintenance row but can be revised on different dates.
     changes = () if opening else store.db.execute("""SELECT product_id,month,
         MAX(CASE WHEN json_extract(before_json,'$.sop') IS NOT json_extract(after_json,'$.sop') THEN recorded_at END),
@@ -102,7 +107,7 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                     for source in sales.get("sources", []) if isinstance(source, dict)}
     targets, records = [], []
 
-    def add(target, month, metric, value, reference, partial=False, as_of=None, *, unknown_cutoff=False):
+    def add(target, month, metric, value, reference, partial=False, as_of=None, *, unknown_cutoff=False, corrected_plan=False):
         if opening and metric not in {"sop_plan", "demand_plan", "rep_forecast"}:
             return
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 10**12 or value != int(value):
@@ -112,6 +117,7 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                         "model": target["label"], "period": month, "granularity": "month", "metric": metric,
                         "quantity": int(value), "location": "", "batch": "", "scope": "total", "status": "confirmed",
                         "baseline": True, "partial": partial,
+                        **({"corrected_plan": True} if corrected_plan else {}),
                         **({"unknown_cutoff": True} if unknown_cutoff else {}),
                         **({"as_of": as_of[:10]} if as_of else {})})
 
@@ -146,6 +152,7 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                         "product_ids": [p["id"] for p in group]}
         targets.append(model_target)
         linked = [by_id[pid] for pid in (summary or {}).get("summary_member_product_ids", []) if pid in by_id]
+        model_target["active_months"] = [m for m in months if any(active(p, m) for p in group + linked)]
         generation = normalize_generation(summary["summary_generation"] if summary else label)
         source_generations = {normalize_generation(g) for p in group
                               for g in (p.get("source_generations") or [p.get("generation")]) if g}
@@ -166,8 +173,7 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
             add(model_target, month, "demand_plan", quantity, f"要货计划 / {base_label} / {month}", partial_demand, official_date)
             contributing = group + linked
             chosen = effective_products(contributing, month, plan_index)
-            chosen = [p for p in chosen if (not p.get("start_month") or p["start_month"] <= month)
-                      and (not p.get("end_month") or month <= p["end_month"])
+            chosen = [p for p in chosen if active(p, month)
                       or plan_value(plan_index.get((p["id"], month), {})) is not None]
             known = [p for p in chosen if plan_value(plan_index.get((p["id"], month), {})) is not None]
             for p in known:
@@ -176,8 +182,10 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
             parent_row = plan_index.get((target_id, month), {})
             partial = bool(parent_row.get("partial") or (parent_row.get("sop") is None and parent_row.get("auto_partial")))
             value = sum(plan_value(plan_index[p["id"], month]) for p in known) if known else None
+            corrected_plan = any((p["id"], month) in corrected for p in known) or (
+                parent_row.get("sop") is None and any((p["id"], month) in corrected for p in linked))
             add(model_target, month, "sop_plan", value, f"SOP计划 / {base_label} / {month}",
-                partial or len(known) < len(chosen), plan_dates(known, month, "sop"))
+                partial or len(known) < len(chosen), plan_dates(known, month, "sop"), corrected_plan=corrected_plan)
             forecast_products = effective_products(contributing, month, plan_index, "forecast")
             forecasts = [plan_index.get((p["id"], month), {}).get("forecast") for p in forecast_products
                          if (not p.get("start_month") or p["start_month"] <= month)
@@ -212,13 +220,14 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                 continue
             version = product.get("version", "")
             target = {"id": product["id"], "label": f"{label} · {version}", "level": "version", "brand": brand,
+                      "active_months": [m for m in months if active(product, m)],
                       "committee_plan_months": version_plan_months[product["id"]],
                       "aliases": [f"{label} {version}", f"{model} {version}", product.get("name", "")]}
             targets.append(target)
             for month in months:
                 row = plan_index.get((product["id"], month), {})
                 add(target, month, "sop_plan", plan_value(row), f"SOP计划 / {target['label']} / {month}",
-                    as_of=plan_dates([product], month, "sop"))
+                    as_of=plan_dates([product], month, "sop"), corrected_plan=(product["id"], month) in corrected)
                 add(target, month, "rep_forecast", row.get("forecast"), f"计划代表预测销量 / {target['label']} / {month}",
                     as_of=plan_dates([product], month, "forecast"))
                 receipt = receipts_by_version.get((product["id"], month))

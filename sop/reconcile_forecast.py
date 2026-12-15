@@ -64,6 +64,19 @@ def opening_for(reports, period, target, location):
     return basis
 
 
+def isolate_receipt_corrections(records, openings):
+    """Never compare a corrected receipt (including a rolled-up one) as a plan."""
+    for record in records:
+        if not record.get("corrected_plan"):
+            yield record
+            continue
+        opening = opening_for(openings, record["period"], record["target_id"], "")
+        plan = opening["values"].get("sop_plan")
+        if plan is not None:
+            yield {**record, "quantity": plan, "partial": False, "as_of": opening["cutoff"][:10],
+                   "source_ref": f"SOP 冻结计划 / {opening['cutoff']} / 自动快照 #{opening['snapshot_id']}"}
+
+
 def frozen_forecasts(db, months, current_month):
     """Keep legacy rounds on their original weekly comparison basis."""
     months = sorted(month for month in months if month < current_month)

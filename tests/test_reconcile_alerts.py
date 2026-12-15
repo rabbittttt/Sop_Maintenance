@@ -1,11 +1,86 @@
 import unittest
+from datetime import date, timedelta
 
+from sop.lock_progress import progress_row
 from sop.reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts
 from sop.reconcile_engine import reconcile
+from sop.reconcile_export import _threshold_text
 from tests.test_reconcile_engine import record
 
 
 class PlanningAlertsTest(unittest.TestCase):
+    def test_rate_only_and_legacy_summary(self):
+        old = {"min_units":100, "min_percent":10, "large_units":500}
+        self.assertIn("500 辆", _threshold_text(old))
+        self.assertNotIn("500 辆", _threshold_text(DEFAULT_ALERT_THRESHOLDS))
+        def types(plan, demand):
+            result = self.evaluate([record("s", "sop_plan", plan), record("d", "demand_plan", demand)], rules=old)
+            return [issue["type"] for issue in result["issues"]]
+        self.assertEqual(types(20, 22), ["demand_plan_deviation"])
+        self.assertFalse(types(20000, 21000))
+
+    def test_pace_lag_close_and_zero_do_not_share_an_alert(self):
+        start, last = date(2026, 11, 1), date(2026, 11, 20)
+        daily = {last - timedelta(days=i): 90 for i in range(28)}
+        def alerts(row, now="2026-11", percent=10):
+            result = reconcile([record("s", "sop_plan", 2200)])
+            result["groups"][0]["plan_difficulty"] = row
+            add_planning_alerts(result, {"min_percent": percent}, now)
+            self.assertTrue(all(issue["view"] == "difficulty" for issue in result["issues"]))
+            return [issue["type"] for issue in result["issues"]]
+        row = progress_row(daily, start, date(2026, 11, 23), 3000)
+        self.assertEqual((row["required_daily"], row["lag_days"], row["projection"]), (120, 2, [2700]))
+        self.assertEqual(alerts(row), ["lock_lag", "attainment_risk"])
+        self.assertEqual(alerts(row, percent=11), ["lock_lag"])
+        self.assertFalse(alerts({**row, "lag_days":1, "projection":[2700,2800]}))
+        self.assertFalse(alerts({**row, "lag_days":0, "avg28":None}))
+        self.assertFalse(alerts(progress_row(daily, start, start, 3000)))
+        self.assertEqual(alerts({"plan":0, "locked":1}), ["zero_baseline"])
+        self.assertFalse(alerts({"plan":0, "locked":0}))
+        self.assertEqual(alerts({"plan":80, "locked":88}), ["locks_over_plan"])
+        self.assertEqual(alerts({"plan":80, "locked":72, "remaining_days":0}, "2026-12"), ["plan_missed"])
+        self.assertFalse(alerts({"plan":80, "locked":None, "remaining_days":0}, "2026-12"))
+
+    def test_data_quality_and_missing_only_for_active_comparable_targets(self):
+        result = reconcile([record("s","sop_plan",100,as_of="2026-11-20"),
+                            record("d","demand_plan",100,as_of="2026-10-19")])
+        g = result["groups"][0]
+        g["opening"] = {"values":{}, "reason":"缺少月初快照"}
+        target = {"id":g["target_id"], "level":"model", "active_months":["2026-11"]}
+        def run():
+            add_planning_alerts(result, DEFAULT_ALERT_THRESHOLDS, "2026-11", targets=[target], today="2026-11-23")
+            return result["issues"]
+        checks = run()
+        self.assertEqual({i["type"] for i in checks}, {"source_date_gap","missing_data"})
+        self.assertEqual(len({i["id"] for i in checks}), len(checks))
+        self.assertEqual({i["view"] for i in checks if i["category"] == "missing"}, {"change","difficulty"})
+        target["active_months"] = []
+        self.assertEqual([i["type"] for i in run()], ["source_date_gap"])
+        g["alert_inputs"]["demand_plan"]["dates"] = ["2026-10-20"]
+        self.assertFalse(run())
+
+    def test_same_direction_requires_three_consecutive_comparable_months(self):
+        months = ["2026-10","2026-11","2026-12"]
+        result = reconcile([record(m,"locked_orders",100,period=m) for m in months])
+        for group in result["groups"]:
+            group.update(opening={"values":{"demand_plan":110, "rep_forecast":90}},
+                         plan_difficulty={"locked":100, "remaining_days":0})
+            for name, n in (("official_forecast_bias",110),("rep_forecast_bias",90)):
+                group["calculated"][name] = n-100
+                group["forecast_basis"][name] = {"forecast":n,"locked_orders":100,"cutoff":"冻结日"}
+        def runs():
+            add_planning_alerts(result, DEFAULT_ALERT_THRESHOLDS, "2027-01")
+            return [i for i in result["issues"] if i["type"] == "forecast_bias_run"]
+        trend, = runs()
+        self.assertIn("3 个月偏高",trend["detail"])
+        self.assertIn("3 个月偏低",trend["detail"])
+        middle = result["groups"][1]
+        middle["calculated"]["rep_forecast_bias"] = 10
+        middle["calculated"]["official_forecast_bias"] = 9
+        self.assertFalse(runs())
+        result["groups"].pop(1)
+        self.assertFalse(runs())
+
     def evaluate(self, rows, *, now="2026-11", rules=None, forecasts=None):
         result = reconcile(rows, as_of=now+"-15", frozen_forecasts=forecasts)
         return add_planning_alerts(result, rules or DEFAULT_ALERT_THRESHOLDS, now)
@@ -15,13 +90,14 @@ class PlanningAlertsTest(unittest.TestCase):
             record("prior", "demand_plan", 1700, as_of="2026-10-10"),
             record("official", "demand_plan", 1320, as_of="2026-11-08"),
             record("rep", "rep_forecast", 1000), record("supply", "supply_plan", 1100)])
-        self.assertEqual([i["type"] for i in result["issues"]], ["supply_gap", "demand_plan_deviation"])
+        self.assertEqual([i["type"] for i in result["issues"]], ["supply_gap", "demand_plan_deviation", "forecast_disagreement"])
+        self.assertEqual(result["issues"][-1]["record_ids"], ["official", "rep"])
         alert = result["issues"][1]
         self.assertEqual(alert["record_ids"], ["s","official","rep"])
         self.assertIn("高于 SOP 计划 120 辆（10%）", alert["detail"])
         self.assertIn("低于 SOP 计划 200 辆", alert["detail"])
         self.assertEqual(alert["severity"], "warning")
-        self.assertEqual(result["stats"]["issue_count"], 2)
+        self.assertEqual(result["stats"]["issue_count"], 3)
         add_planning_alerts(result, DEFAULT_ALERT_THRESHOLDS, "2026-11")
         self.assertEqual(result["issues"][1], alert)
         add_planning_alerts(result, {"min_units":3000, "min_percent":50, "large_units":4000}, "2026-11")
@@ -34,9 +110,18 @@ class PlanningAlertsTest(unittest.TestCase):
             return any(i["type"] == "demand_plan_deviation" for i in result["issues"])
         self.assertTrue(warning(1000, 1100))
         self.assertFalse(warning(1001, 1101))
-        self.assertTrue(warning(10000, 10500))
+        self.assertFalse(warning(10000, 10500))
+        self.assertTrue(warning(80, 72))
+        self.assertTrue(warning(80, 0))
         self.assertFalse(warning(10000, 10499))
-        self.assertTrue(warning(0, 100))
+        self.assertFalse(warning(0, 100))
+        for delta in (1, 10000):
+            alert, = self.evaluate([record("s","sop_plan",0),record("d","demand_plan",delta)])["issues"]
+            self.assertEqual(alert["type"], "zero_baseline")
+            self.assertNotIn("%", alert["detail"])
+        self.assertFalse(self.evaluate([record("s","sop_plan",0),record("d","demand_plan",0)])["issues"])
+        gap, = self.evaluate([record("s","sop_plan",10000), record("p","supply_plan",9999)])["issues"]
+        self.assertEqual(gap["type"], "supply_gap")
         self.assertFalse(warning(0, 99))
         self.assertFalse(warning(1000, 500, partial=True))
         self.assertFalse(warning(1000, 500, scope="detail", batch="甲"))
@@ -45,7 +130,7 @@ class PlanningAlertsTest(unittest.TestCase):
         self.assertEqual([i["type"] for i in result["issues"]], ["source_conflict"])
         dates = [record("s","sop_plan",1000,scope="detail",batch="甲"),
                  record("d","demand_plan",500,scope="detail",batch="乙")]
-        self.assertFalse(self.evaluate(dates)["issues"])
+        self.assertEqual([i["type"] for i in self.evaluate(dates)["issues"]], ["scope_mismatch"])
         dates[1]["batch"]="甲"
         self.assertEqual(self.evaluate(dates)["issues"][0]["type"], "demand_plan_deviation")
 
@@ -65,7 +150,7 @@ class PlanningAlertsTest(unittest.TestCase):
         self.assertFalse(self.evaluate([plan, {**actual, "quantity":2200}])["issues"])
         self.assertFalse(self.evaluate([{**plan,"as_of":""}, actual])["issues"])
         self.assertFalse(self.evaluate([{**plan,"as_of":"2026-11-01"}, actual])["issues"])
-        self.assertFalse(self.evaluate([{**plan,"scope":"detail","batch":"甲"}, actual])["issues"])
+        self.assertEqual(self.evaluate([{**plan,"scope":"detail","batch":"甲"}, actual])["issues"][0]["type"], "scope_mismatch")
         self.assertFalse(self.evaluate([{**plan,"partial":True}, actual])["issues"])
         conflict = self.evaluate([*rows, {**plan,"id":"other","quantity":1000,"source_id":"other"}])
         self.assertFalse(any(i["type"]=="supply_actual_shortfall" for i in conflict["issues"]))
@@ -122,7 +207,7 @@ class PlanningAlertsTest(unittest.TestCase):
             "previous_month_l1":{"meeting_date":"2026-10-08","decision_id":4,"plan":2500,"delta":-500},
             "current_month_latest":{"meeting_date":"2026-11-08","decision_id":6,"plan":1999,"delta":1}})
         add_planning_alerts(result, DEFAULT_ALERT_THRESHOLDS, "2026-11", reporting_month="2026-11")
-        self.assertEqual([i["type"] for i in result["issues"]], ["plan_change_large","demand_plan_deviation"])
+        self.assertEqual([i["type"] for i in result["issues"]], ["plan_change_large","plan_reversal","demand_plan_deviation"])
         alert = result["issues"][0]
         self.assertEqual(alert["record_ids"], ["formal"])
         for term in ("2026-09-08","2026-10-08","1600 辆","2500 辆","上调 400 辆","下调 500 辆"):

@@ -33,6 +33,31 @@ class MonthEndTest(unittest.TestCase):
         self.addCleanup(self.store.close)
         self.service = Reconciliation(self.store, self.root)
 
+    def test_monthly_bias_uses_prior_months_without_exporting_them(self):
+        months = ["2027-01","2027-02","2027-03"]
+        self.now = datetime(2026,12,31,20,tzinfo=TZ)
+        self.store.save_plans({"owner":"测试", "changes":[
+            {"product_id":"a", "month":m, "sop":100, "forecast":110, "revision":0} for m in months]})
+        self.sales["sales"] = [{"product_id":"a","month":m,"metric":"locked_orders","value":100,
+                                "as_of":end} for m,end in zip(months, ("2027-01-31","2027-02-28","2027-03-31"))]
+        self.path.write_text(json.dumps(self.sales), encoding="utf-8")
+        self.now = datetime(2027,4,1,10,tzinfo=TZ)
+        self.store.ensure_daily_snapshots()
+        self.service.ensure_monthly()
+        draft = self.service.monthly("2027-03")
+        self.assertEqual(draft["months"], ["2027-03"])
+        self.assertEqual({row["period"] for row in draft["records"]}, {"2027-03"})
+        self.assertEqual({g["period"] for g in draft["result"]["groups"]}, {"2027-03"})
+        def trends(report):
+            return [i for i in report["result"]["issues"] if i["type"] == "forecast_bias_run"]
+        self.assertTrue(trends(draft))
+        self.assertEqual(trends(draft), trends(self.service.detail("workspace")))
+        self.sales["sales"][1]["value"] = 110
+        self.path.write_text(json.dumps(self.sales), encoding="utf-8")
+        changed = self.service.monthly("2027-03")
+        self.assertFalse(trends(changed))
+        self.assertNotEqual(draft["review_token"], changed["review_token"])
+
     def test_frozen_baseline_versions_enrich_history_without_affecting_current_or_freezes(self):
         period = "2026-12"
         self.service.ensure_weekly()

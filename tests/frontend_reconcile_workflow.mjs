@@ -418,7 +418,7 @@ globalThis.document = {getElementById:() => form, querySelectorAll:selector =>
     dataset:{recIssueRecord:match[1]}, addEventListener(type, handler){openEvidence.push(handler);},
   })) : []};
 let batchName = '';
-let thresholdInputs = {large_units:'500',min_units:'100',min_percent:'10'};
+let thresholdInputs = {min_percent:'10'};
 globalThis.FormData = class extends Map {constructor(){super([['owner','测试员'],['name',batchName],...Object.entries(thresholdInputs)]);}};
 const submit = async () => submits.submit({preventDefault(){}});
 await click('issue','stock-issue');
@@ -428,7 +428,8 @@ assert.match(dialog, /name="period"[^>]*value="2027-02"[^>]*disabled/);
 await click('metrics');
 assert.ok(dialog.indexOf('id="rec-formulas"') < dialog.indexOf('id="rec-base"'));
 assert.match(dialog, /<legend>业务预警阈值<\/legend>/);
-assert.match(dialog, /绝对差 ≥ 500 辆，或绝对差 ≥ 100 辆且偏差率 ≥ 10%。基准为 0 时，绝对差 ≥ 100 辆/);
+assert.match(dialog, /name="min_percent".*value="10".*零基准有差异.*供应缺口大于 0 台/);
+assert.doesNotMatch(dialog, /min_units|large_units|大额差值|最小差值/);
 assert.match(dialog, /<legend>计算指标[^<]*(?:<[^>]+>)*5/);
 assert.match(dialog, /value="计划量达成" readonly.*剩余日均所需/);
 assert.doesNotMatch(dialog, /代表要货与SOP差额/);
@@ -436,8 +437,8 @@ for (const rule of Object.values(detail.formulas)) assert.ok(dialog.includes('va
 assert.match(dialog, /月前周报的要货计划 - 交车锁单量" readonly/);
 assert.match(dialog, /<textarea data-expr readonly[^>]*>本次SOP计划量 − 两个月前一级计委结论计划量/);
 assert.match(dialog, /本次SOP计划量 − 本月最近一次计委结论计划量<\/textarea>/);
-for (const [key, value, error] of [['min_units','0','正整数'],['large_units','12.5','正整数'],
-  ['min_percent','101','100%'],['large_units','99','大于或等于']]) {
+for (const [key, value, error] of [['min_percent','0','正整数'],['min_percent','12.5','正整数'],
+  ['min_percent','101','100%']]) {
   const before = thresholdInputs[key];
   thresholdInputs[key] = value;
   await submit();
@@ -445,14 +446,17 @@ for (const [key, value, error] of [['min_units','0','正整数'],['large_units',
   assert.equal(savedRules,undefined);
   thresholdInputs[key] = before;
 }
-thresholdInputs = {large_units:'750',min_units:'150',min_percent:'12'};
+thresholdInputs = {min_percent:'12'};
 await submit();
 assert.deepEqual(savedRules.formulas, detail.formulas);
-assert.deepEqual(savedRules.alert_thresholds, {large_units:750,min_units:150,min_percent:12});
+assert.deepEqual(savedRules.alert_thresholds, {min_percent:12});
 await click('metrics');
-assert.match(dialog,/绝对差 ≥ 750 辆，或绝对差 ≥ 150 辆且偏差率 ≥ 12%/);
+assert.match(dialog,/name="min_percent".*value="12"/);
 
 const alerts = [
+  {id:'risk',type:'attainment_risk',category:'risk',view:'difficulty',title:'本月计划达成风险',record_ids:[]},
+  {id:'lag',type:'lock_lag',category:'missing',view:'difficulty',title:'锁单更新滞后',record_ids:[]},
+  {id:'zero',type:'zero_baseline',category:'quality',view:'difficulty',title:'零基准有差异',record_ids:[]},
   {id:'plan-alert',type:'plan_change_large',title:'计划量改动过大',record_ids:[]},
   {id:'demand-alert',type:'demand_plan_deviation',title:'要货计划偏差过大',record_ids:['unmatched-stock']},
   {id:'forecast-alert',type:'forecast_bias_large',title:'月结预测偏差过大',record_ids:[]},
@@ -479,6 +483,16 @@ assert.match(markup,/供应兑现缺口过大/);
 assert.doesNotMatch(markup,/计划量改动过大|要货计划偏差过大|月结预测偏差过大/);
 await click('result-filter','difficulty');
 assert.doesNotMatch(markup,/计划量改动过大|要货计划偏差过大|月结预测偏差过大|供应兑现缺口过大/);
+assert.match(markup, /全部异常.*业务风险.*待补数据.*数据质量.*本月计划达成风险.*锁单更新滞后.*零基准有差异/);
+await change('issue-category', 'missing');
+assert.match(markup, /锁单更新滞后/);
+assert.doesNotMatch(markup, /本月计划达成风险|零基准有差异/);
+await change('issue-category', 'risk');
+assert.match(markup, /本月计划达成风险/);
+assert.doesNotMatch(markup, /锁单更新滞后|零基准有差异/);
+await change('issue-category', 'quality');
+assert.match(markup, /零基准有差异/);
+assert.doesNotMatch(markup, /本月计划达成风险|锁单更新滞后/);
 await change('report','weekly/2026-11-16');
 assert.doesNotMatch(markup,/计划量改动过大|要货计划偏差过大|月结预测偏差过大|供应兑现缺口过大/);
 detail.result.issues.splice(-alerts.length);

@@ -62,6 +62,42 @@ class CommitteeReconciliationTest(unittest.TestCase):
     def groups(self):
         return self.service.detail("workspace")["result"]["groups"]
 
+    def test_receipt_correction_cannot_become_a_committee_change_or_supply_plan(self):
+        self.period = "2026-11"
+        self.now = datetime(2026,10,27,9,tzinfo=TZ)
+        self.edit(a=3000,b=0)
+        self.decide("2026-10-27",1)
+        self.now = datetime(2026,12,4,9,tzinfo=TZ)
+        self.store.ensure_daily_snapshots()
+        self.service.ensure_monthly()
+        pool = self.service.detail("workspace")
+        added = self.service.import_sources("workspace", {"owner":"测试","revision":pool["revision"],
+            "past_actuals":"planned","source":{"type":"text","name":"核对","raw_text":"核对","as_of":"2026-11-30"},
+            "records":[{"model":"M","target_id":"a","period":self.period,"quantity":quantity,"granularity":"month",
+                        "metric":metric,"scope":"total","source_ref":metric}
+                       for metric,quantity in (("supply_plan",2900),("locked_orders",1800))]})
+        self.service.update_records("workspace", {"owner":"测试","revision":added["revision"],
+            "changes":[{"id":r["id"],"status":"confirmed"} for r in added["records"]]})
+        view = self.store.generation_view()
+        self.store.save_grid_batch({"request_id":str(uuid4()),"owner":"测试","generation_mode":view["mode"],
+            "generation_rule_signature":view["rule_signature"],"historical_receipt_correction":"2026-12",
+            "changes":[{"product_id":"a","month":self.period,"sop":1800,"revision":1}]})
+        for draft in (self.service.detail("workspace"), self.service.monthly(self.period)):
+            result = draft["result"]
+            group = next(g for g in result["groups"] if g["target_id"] == "a" and g["period"] == self.period)
+            self.assertEqual((group["current_sop_plan"],group["values"]["inbound_actual"],group["supply_gap"]),
+                             (3000,1800,100))
+            self.assertEqual(group["plan_change"]["two_months_prior_l1"]["delta"],0)
+            issues = {i["type"] for i in result["issues"] if i["group_key"] == group["key"]}
+            self.assertTrue({"plan_missed","supply_gap"} <= issues)
+            self.assertFalse(any(i["type"] == "plan_change_large" for i in result["issues"]))
+        with patch("sop.reconcile.month_openings", return_value={}):
+            result = self.service.monthly(self.period)["result"]
+            group = next(g for g in result["groups"] if g["target_id"] == "a")
+            self.assertIsNone(group["current_sop_plan"])
+            self.assertIsNone(group["supply_gap"])
+            self.assertEqual(group["values"]["inbound_actual"],1800)
+
     def test_saved_alert_keeps_committee_dates_and_thresholds_in_exports(self):
         self.now = datetime(2026, 11, 24, 9, tzinfo=TZ)
         self.edit(a=1000, b=100)
@@ -77,7 +113,7 @@ class CommitteeReconciliationTest(unittest.TestCase):
         for date in ("2026-11-24", "2026-12-08"):
             self.assertIn(date, issue["detail"])
         live = self.service.detail("workspace")
-        relaxed = {"min_units":400, "min_percent":10, "large_units":1000}
+        relaxed = {"min_percent":40}
         updated = self.service.update_rules("workspace", {"owner":"计划员", "revision":live["revision"],
             "metrics":live["metrics"], "formulas":live["formulas"], "alert_thresholds":relaxed})
         self.assertFalse(any(i["type"] == "plan_change_large" and i["group_key"] == group["key"]
@@ -89,7 +125,9 @@ class CommitteeReconciliationTest(unittest.TestCase):
                 self.assertIn(issue["detail"], [row[3] for row in book["异常"].values])
                 headers, data = list(book["对账基准"].values)
                 rule = data[headers.index("重大偏差预警口径")]
-                self.assertIn("500 辆", rule)
+                self.assertIn("10%", rule)
+                self.assertIn("供应缺口 > 0", rule)
+                self.assertNotIn("500 辆", rule)
             finally:
                 book.close()
         summary = summary_bytes(frozen).decode("utf-8-sig")

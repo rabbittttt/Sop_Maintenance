@@ -1450,7 +1450,7 @@ async function editReceipts(month, receiptBrand=brand, receiptModel=model) {
 let reconcilePage;
 async function renderReconcilePage(showResults) {
   if (!reconcilePage) {
-    const {createReconcilePage} = await import('./reconcile.mjs?v=basis-once-1');
+    const {createReconcilePage} = await import('./reconcile.mjs?v=alert-rate-1');
     reconcilePage ||= createReconcilePage({
       host: $('#app'), tools: $('#page-tools'), api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
       isActive: () => page === 'reconcile', getOwner: () => access.user || owner, canWrite: () => access.canWrite,

@@ -186,7 +186,8 @@ dialog:has(.adjustment-detail) { width: min(1140px, calc(100vw - 24px)); }
 .rec-result-options .rec-segmented { padding: 2px; }
 .rec-result-options .rec-segmented button { white-space: nowrap; font-size: var(--type-table); }
 .rec-result-options .rec-segmented button:hover { color: var(--primary-hover); background: var(--blue-soft); }
-.rec-filter-checks { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; }
+.rec-filter-checks { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; }
+.rec-filter-checks select { width: auto; min-height: 30px; font-size: var(--type-table); }
 .rec-check {
   display: inline-flex; align-items: center; gap: 5px; min-height: 30px;
   cursor: pointer; color: var(--text); font-size: var(--type-table);
@@ -250,7 +251,8 @@ dialog:has(.adjustment-detail) { width: min(1140px, calc(100vw - 24px)); }
 }
 .rec-matrix .rec-issue-row > * { background: #fffbf2; }
 .rec-matrix .rec-issue-row .rec-col-metric { color: var(--amber); font-weight: 600; }
-.rec-matrix .rec-issue-cell { max-width: 240px; padding: 4px 8px; text-align: right; white-space: normal; }
+.rec-matrix .rec-issue-cell { max-width: clamp(136px, 100vw - 226px, 240px); padding: 4px 8px; text-align: right; white-space: normal; }
+.rec-chip.rec-issue-missing { border-color: var(--border-strong); background: var(--blue-soft); color: var(--primary); }
 .rec-chip {
   display: inline-flex; min-height: 24px; margin: 2px 0 2px 4px; padding: 2px 8px;
   border-radius: 6px; font-weight: 600; text-align: left; white-space: normal;
@@ -346,8 +348,9 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
 
 .rec-rule-group { grid-column: 1 / -1; min-width: 0; margin: 0; border: 1px solid #ccd8e1; border-radius: var(--radius-panel); padding: .75rem; }
 .rec-rule-group legend { font-weight: 650; }
-.rec-threshold-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .5rem; }
-.rec-rule-group [data-threshold-expression] { margin: .5rem 0 0; font-size: var(--type-note); color: var(--muted); }
+.rec-threshold-fields { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+.rec-threshold-fields .field { width: 9rem; }
+.rec-threshold-fields p { flex: 1 1 16rem; margin: 0; font-size: var(--type-note); color: var(--muted); }
 #rec-base { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .5rem; }
 .rec-rule-row { display: flex; align-items: end; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem; }
 .rec-rule-row .field { flex: 1 1 9rem; min-width: 0; }
