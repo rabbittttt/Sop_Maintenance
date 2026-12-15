@@ -216,12 +216,14 @@ function adjustmentMatrix(rows){
 }
 function renderAdjustments(host,{series,summary},view){
   const months=[...new Set(series.map(row=>row.month))].sort().reverse();
-  if(!months.includes(view.month))view.month='';
-  const selectedMonth=view.month||months[0]||'';
+  if(!months.includes(view.month)){
+    const settled=new Set(series.filter(row=>row.receipt!=null).map(row=>row.month));
+    view.month=months.find(month=>settled.has(month))||months.find(month=>month<=state.current_month)||months.at(-1)||'';
+  }
   host.innerHTML=pageHeading('adjustments')+`<section class="card adjustment-report">
     <div class="panel-head">
       <div class="adjustment-filters">
-        <label class="field inline-field">目标月<select id="adjustment-month" ${months.length?'':'disabled'}>${months.map(month=>opt(month,month,selectedMonth)).join('')||opt('','—','')}</select></label>
+        <label class="field inline-field">目标月<select id="adjustment-month" ${months.length?'':'disabled'}>${months.map(month=>opt(month,month,view.month)).join('')||opt('','—','')}</select></label>
         <label class="field inline-field">品牌<select id="adjustment-brand"></select></label>
         <label class="field inline-field">车型<select id="adjustment-model"></select></label>
       </div>
