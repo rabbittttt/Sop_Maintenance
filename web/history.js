@@ -72,7 +72,7 @@ function committeeHistory(items,selectedId){
     <p>${esc(committeeScopeName(item)+committeeHistoryMonths(item))}</p><small>${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`).join('')}</section>`).join('');
   return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2><button type="button" class="button small" id="open-adjustments" data-page="adjustments">计委调整复盘</button></div>${records?`<div class="snapshot-list">${records}</div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
 }
-const adjustmentView={model:'',month:''};
+const adjustmentView={model:'',brand:'',month:''};
 const adjustmentScope={model:'车型',member:'单代际',summary:'汇总代际'};
 function adjustmentTable(label,headers,metrics){
   const columns=headers.map(title=>`<th scope="col">${title}</th>`).join('');
@@ -216,14 +216,13 @@ function adjustmentMatrix(rows){
 }
 function renderAdjustments(host,{series,summary},view){
   const months=[...new Set(series.map(row=>row.month))].sort().reverse();
-  if(!months.includes(view.month)){
-    const settled=new Set(series.filter(row=>row.receipt!=null).map(row=>row.month));
-    view.month=months.find(month=>settled.has(month))||months.find(month=>month<=state.current_month)||months.at(-1)||'';
-  }
+  if(!months.includes(view.month))view.month='';
+  const selectedMonth=view.month||months[0]||'';
   host.innerHTML=pageHeading('adjustments')+`<section class="card adjustment-report">
     <div class="panel-head">
       <div class="adjustment-filters">
-        <label class="field inline-field">目标月<select id="adjustment-month" ${months.length?'':'disabled'}>${months.map(month=>opt(month,month,view.month)).join('')||opt('','—','')}</select></label>
+        <label class="field inline-field">目标月<select id="adjustment-month" ${months.length?'':'disabled'}>${months.map(month=>opt(month,month,selectedMonth)).join('')||opt('','—','')}</select></label>
+        <label class="field inline-field">品牌<select id="adjustment-brand"></select></label>
         <label class="field inline-field">车型<select id="adjustment-model"></select></label>
       </div>
       <div class="adjustment-actions"><span class="adjustment-note">单位（台）</span>
@@ -231,24 +230,28 @@ function renderAdjustments(host,{series,summary},view){
     </div>
     <div id="adjustment-series"></div></section>`;
   const results=$('#adjustment-series',host);
-  const modelSelect=$('#adjustment-model',host);
+  const monthSelect=$('#adjustment-month',host),brandSelect=$('#adjustment-brand',host),modelSelect=$('#adjustment-model',host);
+  const names=new Map(series.map(row=>[row.model_key,committeeModelName(row.model_key)]));
+  const brandOf=row=>names.get(row.model_key).split(' · ')[0];
   let current=[],filtered=[];
   const showSeries=()=>{
-    filtered=current.filter(row=>!view.model||row.model_key===view.model);
+    filtered=current.filter(row=>(!view.brand||brandOf(row)===view.brand)&&(!view.model||row.model_key===view.model));
     results.innerHTML=adjustmentMatrix(filtered);
   };
-  const showMonth=()=>{
-    const names=new Map();
-    current=series.filter(row=>row.month===view.month);
-    for(const row of current)names.set(row.model_key,committeeModelName(row.model_key));
-    current.sort((a,b)=>{
-      const left=names.get(a.model_key),right=names.get(b.model_key);
-      return compareBrands(left.split(' · ')[0],right.split(' · ')[0])||left.localeCompare(right,'zh-CN',{numeric:true});
-    });
-    if(!names.has(view.model))view.model='';
-    const models=[...new Set(current.map(row=>row.model_key))];
+  const showBrand=()=>{
+    const models=[...new Set(current.filter(row=>!view.brand||brandOf(row)===view.brand).map(row=>row.model_key))];
+    if(!models.includes(view.model))view.model='';
     modelSelect.innerHTML=opt('','全部车型',view.model)+models.map(key=>opt(key,names.get(key),view.model)).join('');
     showSeries();
+  };
+  const showMonth=()=>{
+    current=series.filter(row=>row.month===monthSelect.value);
+    current.sort((a,b)=>compareBrands(brandOf(a),brandOf(b))||
+      names.get(a.model_key).localeCompare(names.get(b.model_key),'zh-CN',{numeric:true}));
+    const available=[...new Set(current.map(brandOf))];
+    if(!available.includes(view.brand))view.brand='';
+    brandSelect.innerHTML=opt('','全部品牌',view.brand)+available.map(name=>opt(name,name,view.brand)).join('');
+    showBrand();
   };
   results.onclick=event=>{
     const button=event.target.closest('[data-adjustment-row]');
@@ -260,7 +263,8 @@ function renderAdjustments(host,{series,summary},view){
   };
   $('#adjustment-summary',host).onclick=()=>openDialog(`<section class="adjustment-detail"><h2>全样本汇总</h2>${adjustmentSummary(summary)}</section>`);
   modelSelect.onchange=e=>{view.model=e.target.value;showSeries();};
-  $('#adjustment-month',host).onchange=e=>{view.month=e.target.value;showMonth();};
+  brandSelect.onchange=e=>{view.brand=e.target.value;showBrand();};
+  monthSelect.onchange=e=>{view.month=e.target.value;showMonth();};
   showMonth();
 }
 async function adjustmentsPage(){
