@@ -72,7 +72,7 @@ function committeeHistory(items,selectedId){
     <p>${esc(committeeScopeName(item)+committeeHistoryMonths(item))}</p><small>${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`).join('')}</section>`).join('');
   return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2><button type="button" class="button small" id="open-adjustments" data-page="adjustments">计委调整复盘</button></div>${records?`<div class="snapshot-list">${records}</div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
 }
-const adjustmentView={model:'',month:'',expanded:new Set()};
+const adjustmentView={model:'',month:'',metric:'plan'};
 const adjustmentScope={model:'车型',member:'单代际',summary:'汇总代际'};
 function adjustmentTable(label,headers,metrics){
   const columns=headers.map(title=>`<th scope="col">${title}</th>`).join('');
@@ -117,6 +117,11 @@ function adjustmentRecords(step){
     return `<div>#${esc(record.id)} · ${fmt(record.plan)} 台<small>${esc(dateText(record.recorded_at))}</small>${decision}${corrected}</div>`;
   }).join('');
 }
+function adjustmentGrade(step){
+  if(step.gain==null)return '—';
+  const result=!step.delta?'未调量':step.gain>0?'改善':step.gain<0?'恶化':'持平';
+  return adjustmentResult(step.gain,result);
+}
 function adjustmentStepTable(steps,receipt,exceptions=false){
   if(!steps.length)return '<div class="empty-state compact">暂无可排序记录</div>';
   const headers=steps.map(step=>{
@@ -132,11 +137,7 @@ function adjustmentStepTable(steps,receipt,exceptions=false){
         ['实际入库（台）',steps.map(()=>fmt(receipt))],
         ['绝对偏差（台）',steps.map(step=>fmt(Math.abs(step.plan-receipt)))],
         ['净改善（台）',steps.map(step=>adjustmentResult(step.gain))],
-        ['调整评价',steps.map(step=>{
-          if(step.gain==null)return '—';
-          const result=!step.delta?'未调量':step.gain>0?'改善':step.gain<0?'恶化':'持平';
-          return adjustmentResult(step.gain,result);
-        })],
+        ['调整评价',steps.map(adjustmentGrade)],
       );
     }
   }
@@ -154,42 +155,112 @@ function adjustmentSeriesDetail(row){
     ${adjustmentStepTable(row.steps,row.receipt)}
     ${excluded.length?`<h4 class="adjustment-issues">异常与缺失记录（${excluded.length}）</h4>${adjustmentStepTable(excluded,null,true)}`:''}`;
 }
+function adjustmentMeetings(rows){
+  const columns=new Map();
+  const index=rows.map(row=>{
+    const cells=new Map();
+    for(const step of row.steps){
+      if(!step.level)continue; // A pre-meeting snapshot is specific to this series.
+      const key=JSON.stringify([step.day,step.period,step.level,step.meeting_no]);
+      columns.set(key,step);
+      cells.set(key,step);
+    }
+    return cells;
+  });
+  const ordered=[...columns].sort(([,a],[,b])=>a.day.localeCompare(b.day)||b.level-a.level||a.meeting_no-b.meeting_no);
+  return {ordered,index};
+}
+function adjustmentMeetingCell(step,row,metric){
+  const missing='<span class="adjustment-missing">—</span>';
+  if(!step)return missing;
+  if(metric==='error')return row.receipt==null?missing:fmt(Math.abs(step.plan-row.receipt));
+  if(metric==='evaluation'){
+    if(step.gain==null)return missing;
+    return `${adjustmentGrade(step)}<small>${adjustmentSigned(step.gain)}</small>`;
+  }
+  return `${fmt(step.plan)}<small>${adjustmentSigned(step.delta)}</small>`;
+}
+function adjustmentMatrix(rows,metric){
+  if(!rows.length)return '<div class="empty-state compact">暂无符合条件的车型记录</div>';
+  const {ordered,index}=adjustmentMeetings(rows);
+  const months=new Map();
+  for(const [,step] of ordered){
+    const month=step.day.slice(0,7);
+    months.set(month,(months.get(month)||0)+1);
+  }
+  const groups=[...months].map(([month,n])=>`<th scope="colgroup" colspan="${n}">${esc(month)}</th>`).join('');
+  const starts=ordered.map(([,step],j)=>!j||step.day.slice(0,7)!==ordered[j-1][1].day.slice(0,7));
+  const meetings=ordered.map(([,step],j)=>{
+    const number=step.meeting_no>1?` · ${fmt(step.meeting_no)}`:'';
+    return `<th scope="col" class="${starts[j]?'adjustment-group':''}" title="${esc(step.label)}">${adjustmentLevel(step.level)}${number}<small>${esc(step.day.slice(5).replace('-','/'))}</small></th>`;
+  }).join('');
+  const body=rows.map((row,i)=>{
+    const name=committeeModelName(row.model_key);
+    const issue=row.issues.length?`<span class="adjustment-alert">异常 ${row.issues.length}</span>`:'';
+    const scope=row.scope==='summary'?' · 汇总代际':'';
+    const cells=ordered.map(([key],j)=>`<td class="${starts[j]?'adjustment-group':''}">${adjustmentMeetingCell(index[i].get(key),row,metric)}</td>`).join('');
+    const newMonth=i&&row.month!==rows[i-1].month;
+    const net=row.net==null?'<span class="adjustment-missing">—</span>':adjustmentResult(row.net);
+    return `<tr${newMonth?' class="adjustment-month-start"':''}>
+      <th scope="row"><button type="button" data-adjustment-row="${i}" aria-haspopup="dialog">
+        ${esc(name)}<small>${esc(row.month)}${scope}${issue}</small></button></th>
+      <td class="adjustment-receipt" title="${esc(row.status)}">${row.receipt==null?'<span class="adjustment-missing">—</span>':fmt(row.receipt)}<span class="adjustment-inline-net">${net}</span></td>
+      <td class="adjustment-net">${net}</td>${cells}</tr>`;
+  }).join('');
+  return `<div class="table-scroll adjustment-grid" tabindex="0" aria-label="车型计委对比"><table class="adjustment-matrix">
+    <thead><tr><th rowspan="2" scope="col">车型 / 目标月<small>单位（台）</small></th><th rowspan="2" scope="col">实际入库<span class="adjustment-inline-net">累计净改善</span></th><th class="adjustment-net" rowspan="2" scope="col">累计净改善</th>${groups}</tr>
+    <tr>${meetings}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
 function renderAdjustments(host,{series,summary},view){
-  const models=[...new Set(series.map(row=>row.model_key))].sort((a,b)=>committeeModelName(a).localeCompare(committeeModelName(b),'zh-CN'));
+  const names=new Map(series.map(row=>[row.model_key,committeeModelName(row.model_key)]));
+  const models=[...names.keys()].sort((a,b)=>compareBrands(names.get(a).split(' · ')[0],names.get(b).split(' · ')[0])||
+    names.get(a).localeCompare(names.get(b),'zh-CN',{numeric:true}));
+  const order=new Map(models.map((key,i)=>[key,i]));
   const months=[...new Set(series.map(row=>row.month))].sort().reverse();
   if(!models.includes(view.model))view.model='';
   if(!months.includes(view.month))view.month='';
+  const metrics={plan:'计划与调整',evaluation:'调整评价',error:'绝对偏差',summary:'效果汇总'};
   host.innerHTML=pageHeading('adjustments')+`<section class="card adjustment-report">
-    <div class="panel-head"><h2>调整效果 · 实际入库对照</h2><span class="adjustment-note">全样本 · 按提前期与计委级别</span></div>
-    ${adjustmentSummary(summary)}
-    <div class="panel-head"><h2>车型调整明细</h2><div class="adjustment-filters">
-      <label class="field inline-field">车型<select id="adjustment-model">${opt('','全部车型',view.model)}${models.map(key=>opt(key,committeeModelName(key),view.model)).join('')}</select></label>
-      <label class="field inline-field">目标月<select id="adjustment-month">${opt('','全部月份',view.month)}${months.map(month=>opt(month,month,view.month)).join('')}</select></label></div></div>
+    <div class="panel-head">
+      <div class="segmented" role="group" aria-label="复盘指标">
+        ${Object.entries(metrics).map(([key,title])=>`<button type="button" data-adjustment-metric="${key}">${title}</button>`).join('')}
+      </div>
+      <div class="adjustment-filters">
+        <label class="field inline-field">车型<select id="adjustment-model">${opt('','全部车型',view.model)}${models.map(key=>opt(key,names.get(key),view.model)).join('')}</select></label>
+        <label class="field inline-field">目标月<select id="adjustment-month">${opt('','全部月份',view.month)}${months.map(month=>opt(month,month,view.month)).join('')}</select></label>
+      </div>
+      <span class="adjustment-note" hidden>全样本 · 按提前期与计委级别</span>
+    </div>
     <div id="adjustment-series"></div></section>`;
   const results=$('#adjustment-series',host);
-  const showSeries=()=>{
-    const filtered=series.filter(row=>(!view.model||row.model_key===view.model)&&(!view.month||row.month===view.month));
-    results.innerHTML=filtered.map((row,index)=>{
-      const changes=row.counts.up==null||row.counts.down==null?null:row.counts.up+row.counts.down;
-      const issues=row.issues.length+row.steps.filter(step=>step.issue).length;
-      const key=JSON.stringify([row.model_key,row.month,row.scope]);
-      return `<details class="adjustment-series" data-row="${index}" data-key="${esc(key)}"${view.expanded.has(key)?' open':''}><summary>
-        <strong>${esc(committeeModelName(row.model_key))} · ${esc(row.month)}</strong>
-        <span class="badge neutral">${esc(row.status)}</span>${issues?`<span class="badge warn">异常 ${issues}</span>`:''}
-        <span class="adjustment-totals">${esc(adjustmentScope[row.scope])} · 调整 ${fmt(changes)} 次${row.receipt!=null?` · 入库 ${fmt(row.receipt)} 台`:''}${row.net!=null?` · 净改善 ${adjustmentResult(row.net)} 台`:''}</span></summary>
-        <div>${view.expanded.has(key)?adjustmentSeriesDetail(row):''}</div></details>`;
-    }).join('')||'<div class="empty-state compact">暂无符合条件的车型记录</div>';
-    for(const detail of results.children){
-      if(detail.tagName!=='DETAILS')continue;
-      detail.ontoggle=()=>{
-        if(!detail.isConnected)return;
-        if(detail.open){
-          view.expanded.add(detail.dataset.key);
-          if(!detail.lastElementChild.hasChildNodes())detail.lastElementChild.innerHTML=adjustmentSeriesDetail(filtered[Number(detail.dataset.row)]);
-        }else view.expanded.delete(detail.dataset.key);
-      };
+  const switches=$$('[data-adjustment-metric]',host);
+  const showSeries=(keepPosition=false)=>{
+    const previous=keepPosition&&$('.adjustment-grid',results);
+    const totals=view.metric==='summary';
+    for(const button of switches)button.setAttribute('aria-pressed',String(button.dataset.adjustmentMetric===view.metric));
+    $('.adjustment-filters',host).hidden=totals;
+    $('.adjustment-note',host).hidden=!totals;
+    results.onclick=null;
+    if(totals){
+      results.innerHTML=adjustmentSummary(summary);
+      return;
     }
+    const filtered=series.filter(row=>(!view.model||row.model_key===view.model)&&(!view.month||row.month===view.month))
+      .sort((a,b)=>b.month.localeCompare(a.month)||order.get(a.model_key)-order.get(b.model_key));
+    const position=previous&&[previous.scrollLeft,previous.scrollTop];
+    results.innerHTML=adjustmentMatrix(filtered,view.metric);
+    const grid=$('.adjustment-grid',results);
+    if(position&&grid)grid.scrollTo(...position);
+    results.onclick=event=>{
+      const button=event.target.closest('[data-adjustment-row]');
+      if(!button)return;
+      const row=filtered[Number(button.dataset.adjustmentRow)];
+      openDialog(`<section class="adjustment-detail"><h2>${esc(committeeModelName(row.model_key))} · ${esc(row.month)}</h2>
+        <div class="adjustment-note">${esc(adjustmentScope[row.scope])} · ${esc(row.status)}${row.receipt!=null?` · 入库 ${fmt(row.receipt)} 台`:''}${row.net!=null?` · 净改善 ${adjustmentResult(row.net)} 台`:''}</div>
+        ${adjustmentSeriesDetail(row)}</section>`);
+    };
   };
+  for(const button of switches)button.onclick=()=>{view.metric=button.dataset.adjustmentMetric;showSeries(true);};
   $('#adjustment-model',host).onchange=e=>{view.model=e.target.value;showSeries();};
   $('#adjustment-month',host).onchange=e=>{view.month=e.target.value;showSeries();};
   showSeries();
