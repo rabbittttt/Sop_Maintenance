@@ -105,6 +105,21 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
             model_locks[normalize_generation(row.get("generation")), row["month"]].append(row)
     source_names = {source.get("id"): " / ".join(str(source[key]) for key in ("file", "sheet") if source.get(key))
                     for source in sales.get("sources", []) if isinstance(source, dict)}
+    # A by-month column in a later workbook represents the closed business
+    # month. Opening an old workbook again must not close its in-progress month.
+    meta = sales.get("meta") or {}
+    observed_month = min(captured[:7], (meta.get("observation_date") or captured)[:7])
+    for source in meta.get("source_files", []):
+        if source.get("modified_at"):
+            observed_month = min(observed_month, source["modified_at"][:7])
+
+    def unknown_lock_date(row, month):
+        if row.get("as_of"):
+            return False
+        if row.get("coverage_status") == "monthly_source_cutoff_unknown":
+            return month >= observed_month
+        return row.get("complete") is False
+
     targets, records = [], []
 
     def add(target, month, metric, value, reference, partial=False, as_of=None, *, unknown_cutoff=False, corrected_plan=False):
@@ -133,10 +148,12 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
         reference = "；".join(" ".join(filter(None, (source_names.get(row.get("source_id")), row.get("source_cell"))))
                              for row in (evidence or rows) if row.get("value") is not None).strip("；")
         partial = any(row.get("known_generations", 0) < row.get("total_generations", 0) for row in rows)
-        dates = {row.get("as_of") for row in rows}
-        cutoff = dates.pop() if len(dates) == 1 else None
-        unknown = len(dates) > 1 or any(row.get("complete") is False and not row.get("as_of")
-                                       or row.get("coverage_status") == "monthly_source_cutoff_unknown" for row in rows)
+        # Summary rows lose the source coverage flags. Check the contributing
+        # sheets too, without manufacturing an as_of date for version selection.
+        inputs = [r for r in (evidence or rows) if r.get("value") is not None]
+        dates = {row.get("as_of") for row in inputs}
+        cutoff = next(iter(dates)) if len(dates) == 1 else None
+        unknown = len(dates) > 1 or any(unknown_lock_date(row, month) for row in inputs)
         add(target, month, "locked_orders", sum(row["value"] for row in rows), reference or "SOP 锁单来源",
             partial, cutoff, unknown_cutoff=unknown)
 

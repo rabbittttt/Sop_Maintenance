@@ -38,7 +38,7 @@ export function difficultySummary(row, {showLag = true} = {}) {
 }
 
 export function lockDate(row) {
-  return row.cutoff ? '截至 ' + row.cutoff : row.latest ? '最新日量 ' + row.latest : '';
+  return row.cutoff ? '截至 ' + row.cutoff + ' 24:00' : row.latest ? '最新日量 ' + row.latest + ' 24:00' : '';
 }
 
 // Both views use the complete-day figures frozen with the batch. The monthly

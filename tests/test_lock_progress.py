@@ -162,6 +162,26 @@ class ProgressHTTPTest(unittest.TestCase):
             final, = self.fx.api(http, self.path + "?month=2026-06")["rows"]
             self.assertEqual((final["plan"], final["locked"], final["gap"], final["remaining_days"]), (3000, 2700, 300, 0))
 
+    def test_skipped_date_counts_zero_for_pace_and_workspace_without_extending_stale_tail(self):
+        self.now = datetime(2026, 5, 31, 23, 59, tzinfo=TZ)
+        days = series(date(2026, 6, 1), 20, 90)
+        del days[date(2026, 6, 15)]
+        self.publish({}, "initial")
+        with self.fx.running() as (http, store):
+            store.save_plans({"owner":"测试", "changes":[{"product_id":"max", "month":"2026-06",
+                              "sop":3000, "forecast":None, "revision":0}]})
+            self.now = datetime(2026, 6, 23, 8, tzinfo=TZ)
+            self.publish(days, "skipped-date")
+            store.record_sales()
+            store.ensure_daily_snapshots()
+            row, = self.fx.api(http, self.path)["rows"]
+            self.assertEqual((row["cutoff"], row["locked"], row["avg7"], row["lag_days"]),
+                             ("2026-06-20", 1710, 77.14, 2))
+            result = self.fx.api(http, "/workspace")["result"]
+            group = next(g for g in result["groups"] if g["period"] == "2026-06" and g["target_id"] == row["id"])
+            progress = group["plan_difficulty"]
+            self.assertEqual((progress["locked"], progress["remaining_days"], progress["required_daily"]), (1710, 10, 129))
+
     def test_unknown_month_cutoff_and_revised_day(self):
         with self.fx.running() as (_, store):
             progress = LockProgress(store)

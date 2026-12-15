@@ -204,7 +204,24 @@ class MonthEndTest(unittest.TestCase):
         self.service.ensure_weekly()
         self.assertNotIn("2026-11", self.service.weekly("latest")["months"])
 
-    def test_comparison_history_preserves_missing_cutoff_zero_and_cross_year_freeze(self):
+    def test_historical_month_table_closes_only_after_source_rollover(self):
+        row = self.sales["sales"][0]
+        row.update(coverage_status="monthly_source_cutoff_unknown", complete=False, value=0)
+        self.sales["meta"] = {"observation_date":"2026-12-01", "source_files":[{"modified_at":"2026-11-26T08:00:00+08:00"}]}
+        self.service.ensure_monthly()
+        def result():
+            self.path.write_text(json.dumps(self.sales), encoding="utf-8")
+            draft = self.service.monthly("2026-11")["result"]
+            return next(g for g in draft["groups"] if g["target_id"] == "a")
+        self.assertIsNone(result()["plan_difficulty"]["locked"])
+        self.sales["meta"]["source_files"] = []
+        closed = result()
+        self.assertNotIn("unknown_lock_cutoff", closed)
+        self.assertEqual((closed["plan_difficulty"]["locked"], closed["plan_difficulty"]["cutoff"]), (0, "2026-11-30"))
+        row.update(as_of="2026-11-20", value=9)
+        self.assertIsNone(result()["plan_difficulty"]["locked"])
+
+    def test_comparison_history_closes_past_month_and_preserves_zero_and_cross_year_freeze(self):
         self.sales["sales"].extend([
             {"product_id":"a", "month":"2024-03", "metric":"locked_orders", "value":36,
              "coverage_status":"monthly_source_cutoff_unknown", "complete":False},
@@ -221,7 +238,9 @@ class MonthEndTest(unittest.TestCase):
         old = cells["2024-03"]
         self.assertTrue(old["comparison_only"])
         self.assertIsNone(old["opening"]["snapshot_id"])
-        self.assertIsNone(old["plan_difficulty"]["locked"])
+        self.assertEqual(old["plan_difficulty"]["locked"], 36)
+        self.assertEqual(old["plan_difficulty"]["cutoff"], "2024-03-31")
+        self.assertNotIn("unknown_lock_cutoff", old)
         self.assertIsNone(old["plan_difficulty"]["plan"])
         jan = cells["2027-01"]
         self.assertEqual(jan["opening"]["cutoff"], "2026-12-31 24:00")

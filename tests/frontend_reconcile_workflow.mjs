@@ -232,7 +232,7 @@ const progressCells = () => Object.fromEntries(
   [...markup.matchAll(/rec-progress-value"[^>]*data-id="0:([^"]+)"[^>]*>(.*?)<\/button>/g)]
     .map(([,key,html]) => [key, html.replace(/<[^>]*>/g, '')]));
 assert.deepEqual(progressCells(), {
-  locked:'截至 2026-11-20 1,800 台', attainment:'60.0%', gap:'还差 1,200 台', remaining_days:'10 天',
+  locked:'截至 2026-11-20 24:00 1,800 台', attainment:'60.0%', gap:'还差 1,200 台', remaining_days:'10 天',
   required_daily:'120 台/天', avg7:'90 台/天', avg28:'95 台/天', projection:'2,700 – 2,750 台',
 });
 assert.doesNotMatch(markup, /rec-progress-value"[^>]*data-id="[12]:/, 'Future months have no daily progress.');
@@ -268,7 +268,7 @@ assert.equal(progressCells().projection, undefined);
 detail.result.groups[0].plan_difficulty = {...difficulty, cutoff:null, latest:'2026-11-20', locked:null,
   attainment:null, gap:null, required_daily:null, avg7:0, avg28:null, projection:[], reason:'缺少月初日量', history:null};
 await page.load();
-assert.deepEqual(progressCells(), {locked:'最新日量 2026-11-20 —', remaining_days:'10 天', avg7:'0 台/天'});
+assert.deepEqual(progressCells(), {locked:'最新日量 2026-11-20 24:00 —', remaining_days:'10 天', avg7:'0 台/天'});
 assert.match(markup, /缺少月初日量/);
 await change('result-month','2027-01');
 assert.doesNotMatch(markup, /2027-01/);
@@ -467,6 +467,7 @@ const alerts = [
   {id:'demand-alert',type:'demand_plan_deviation',title:'要货计划偏差过大',record_ids:['unmatched-stock']},
   {id:'forecast-alert',type:'forecast_bias_large',title:'月结预测偏差过大',record_ids:[]},
   {id:'supply-alert',type:'supply_actual_shortfall',title:'供应兑现缺口过大',record_ids:['record-0']},
+  {id:'missing-supply',type:'missing_data',title:'缺少供应计划',category:'missing',view:'supply',missing_metrics:['supply_plan'],record_ids:[]},
 ].map(item=>({...item,group_key:'model-nov',detail:'偏差 750 辆，基准 1000 辆。'}));
 detail.result.issues.push(...alerts);
 await click('show-issues');
@@ -487,7 +488,12 @@ assert.doesNotMatch(dialog,/data-rec-issue-record/);
 await click('result-filter','supply');
 assert.match(markup,/供应兑现缺口过大/);
 assert.doesNotMatch(markup,/计划量改动过大|要货计划偏差过大|月结预测偏差过大/);
+await change('issue-category', 'missing');
+assert.match(markup,/缺少供应计划.*>供应计划<\/th>/);
+assert.doesNotMatch(markup,/供应兑现缺口过大/);
+await change('issue-category', '');
 await click('result-filter','difficulty');
+assert.doesNotMatch(markup,/缺少供应计划/);
 assert.doesNotMatch(markup,/计划量改动过大|要货计划偏差过大|月结预测偏差过大|供应兑现缺口过大/);
 assert.match(markup, /全部异常.*业务风险.*待补数据.*数据质量.*本月计划达成风险.*锁单更新滞后.*零基准有差异/);
 await change('issue-category', 'missing');
@@ -596,7 +602,7 @@ assert.match(dialog,/2026-10-31 24:00.*自动快照 #10/);
 await click('result-filter','forecast');
 assert.match(markup, /上月末 24:00 冻结预测.*预测冻结 2026-11-30 24:00.*本月未结.*>2100<.*>2000<.*>300</);
 await click('cell', '0:official_forecast_bias');
-assert.match(dialog, /上月末冻结时点 2026-10-31 24:00.*锁单截至 2026-11-30/);
+assert.match(dialog, /上月末冻结时点 2026-10-31 24:00.*锁单截至 2026-11-30 24:00/);
 assert.doesNotMatch(markup,/2027-01|>2222<|>3333<|月前周报/);
 await click('result-filter','change');
 assert.match(markup, /2027-01.*>912</);
@@ -622,8 +628,8 @@ assert.equal(occurrences('滞后 3 天'), 1);
 another.plan_difficulty = {...historic.plan_difficulty, cutoff:'2026-11-29'};
 await page.load();
 assert.doesNotMatch(markup, /锁单截至 2026-11-(29|30)/);
-assert.match(markup, /class="rec-lock-date">截至 2026-11-30</);
-assert.match(markup, /class="rec-lock-date">截至 2026-11-29</);
+assert.match(markup, /class="rec-lock-date">截至 2026-11-30 24:00</);
+assert.match(markup, /class="rec-lock-date">截至 2026-11-29 24:00</);
 for (const tab of ['change','difficulty','forecast','supply']) {
   await click('result-filter',tab);
   assert.equal(occurrences('本次取数 2026-12-02 08:15:30（北京时间）'), 1);

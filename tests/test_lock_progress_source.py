@@ -72,6 +72,19 @@ class LockProgressSourceTest(unittest.TestCase):
         self.assertFalse(duplicate["daily"])
         self.assertIn("重复", duplicate["reason"])
 
+    def test_skipped_dates_are_zero_within_each_sheet_but_today_and_late_tail_are_not(self):
+        leap_day = date(2024, 2, 29)
+        result = target_row({MODEL: published_days({"2024-02-28": 5, "2024-03-01": 6})}, MODEL,
+                            today=date(2024, 3, 4))
+        self.assertEqual(result["daily"], {date(2024, 2, 28): 5, leap_day: 0, date(2024, 3, 1): 6})
+        self.assertIn(leap_day, result["covered_dates"])
+        sheets = {MODEL: published_days({"2026-04-18": 5, "2026-04-20": 8, "2026-04-21": 990}),
+                  MODEL + " BETA": published_days({"2026-04-18": 2, "2026-04-19": 4, "2026-04-21": 99})}
+        self.assertEqual(target_row(sheets, MODEL)["daily"],
+                         {date(2026,4,18):7, date(2026,4,19):4, date(2026,4,20):8})
+        sheets[MODEL]["tables"]["day"]["daily_locks"]["2026-04-19"] = None
+        self.assertNotIn(date(2026,4,19), target_row(sheets, MODEL)["daily"])
+
     def test_summary_requires_all_distinct_contributors_for_the_same_date(self):
         member = "智界 S7 2026款"
         beta = MODEL + " BETA"

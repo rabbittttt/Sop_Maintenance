@@ -53,11 +53,41 @@ class PlanningAlertsTest(unittest.TestCase):
         checks = run()
         self.assertEqual({i["type"] for i in checks}, {"source_date_gap","missing_data"})
         self.assertEqual(len({i["id"] for i in checks}), len(checks))
-        self.assertEqual({i["view"] for i in checks if i["category"] == "missing"}, {"change","difficulty"})
+        self.assertEqual({i["view"] for i in checks if i["category"] == "missing"}, {"change","difficulty","supply"})
         target["active_months"] = []
         self.assertEqual([i["type"] for i in run()], ["source_date_gap"])
         g["alert_inputs"]["demand_plan"]["dates"] = ["2026-10-20"]
         self.assertFalse(run())
+
+    def test_supply_missing_by_month_and_scope_without_turning_zero_into_missing(self):
+        def missing(*rows, period="2026-11", comparison_only=False):
+            result = reconcile([dict(r, period=period) for r in rows], as_of="2026-11-15")
+            group, = result["groups"]
+            group["comparison_only"] = comparison_only
+            target = {"id":group["target_id"], "level":"model"}
+            for _ in range(2):
+                add_planning_alerts(result, DEFAULT_ALERT_THRESHOLDS, "2026-11", targets=[target])
+            alerts = [i for i in result["issues"] if i.get("view") == "supply" and i.get("category") == "missing"]
+            self.assertLessEqual(len(alerts), 1)
+            return alerts[0]["missing_metrics"] if alerts else []
+
+        sop = record("sop", "sop_plan", 80)
+        plan = record("plan", "supply_plan", 0)
+        actual = record("actual", "supply_actual", 0)
+        self.assertEqual(missing(sop), ["supply_plan"])
+        self.assertEqual(missing(sop, period="2026-12"), ["supply_plan"])
+        self.assertFalse(missing(sop, plan))
+        self.assertFalse(missing(sop, {**plan, "quantity":100}, period="2026-12"))
+        self.assertEqual(missing(sop, period="2026-10"), ["supply_plan", "supply_actual"])
+        self.assertEqual(missing(sop, actual, period="2026-10"), ["supply_plan"])
+        self.assertEqual(missing(sop, plan, period="2026-10"), ["supply_actual"])
+        self.assertEqual(missing(sop, plan, {**actual, "as_of":"2026-10-20"}, period="2026-10"), ["supply_actual"])
+        self.assertFalse(missing(sop, plan, actual, period="2026-10"))
+        self.assertFalse(missing(sop, plan, {**actual, "as_of":"2026-11-02"}, period="2026-10"))
+        self.assertFalse(missing(sop, period="2026-10", comparison_only=True))
+        self.assertFalse(missing({**sop, "quantity":0}))
+        self.assertFalse(missing(sop, plan, record("other", "supply_plan", 12, source_id="other")))
+        self.assertEqual(missing({**plan, "quantity":100, "location":"北库"}, period="2026-10"), ["supply_actual"])
 
     def test_same_direction_requires_three_consecutive_comparable_months(self):
         months = ["2026-10","2026-11","2026-12"]

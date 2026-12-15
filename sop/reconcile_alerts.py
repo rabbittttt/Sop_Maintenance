@@ -279,9 +279,33 @@ def _quality(group, past):
         yield _issue(group, "source_date_gap", "资料日期相差超过 31 天", details, view=view, category="quality")
 
 
+def _missing_supply(group, past):
+    """Only regular reconciliation months have a supply side to maintain."""
+    if group.get("comparison_only"):
+        return
+    inputs, values = group.get("alert_inputs", {}), group["values"]
+    missing = {}
+    if "supply_plan" not in group["conflicts"] and values.get("supply_plan") is None:
+        missing["supply_plan"] = "供应计划"
+    if past and "supply_actual" not in group["conflicts"]:
+        if values.get("supply_actual") is None:
+            missing["supply_actual"] = "实际供应量"
+        elif inputs.get("supply_actual") and not _settled(inputs["supply_actual"], group["period"]):
+            missing["supply_actual"] = "月结实际供应量"
+    if missing:
+        title = "缺少" + "、".join(missing.values())
+        details = []
+        if "supply_plan" in missing:
+            details.append("截至取数日没有已确认的供应计划")
+        if "supply_actual" in missing:
+            details.append("业务月已结束，缺少覆盖至月末的实际供应量")
+        yield {**_issue(group, "missing_data", title, details, view="supply", category="missing"),
+               "missing_metrics": list(missing)}
+
+
 def _missing(group, target, current_month, today):
     period = group["period"]
-    if group["location"] or not target or period not in target.get("active_months", [period]):
+    if not target or period not in target.get("active_months", [period]):
         return
     opening = group.get("opening", {})
     live, frozen = group["values"], opening.get("values", {})
@@ -290,7 +314,10 @@ def _missing(group, target, current_month, today):
     if target["level"] != "version":
         keys["demand_plan"] = "官方预测"
     # Avoid alerts for retired models, empty months and all-zero placeholders.
-    if not (any(values.get(k) for k in (*keys, "locked_orders") for values in (live, frozen)) or row.get("locked")):
+    active = any(values.get(k) for k in (*keys, "locked_orders") for values in (live, frozen)) or row.get("locked")
+    if active or any(live.get(k) for k in ("supply_plan", "supply_actual", "inbound_actual")):
+        yield from _missing_supply(group, period < current_month)
+    if not active or group["location"]:
         return
     missing = {}
     if period >= current_month:

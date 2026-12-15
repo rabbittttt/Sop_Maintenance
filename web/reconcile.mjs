@@ -1,6 +1,6 @@
 import {
   difficultyLabel, difficultySummary, difficultyDialog, difficultyMetrics, difficultyValue, lockDate,
-} from './lock-progress.mjs?v=source-time-1';
+} from './lock-progress.mjs?v=supply-lock-1';
 
 const ROOT = '/api/reconcile';
 const PAGE_SIZE = 100;
@@ -388,10 +388,11 @@ export function createReconcilePage({
         continue;
       }
       if (frozen && key === 'locked_orders') {
-        defs.push({key, label:labels[key], actual:true, basis:'未结月从月初累计至最近完整日，不含取数当天。已结月取月结量或完整日量合计',
+        defs.push({key, label:labels[key], actual:true, basis:'本月累计至最近完整日，不含取数当天。日表覆盖区间内跳过的日期按 0 台计。历史月取月末 24:00 的月表总量或完整日量合计',
           value:group => group.plan_difficulty?.locked,
           note:group => group.plan_difficulty?.locked != null ? lockDate(group.plan_difficulty) :
-            group.conflicts?.includes(key) ? '锁单冲突' : group.unknown_lock_cutoff ? '锁单截止日未明' :
+            group.conflicts?.includes(key) ? '锁单冲突' : group.unknown_lock_cutoff ?
+              (isMonthly() || group.period < comparisonMonth() ? '月表未确认月结' : '缺少完整日量') :
             group.opening?.reason === '冻结量未分库区' ? '库区范围不一致' : '暂无完整锁单'});
         continue;
       }
@@ -457,7 +458,8 @@ export function createReconcilePage({
     });
     const chips = issues => issues.map(issue => action('issue', issue.title,
       {id:issue.id, title:issue.detail, cls:'rec-chip ' + severity(issue)})).join('');
-    const filled = (def, group) => def.value(group) != null || !!def.badge?.(group) || !!def.note?.(group);
+    const filled = (def, group) => def.value(group) != null || !!def.badge?.(group) || !!def.note?.(group) ||
+      byGroup.get(group.key)?.some(issue => issue.missing_metrics?.includes(def.key));
     const visibleBlocks = visiblePage(blocks);
     const columnNotes = new Map();
     if (comparesLocks()) {
@@ -523,7 +525,7 @@ export function createReconcilePage({
       return '<td class="rec-number' + tone + (value == null && !badge ? ' rec-blank' : '') + '"><button type="button" class="rec-cell' +
         (note && !explicit ? ' has-note' : '') + '" data-rec="cell" data-id="' + index + ':' + esc(def.key) + '" aria-label="' + esc(label) + '"' +
         (hint ? ' title="' + esc(hint) + '"' : '') + '>' +
-        (def.actual && inlineNote ? '<small class="rec-lock-date">' + esc(note) + '</small> ' : '') + (badge || esc(text)) + '</button></td>';
+        (def.actual && inlineNote && value != null ? '<small class="rec-lock-date">' + esc(note) + '</small> ' : '') + (badge || esc(text)) + '</button></td>';
     }
     const visibleMetrics = new Set();
     const body = visibleBlocks.map(block => {
@@ -1127,10 +1129,10 @@ export function createReconcilePage({
       const lines = [
         !def.actual && basis?.cutoff && '上月末冻结时点 ' + basis.cutoff,
         !def.actual && basis?.snapshot_id && 'SOP 自动快照 #' + basis.snapshot_id,
-        forecast?.locked_orders != null && row?.cutoff && '锁单截至 ' + row.cutoff,
+        forecast?.locked_orders != null && row?.cutoff && '锁单' + lockDate(row),
         def.actual && row?.lock_source, def.actual && row?.reason,
-        def.actual && group.unknown_lock_cutoff && group.values?.locked_orders != null &&
-          '来源月表 ' + fmt(group.values.locked_orders) + ' 台 · 截止日未明',
+        def.actual && row?.locked == null && group.unknown_lock_cutoff && group.values?.locked_orders != null &&
+          '来源月表 ' + fmt(group.values.locked_orders) + ' 台 · 未确认完整统计周期',
         def.formula && group.calculated?.[key] == null && def.label + ' = ' + def.formula.replace(forecastPrefix(detail.formulas[key]), ''),
       ].filter(Boolean);
       sections.push(...lines.map(text => '<p>' + esc(text) + '</p>'));

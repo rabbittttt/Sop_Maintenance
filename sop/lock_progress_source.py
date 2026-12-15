@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 
 from .source_rules import normalize_generation
 
@@ -22,11 +22,21 @@ def _observations(table, today):
             day = date.fromisoformat(key)
         except (ValueError, TypeError):
             continue
-        if day >= today:
+        if day > today:
             continue
         valid = (not isinstance(quantity, bool) and isinstance(quantity, (int, float))
                  and 0 <= quantity <= 10**12 and quantity == int(quantity))
         values[day] = int(quantity) if valid else None
+    # The lock feed skips dates with no orders. Fill only inside this
+    # published sheet, before matching contributors or replaying a vintage.
+    # An explicit invalid cell remains unknown and an old feed stays stale.
+    observed = [day for day, count in values.items() if count is not None]
+    if observed:
+        first, last = min(observed), max(observed)
+        for offset in range(1, (last - first).days):
+            values.setdefault(first + timedelta(days=offset), 0)
+    # Today's column can bound a preceding gap but its own count is still open.
+    values.pop(today, None)
     return values, "" if values else "日表暂无已结束日期"
 
 
