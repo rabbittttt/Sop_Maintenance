@@ -80,8 +80,8 @@ function matchScoreTable({months,rows}) {
   return `<table class="match-table match-scores" aria-label="${matchYear}年${scoring?'计划匹配率':'实际入库量（辆）'}">${matchHeader(months,false)}<tbody>${body}</tbody></table>`;
 }
 
-function bindMatchOverview(host,report) {
-  const scroller = $('.match-scroll',host), collapsed = new Set();
+function bindMatchReport(host,report) {
+  const scroller = $('.match-scroll',host), meta = $('.sheet-meta',host), collapsed = new Set();
   const total = report.rows.find(row=>row.kind==='total');
   const syncGroups = ()=>{
     const all = $('[data-match-all]',host);
@@ -91,9 +91,15 @@ function bindMatchOverview(host,report) {
     for (const tr of $$('.match-model',host)) tr.hidden = collapsed.has(tr.dataset.brand);
   };
   const redraw = ()=>{
-    const sum = matchSummary(total);
-    $('.sheet-meta',host).innerHTML = `<span>${sum.label} <strong>${sum.value}${sum.unit||''}</strong></span><span>${sum.note}</span>`;
     for (const btn of $$('[data-match-metric]',host)) btn.setAttribute('aria-pressed',btn.dataset.matchMetric===matchMetric);
+    if (matchMetric === 'weeks') {
+      meta.innerHTML = `<span class="match-scope">${esc(model||brand||'全部品牌')}</span><span>单位（辆）</span>
+        <span class="match-key">14 周计分区间</span>`;
+      scroller.innerHTML = matchWeekTable(report);
+      return;
+    }
+    const sum = matchSummary(total);
+    meta.innerHTML = `<span>${sum.label} <strong>${sum.value}${sum.unit||''}</strong></span><span>${sum.note}</span>`;
     scroller.innerHTML = matchScoreTable(report);
     syncGroups();
   };
@@ -134,8 +140,7 @@ function matchWeekTable(report) {
     return `<tr><th scope="row" class="match-first match-second" title="截至 ${day} 24:00">${matchMonday(day)}</th>
       ${cells}<td class="match-sum">${fmt(matchQuantityTotal(week.plans))}</td><td class="match-sources">${sources || '—'}</td></tr>`;
   }).join('');
-  return `<div class="table-scroll match-scroll" tabindex="0" aria-label="周度计委确认量">
-    <table class="match-table match-weeks" aria-label="${matchYear}年周度计委确认量">${matchHeader(months,true)}<tbody>${body}</tbody></table></div>`;
+  return `<table class="match-table match-weeks" aria-label="${matchYear}年周度计委确认量（辆）">${matchHeader(months,true)}<tbody>${body}</tbody></table>`;
 }
 
 function matchDecisionButton(id) {
@@ -192,20 +197,16 @@ async function matchingPage() {
     <div class="toolbar plan-actions">${button(planToolIcon('export')+'导出年度报表','export-match-year','small',empty?'disabled':'')}${button(planToolIcon('edit')+'维护入库实绩','edit-receipts','primary small')}</div>`;
   host.innerHTML = pageHeading('matching') + (empty
     ? '<section class="card empty-state">该年度暂无适用车型</section>'
-    : `<section class="card match-report match-overview" aria-label="年度车型汇总">
+    : `<section class="card match-report" aria-label="计划匹配率年报">
         <div class="panel-head">
           <div role="group" aria-label="年度指标" class="segmented">
             <button type="button" data-match-metric="scores">计划匹配率</button>
             <button type="button" data-match-metric="actuals">实际入库量</button>
+            <button type="button" data-match-metric="weeks">周度计委确认量</button>
           </div>
           <div class="sheet-meta" aria-live="polite"></div>
         </div>
-        <div class="table-scroll match-scroll" tabindex="0" aria-label="年度车型汇总"></div>
-      </section>
-      <section class="card match-report">
-        <div class="panel-head"><h2>周度计委确认量（辆）<span class="match-scope">${esc(model||brand||'全部品牌')}</span></h2>
-          <span class="match-key">14 周计分区间</span></div>
-        ${matchWeekTable(report)}
+        <div class="table-scroll match-scroll" tabindex="0" aria-label="年度报表"></div>
       </section>`);
   for (const control of $$('[data-year-step]',tools)) control.onclick = async ()=>{
     matchYear = String(Number(matchYear)+Number(control.dataset.yearStep));
@@ -213,7 +214,7 @@ async function matchingPage() {
     if (page === 'matching') $(`[data-year-step="${control.dataset.yearStep}"]`)?.focus({preventScroll:true});
   };
   $('[data-action="export-match-year"]',tools).onclick = ()=>exportMatchingYear(report);
-  if (!empty) bindMatchOverview($('.match-overview',host),report);
+  if (!empty) bindMatchReport($('.match-report',host),report);
 }
 
 function matchChart({rows,actual}) {

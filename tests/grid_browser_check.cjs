@@ -160,6 +160,7 @@ async function checkModuleControls(page) {
   assert.equal(matchScope.get('year'),'2026');
   assert.equal(matchScope.has('month'),false);
   await page.locator('.match-scores').waitFor();
+  await page.locator('[data-match-metric="weeks"]').click();
   assert.equal(await page.locator('.match-scope').innerText(),'R7 2026款');
   await model.fill('Pro');
   assert.equal(await scope.locator('#scope-model-list').getByRole('option').count(),0);
@@ -229,6 +230,8 @@ async function checkAnnualMatching(page) {
     await page.setViewportSize({width,height:812});
     const scores=page.locator('.match-scores'), weeks=page.locator('.match-weeks');
     await scores.waitFor();
+    assert.equal(await weeks.count(),0);
+    assert.equal(await page.locator('.match-key').count(),0);
     assert.equal(await page.locator('main input[type="month"]').count(),0);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     assert.deepEqual(await scores.locator('thead th').allTextContents(),
@@ -241,13 +244,25 @@ async function checkAnnualMatching(page) {
     assert.equal(await toggle.getAttribute('aria-expanded'),'false');
     assert.equal(await modelRow.isVisible(),false);
     await page.locator('[data-match-metric="actuals"]').click();
+    assert.equal(await weeks.count(),0);
     assert.equal(await modelRow.isVisible(),false);
     assert.equal(await scores.locator('.match-model[data-brand="智界"]').isVisible(),true);
     assert.deepEqual((await scores.locator('.match-total [data-month]').allTextContents()).slice(0,3),['0','95','—']);
     assert.equal(await scores.locator('.match-total .match-sum').innerText(),'95');
-    await toggle.click();
-    assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+    const weekly=page.getByRole('button',{name:'周度计委确认量',exact:true});
+    await weekly.click();
+    assert.equal(await weekly.getAttribute('aria-pressed'),'true');
+    assert.equal(await scores.count(),0);
+    assert.equal(await page.locator('.match-scroll').count(),1);
+    assert.equal(await page.locator('.match-key').innerText(),'14 周计分区间');
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.equal(await weeks.locator('tbody .match-second').first().innerText(),'2025/09/29');
+    assert.equal(await weeks.locator('td.match-window').count(),12*14);
+    assert.equal(await weeks.locator('tr').nth(1).locator('[data-match-decision="7"]').count(),1);
     await page.locator('[data-match-metric="scores"]').click();
+    assert.equal(await weeks.count(),0);
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    await toggle.click();
     assert.equal(await modelRow.isVisible(),true);
     const all=scores.locator('[data-match-all]');
     await all.click();
@@ -256,17 +271,16 @@ async function checkAnnualMatching(page) {
     await all.click();
     assert.equal(await scores.locator('.match-model:visible').count(),2);
     assert.equal(await scores.locator('.match-total .match-sum').innerText(),'47.5%');
-    assert.equal(await weeks.locator('tbody .match-second').first().innerText(),'2025/09/29');
-    assert.equal(await weeks.locator('td.match-window').count(),12*14);
-    assert.equal(await weeks.locator('tr').nth(1).locator('[data-match-decision="7"]').count(),1);
+    await weekly.click();
     if(width===390)await page.locator('#tools-btn').click();
     await page.getByRole('button',{name:'下一年'}).click();
     await page.getByText('2027年',{exact:true}).waitFor();
     assert.equal(await page.locator('[data-action="export-match-year"]').isDisabled(),true);
     await page.getByRole('button',{name:'上一年'}).click();
-    await scores.waitFor();
+    await weeks.waitFor();
     if(width===390)await page.keyboard.press('Escape');
     if(width===1440)assert.match(await download('[data-action="export-match-year"]'),/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29/);
+    await page.locator('[data-match-metric="scores"]').click();
     for(const [kind,model] of [['brand',''],['model','S9 2026款']]) {
       const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
       await scores.locator('.match-'+kind+'[data-brand="享界"] [data-month="2026-02"]').click();
@@ -315,7 +329,9 @@ async function checkLegacyMatching(page,state) {
   assert.equal(await page.locator('.match-total [data-month="2026-02"]').innerText(),'0.0%');
   assert.equal(await page.locator('.match-total [data-month="2026-03"]').innerText(),'—');
   assert.equal(await page.locator('.match-total .match-sum').innerText(),'47.5%');
+  await page.locator('[data-match-metric="weeks"]').click();
   assert.equal(await page.locator('.match-weeks tbody tr').first().locator('td').first().innerText(),'100');
+  await page.locator('[data-match-metric="scores"]').click();
   const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
   await page.locator('.match-model [data-month="2026-01"]').click();
   assert.deepEqual(Object.fromEntries(new URL((await request).url()).searchParams),{month,brand,model});
@@ -338,6 +354,7 @@ async function checkStickyHeaders(page, state) {
     await page.setViewportSize({width,height:760});
     for(const [key,selector] of [['matching','.match-weeks'],['planning','.plan-table'],['option-split','.option-sheet .plan-table']]) {
       await page.locator('[data-page="'+key+'"]').click();
+      if(key==='matching')await page.locator('[data-match-metric="weeks"]').click();
       const table=page.locator('#app '+selector).first();
       await table.waitFor();
       const result=await table.evaluate(async table=>{
