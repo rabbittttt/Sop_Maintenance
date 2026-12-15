@@ -30,11 +30,11 @@ function difficulty(row) {
   return '较近 ' + period + ' 天需提速 ' + percent(row.required_daily / recent - 1);
 }
 
-export function difficultySummary(row) {
+export function difficultySummary(row, {showLag = true} = {}) {
   let text = difficulty(row);
   if (row.plan > 0 && row.gap != null && (!row.remaining_days || row.gap <= 0)) text = gapText(row);
   else if (row.required_daily > 0) text = '需 ' + number(row.required_daily) + ' 台/天 · ' + text;
-  return (text || '数据不足') + (row.lag_days > 0 ? ' · 滞后 ' + row.lag_days + ' 天' : '');
+  return (text || '数据不足') + (showLag && row.lag_days > 0 ? ' · 滞后 ' + row.lag_days + ' 天' : '');
 }
 
 export function lockDate(row) {

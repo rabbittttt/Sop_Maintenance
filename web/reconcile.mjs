@@ -1,6 +1,6 @@
 import {
   difficultyLabel, difficultySummary, difficultyDialog, difficultyMetrics, difficultyValue, lockDate,
-} from './lock-progress.mjs?v=month-opening-1';
+} from './lock-progress.mjs?v=basis-once-1';
 
 const ROOT = '/api/reconcile';
 const PAGE_SIZE = 100;
@@ -32,7 +32,7 @@ const basisLabels = {
   locked_orders:'对账时采纳的锁单量', supply_plan:'供应计划 · 最新确认版', supply_actual:'当月已确认供应',
   inbound_actual:'入库实绩 · 已确认', monthly_stock:'月末 24:00 结存',
   plan_difficulty:'所需日均对比近期日均 · 月结差额', locked:'月初至完整截至日',
-  attainment:'累计锁单 ÷ 计划量', gap:'计划量 − 累计锁单', remaining_days:'截至日次日至月末',
+  gap:'计划量 − 累计锁单', remaining_days:'截至日次日至月末',
   required_daily:'未达量 ÷ 剩余天数', avg7:'近 7 天锁单 ÷ 7', avg28:'近 28 天锁单 ÷ 28',
   projection:'近 7 天与 28 天日均外推',
 };
@@ -342,7 +342,7 @@ export function createReconcilePage({
       const basis = group.forecast_basis?.[key];
       if (group.opening) {
         if (group.period === comparisonMonth() && !isMonthly()) return '本月未结';
-        if (basis?.forecast == null) return '缺少冻结预测';
+        if (basis?.forecast == null) return group.opening.reason || '缺少冻结预测';
         if (basis.locked_orders == null) return '月末锁单未确认';
         return '冻结预测 ' + fmt(basis.forecast) + ' 台 − 月结锁单 ' + fmt(basis.locked_orders) + ' 台';
       }
@@ -437,50 +437,70 @@ export function createReconcilePage({
     const chips = issues => issues.map(issue => action('issue', issue.title,
       {id:issue.id, title:issue.detail, cls:'rec-chip ' + severity(issue)})).join('');
     const filled = (def, group) => def.value(group) != null || !!def.badge?.(group) || !!def.note?.(group);
+    const visibleBlocks = visiblePage(blocks);
+    const columnNotes = new Map();
+    if (comparesLocks()) {
+      const lock = defs.find(def => def.actual || def.key === 'locked');
+      const opening = defs.filter(def => def.opening);
+      const forecasts = defs.filter(def => forecastResults.includes(def.key));
+      for (const period of periods) {
+        const column = visibleBlocks.map(block => matched[block.cells.get(period)]?.group).filter(Boolean);
+        if (!column.length) continue;
+        const notes = new Set();
+        // Only move a note into the heading when it applies across the visible column.
+        function share(lines) {
+          const note = lines[0]?.note(column[0]);
+          if (note && column.every(group => lines.every(line => line.note(group) === note))) notes.add(note);
+        }
+        if (lock && (frozen || column.length > 1)) share([lock]);
+        const lag = column[0].plan_difficulty?.lag_days;
+        const sharedLag = showDifficulty && notes.size > 0 && lag > 0 &&
+          column.every(group => group.plan_difficulty?.lag_days === lag);
+        if (sharedLag) notes.add('滞后 ' + lag + ' 天');
+        if (frozen) {
+          share(opening);
+          if (column.every(group => forecasts.every(line => line.value(group) == null))) share(forecasts);
+        }
+        columnNotes.set(period, {notes, sharedLag});
+      }
+    }
     function valueCell(def, index, blockLabel, period) {
       if (index === undefined) return '<td class="rec-void"></td>';
       const group = matched[index].group, value = def.value(group);
+      const {notes, sharedLag} = columnNotes.get(period) || {};
       if (def.key === 'plan_difficulty') {
         if (!value) {
           const missing = selectedReport !== 'workspace' && group.period <= (detail.created_at || '').slice(0,7);
           return '<td class="rec-number rec-difficulty-empty">' + (missing ? '未留存' : '—') + '</td>';
         }
         const basis = !group.opening && value.plan != null && value.plan !== group.values?.sop_plan ? '正式计划 ' + fmt(value.plan) + ' 台 · ' : '';
-        const summary = basis + difficultySummary(value);
+        const summary = basis + difficultySummary(value, {showLag:!sharedLag});
         return '<td class="rec-number"><button type="button" class="rec-cell rec-difficulty" data-rec="cell" data-id="' +
           index + ':plan_difficulty" aria-label="' + esc([blockLabel, period, difficultyLabel, summary].join(' ')) + '">' +
-          esc(summary) + '</button></td>';
+          (notes?.has(summary) ? '—' : esc(summary)) + '</button></td>';
       }
       const badge = def.badge?.(group) || '', note = def.note?.(group) || '';
+      const inlineNote = note && !notes?.has(note);
       if (def.progress) {
         if (value == null && !note) return '<td class="rec-number rec-difficulty-empty">—</td>';
         const unit = value != null ? def.unit : '';
         const label = [blockLabel, period, def.label, note, value ?? '—', unit].filter(Boolean).join(' ');
         return '<td class="rec-number"><button type="button" class="rec-cell rec-progress-value" data-rec="cell" data-id="' +
           index + ':' + def.key + '" aria-label="' + esc(label) + '">' +
-          (note ? '<small class="rec-lock-date">' + esc(note) + '</small> ' : '') + esc(value ?? '—') +
+          (inlineNote ? '<small class="rec-lock-date">' + esc(note) + '</small> ' : '') + esc(value ?? '—') +
           (unit ? ' <small>' + unit + '</small>' : '') + '</button></td>';
       }
       const explicit = def.opening || def.actual || (frozen && forecastResults.includes(def.key));
-      const text = explicit && value == null && note ? note : def.signed && value > 0 ? '+' + fmt(value) : fmt(value);
+      const text = explicit && value == null && inlineNote ? note : def.signed && value > 0 ? '+' + fmt(value) : fmt(value);
       const tone = def.signed ? (value > 0 ? ' rec-delta-up' : value < 0 ? ' rec-delta-down' : value === 0 ? ' rec-delta-flat' : '') :
         def.tone?.(group) || '';
-      const label = [blockLabel, period, def.label, badge ? '冲突' : text, note].filter(Boolean).join(' ');
+      const label = [blockLabel, period, def.label, badge ? '冲突' : text, text !== note && note].filter(Boolean).join(' ');
       return '<td class="rec-number' + tone + (value == null && !badge ? ' rec-blank' : '') + '"><button type="button" class="rec-cell' +
         (note && !explicit ? ' has-note' : '') + '" data-rec="cell" data-id="' + index + ':' + esc(def.key) + '" aria-label="' + esc(label) + '"' +
         (note ? ' title="' + esc(note) + '"' : '') + '>' +
-        (def.actual && value != null ? '<small class="rec-lock-date">' + esc(note) + '</small> ' : '') + (badge || esc(text)) + '</button></td>';
+        (def.actual && inlineNote ? '<small class="rec-lock-date">' + esc(note) + '</small> ' : '') + (badge || esc(text)) + '</button></td>';
     }
-    function lineBasis(line) {
-      if (line.issue) return '';
-      if (line.change) return '本次 SOP − 对应计委结论';
-      if (forecastResults.includes(line.key)) {
-        const source = line.key === 'official_forecast_bias' ? '官方' : '代表';
-        return source + (frozen ? '冻结预测' : '周报预测') + ' − 月结锁单';
-      }
-      return line.basis || basisLabels[line.key] || line.formula || '对账时已确认的月度资料';
-    }
-    const visibleBlocks = visiblePage(blocks);
+    const visibleMetrics = new Set();
     const body = visibleBlocks.map(block => {
       const indexes = periods.map(period => block.cells.get(period));
       const hasIssues = indexes.some(index => index !== undefined && matched[index].issues.length);
@@ -488,14 +508,14 @@ export function createReconcilePage({
       let rows = defs.filter(def => (!def.progress || hasProgress) &&
         (def.formula || showEmpty || indexes.some(index => index !== undefined && filled(def, matched[index].group))));
       if (!rows.length) rows = defs.slice(0, 1);
+      for (const row of rows) visibleMetrics.add(row);
       const lines = [...(hasIssues ? [{issue:true, label:'异常'}] : []), ...rows];
       const location = block.location && block.location !== '全部仓库' ? '<small>' + esc(block.location) + '</small>' : '';
       return '<tbody class="rec-block' + (hasIssues ? ' has-issues' : '') + '">' + lines.map((line, row) => '<tr' +
         (line.issue ? ' class="rec-issue-row"' : line.derived ? ' class="rec-derived"' : '') + '>' +
         (row ? '' : '<th scope="rowgroup" rowspan="' + lines.length + '" class="rec-col-model">' + esc(block.label) + location + '</th>') +
         '<th scope="row" class="rec-col-metric"' + (line.formula ? ' title="' + esc(line.key === 'plan_difficulty' ? line.formula : line.label + ' = ' + line.formula) + '"' : '') + '>' +
-        esc(line.label) + (line.formula ? '<span class="rec-tag">计算</span>' : '') +
-        (line.issue ? '' : '<small class="rec-basis">' + esc(lineBasis(line)) + '</small>') + '</th>' +
+        esc(line.label) + '</th>' +
         indexes.map((index, column) => line.issue
           ? '<td class="rec-issue-cell">' + (index === undefined ? '' : chips(matched[index].issues)) + '</td>'
           : valueCell(line, index, block.label, periods[column])).join('') + '</tr>').join('') + '</tbody>';
@@ -504,13 +524,31 @@ export function createReconcilePage({
       orphans.map(({group, issues}) => '<div class="rec-orphan">' + chips(issues) + '<span>' +
         esc([byTarget.get(group.target_id) || group.model, group.period, group.location].filter(value => value && value !== '—').join(' · ')) +
         '</span></div>').join('') + '</div>' : '';
+    const basis = new Map();
+    let formula = '';
+    for (const line of visibleMetrics) {
+      if (line.change) formula = '计划量改动 = 本次 SOP 计划量 − 对应计委结论';
+      else if (forecastResults.includes(line.key)) formula = '销量预测偏差 = ' + (frozen ? '冻结预测' : '月前周报预测') + ' − 月结锁单量';
+      else if (line.key === 'supply_gap') formula = line.label + ' = ' + line.formula;
+      else if (line.key === 'attainment') formula = '达成率 = 累计锁单 ÷ ' + (frozen ? '冻结计划量' : '正式计划量');
+      else {
+        const text = line.basis || basisLabels[line.key] || line.formula || '对账时已确认的月度资料';
+        if (!basis.has(text)) basis.set(text, []);
+        basis.get(text).push(line.label);
+      }
+    }
+    const legend = '<details class="rec-basis"><summary>取数口径<span>' + esc(formula) + '</span></summary><dl>' +
+      [...basis].map(([text, names]) => '<dt>' + esc(names.join('、')) + '</dt><dd>' + esc(text) + '</dd>').join('') +
+      '</dl></details>';
     const cutoffs = new Map(groups.filter(g => frozen && g.opening).map(g => [g.period, '冻结 ' + g.opening.cutoff]));
-    const head = '<thead><tr><th scope="col" class="rec-col-model">车型</th><th scope="col" class="rec-col-metric">指标与口径</th>' +
+    const head = '<thead><tr><th scope="col" class="rec-col-model">车型</th><th scope="col" class="rec-col-metric">指标</th>' +
       periods.map(period => '<th scope="col" class="rec-col-period' + (period.slice(0, 7) === currentMonth ? ' is-current' : '') + '">' +
         esc(period) + (cutoffs.has(period) || detail.period_cutoffs?.[period] ?
-          '<small>' + esc(cutoffs.get(period) || detail.period_cutoffs[period]) + '</small>' : '') + '</th>').join('') +
+          '<small>' + esc(cutoffs.get(period) || detail.period_cutoffs[period]) + '</small>' : '') +
+        [...(columnNotes.get(period)?.notes || [])].map(note => '<small>' + esc(note.startsWith('截至 ') ? '锁单' + note : note) + '</small>').join('') +
+        '</th>').join('') +
       '</tr></thead>';
-    return (blocks.length ? '<div class="table-scroll rec-matrix-scroll" tabindex="0"><table class="rec-matrix">' + head + body +
+    return (blocks.length ? legend + '<div class="table-scroll rec-matrix-scroll" tabindex="0"><table class="rec-matrix">' + head + body +
       '</table></div>' + pager(blocks.length) : '') + orphanList;
   }
 

@@ -138,6 +138,14 @@ dialog:has(#snapshot-comparison) { width: min(900px, calc(100vw - 32px)); }
 .rec-empty > span { max-width: 46ch; color: var(--muted); font-size: var(--type-table); }
 
 /* Reconciliation matrix: models as row groups, metrics as rows, months as columns */
+.rec-basis { border-bottom: 1px solid var(--border); font-size: var(--type-note); }
+.rec-basis summary { padding: 7px 14px; color: var(--primary); cursor: pointer; }
+.rec-basis summary span { margin-left: 12px; color: var(--muted); }
+.rec-basis dl {
+  display: grid; grid-template-columns: fit-content(45%) 1fr; gap: 5px 16px;
+  margin: 0; padding: 2px 14px 10px; overflow-wrap: anywhere;
+}
+.rec-basis dd { margin: 0; color: var(--muted); }
 .rec-matrix-scroll { max-height: min(70vh, 760px); }
 .rec-matrix {
   width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0;
@@ -161,19 +169,10 @@ dialog:has(#snapshot-comparison) { width: min(900px, calc(100vw - 32px)); }
   background: var(--surface); color: var(--text); font-weight: 500; text-align: left;
   border-right: 1px solid var(--border); box-shadow: 6px 0 8px -8px rgba(15, 23, 42, .25);
 }
-.rec-matrix thead th { vertical-align: bottom; }
+.rec-matrix thead .rec-col-period { vertical-align: top; }
 .rec-matrix thead .rec-col-model, .rec-matrix thead .rec-col-metric { z-index: 4; padding: 8px 12px; vertical-align: bottom; background: var(--sheet-header); text-align: left; }
 .rec-matrix .rec-derived .rec-col-metric { padding-left: 24px; color: var(--muted); font-weight: 400; }
-.rec-matrix .rec-basis {
-  display: block; padding-bottom: 3px; max-width: 198px; white-space: normal; overflow-wrap: anywhere;
-  color: var(--muted); font-size: 11px; font-weight: 400; line-height: 1.35; text-wrap: balance;
-}
-.rec-matrix tbody .rec-col-metric:has(.rec-basis) { padding-top: 3px; }
 .rec-matrix .rec-lock-date { color: var(--muted); font-size: var(--type-note); font-weight: 400; }
-.rec-tag {
-  display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px;
-  background: var(--blue-soft); color: var(--primary); font-size: 11px; font-weight: 600; line-height: 1.6; vertical-align: 1px;
-}
 .rec-matrix .rec-block > tr:last-child > * { border-bottom-color: var(--border-strong); }
 .rec-matrix .rec-block.has-issues .rec-col-model { box-shadow: inset 3px 0 var(--amber); }
 .rec-matrix td.rec-number { min-width: 96px; text-align: right; }
@@ -270,7 +269,8 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
     left: 84px; width: 112px; min-width: 112px; max-width: 112px; white-space: normal; overflow-wrap: anywhere;
   }
   .rec-matrix .rec-derived .rec-col-metric { padding: 4px 8px 4px 12px; }
-  .rec-matrix .rec-tag { white-space: nowrap; }
+  .rec-basis summary { padding: 8px; }
+  .rec-basis summary span { margin-left: 8px; }
 }
 @media (max-width: 400px) {
   .rec-step-index { display: none; }
