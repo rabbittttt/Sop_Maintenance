@@ -199,8 +199,18 @@ dialog:has(.adjustment-detail) { width: min(1140px, calc(100vw - 24px)); }
 
 /* Reconciliation matrix: models as row groups, metrics as rows, months as columns */
 .rec-basis { border-bottom: 1px solid var(--border); font-size: var(--type-note); }
-.rec-basis summary { padding: 7px 14px; color: var(--primary); cursor: pointer; }
-.rec-basis summary span { margin-left: 12px; color: var(--muted); }
+.rec-basis summary {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: baseline; gap: 3px 14px;
+  padding: 7px 14px; color: var(--muted); cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.rec-basis summary::-webkit-details-marker { display: none; }
+.rec-basis-label { color: var(--primary); }
+.rec-basis-label::before {
+  content: ""; display: inline-block; margin: 0 7px 1px 2px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; width: 5px; height: 5px; transform: rotate(-45deg);
+}
+.rec-basis[open] .rec-basis-label::before { transform: rotate(45deg); }
+.rec-capture { color: var(--text); }
 .rec-basis dl {
   display: grid; grid-template-columns: fit-content(45%) 1fr; gap: 5px 16px;
   margin: 0; padding: 2px 14px 10px; overflow-wrap: anywhere;
@@ -297,7 +307,7 @@ dialog:has(.rec-detail) {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 0;
   border-bottom: 1px solid var(--border); font-size: var(--type-table);
 }
-.rec-detail-list li > strong { font-size: var(--type-body); font-variant-numeric: tabular-nums; text-align: right; }
+.rec-detail-list li > strong { font-size: var(--type-body); font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
 .rec-detail-list li small { display: block; color: var(--muted); font-size: var(--type-note); }
 .rec-detail-list li > small { grid-column: 1 / -1; }
 .rec-detail-section [data-observations] li, .rec-detail-slices li {
@@ -330,8 +340,9 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
     left: 84px; width: 112px; min-width: 112px; max-width: 112px; white-space: normal; overflow-wrap: anywhere;
   }
   .rec-matrix .rec-derived .rec-col-metric { padding: 4px 8px 4px 12px; }
-  .rec-basis summary { padding: 8px; }
-  .rec-basis summary span { margin-left: 8px; }
+  .rec-basis summary { padding: 8px; grid-template-columns: auto 1fr; column-gap: 6px; }
+  .rec-basis summary span:nth-child(2) { grid-column: 1 / -1; }
+  .rec-capture { grid-column: 2; grid-row: 1; text-align: right; }
 }
 @media (max-width: 400px) {
   .rec-step-index { display: none; }

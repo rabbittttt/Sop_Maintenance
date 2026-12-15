@@ -60,17 +60,28 @@ export function difficultyValue(row, metric) {
   return metric.format ? metric.format(row) : number(value);
 }
 
-export function difficultyDialog(row, period, esc) {
+function windowDates(end, length) {
+  const start = new Date(end + 'T00:00:00Z');
+  if (!Number.isFinite(start.getTime())) return '';
+  start.setUTCDate(start.getUTCDate() - length + 1);
+  return start.toISOString().slice(0,10) + ' 至 ' + end;
+}
+
+export function difficultyDialog(row, period, esc, captured) {
   const date = lockDate(row) || '暂无完整日量';
   const metrics = [[row.plan_cutoff ? '冻结 SOP 计划（台）' : '正式 SOP 计划（台）', number(row.plan)]];
   for (const metric of difficultyMetrics) {
     const missing = metric.key === 'avg7' || metric.key === 'avg28' ? '连续日量不足' : '—';
-    metrics.push([metric.label + (metric.unit ? '（' + metric.unit + '）' : ''), difficultyValue(row, metric) ?? missing]);
+    const days = metric.key === 'avg7' ? 7 : metric.key === 'avg28' ? 28 : 0;
+    const end = row.pace_end || row.cutoff;
+    metrics.push([metric.label + (metric.unit ? '（' + metric.unit + '）' : ''), difficultyValue(row, metric) ?? missing,
+      days && end && row[metric.key] != null ? windowDates(end, days) : '']);
   }
   return '<section class="rec-progress-detail"><h2>' + esc(row.label) + ' · ' + difficultyLabel + '</h2><p>' +
-    esc([period, row.plan_cutoff && ('计划冻结于 ' + row.plan_cutoff), row.lock_source, date, '需求侧锁单'].filter(Boolean).join(' · ')) +
+    esc([period, captured, row.plan_cutoff && ('计划冻结时点 ' + row.plan_cutoff), row.lock_source, date, '需求侧锁单'].filter(Boolean).join(' · ')) +
     '</p><strong>' + esc(difficultySummary(row)) + '</strong>' +
-    '<ul class="rec-detail-list">' + metrics.map(([label,value]) => '<li><span>' + label + '</span><strong>' +
+    '<ul class="rec-detail-list">' + metrics.map(([label,value,range]) => '<li><span>' + label +
+      (range ? '<small>' + esc(range) + '</small>' : '') + '</span><strong>' +
       esc(value) + '</strong></li>').join('') + '</ul>' +
     (row.reason && !difficultySummary(row).includes(row.reason) ? '<p>' + esc(row.reason) + '</p>' : '') +
     (row.history ? historyDetail(row, esc) : '') + '</section>';
@@ -97,7 +108,7 @@ function historyDetail(row, esc) {
   const statement = h.probability == null ? esc(h.reason) :
     '达标概率 ' + percent(h.probability) + ' · 留出样本 ' + h.probability_samples + ' 个月';
   return '<h3>历史验证</h3>' +
-    '<p>截至 ' + row.cutoff + ' · 距月末 ' + row.remaining_days + ' 天 · 历史剩余锁单 ' +
+    '<p>距月末 ' + row.remaining_days + ' 天 · 历史剩余锁单 ' +
     range(h.remaining_range) + ' 台（' + h.samples + ' 个月）</p>' +
     '<p>真实留档 ' + h.archived_samples + ' 个月 · 事后回放 ' + (h.samples - h.archived_samples) +
     ' 个月 · 有当时计划 ' + h.plan_samples + ' 个月</p>' +

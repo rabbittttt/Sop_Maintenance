@@ -26,7 +26,7 @@ const host = {
     return [...selector.matchAll(/data-rec="([^"]+)"/g)].map(match => controls.get(match[1])).filter(Boolean);
   },
 };
-const detail = {id:'workspace', name:'当前资料', months:['2026-11','2027-01'],
+const detail = {id:'workspace', name:'当前资料', months:['2026-11','2027-01'], baseline_at:'2026-12-02 08:15:30',
   sources:[{id:'source', type:'excel', name:'资料.xlsx', owner:'测试', created_at:'2026-11-17'}],
   targets:[{id:'model', brand:'智界', label:'智界 R7 2027款'},{id:'other', brand:'享界', label:'另一车型'},
     {id:'orphan-model', brand:'智界',label:'待核车型'}],
@@ -70,7 +70,7 @@ detail.result.groups[0].plan_difficulty = {
   history:{samples:0, archived_samples:0, plan_samples:0, probability:null, reason:'样本不足', holdout:{brier:null},
     methods:Object.fromEntries(['recent_7','recent_28','weekday','month_progress'].map(key=>[key,{plan_checks:{}}]))},
 };
-const archived = {...detail, months:['2026-11'], period_cutoffs:undefined,
+const archived = {...detail, months:['2026-11'], period_cutoffs:undefined, baseline_at:undefined,
   targets:[{id:'model', label:'智界 R7 2027款'}],
   metrics:{closing_stock:'期末库存'}, formulas:{expected_closing:{label:'计算期末库存',terms:['+closing_stock']}},
   result:{groups:[{target_id:'model',period:'2026-11',values:{closing_stock:81},balance:{expected_closing:80,difference:1}}],issues:[]}};
@@ -238,6 +238,7 @@ assert.deepEqual(progressCells(), {
 assert.doesNotMatch(markup, /rec-progress-value"[^>]*data-id="[12]:/, 'Future months have no daily progress.');
 await click('cell','0:required_daily');
 assert.match(dialog, /截至 2026-11-20.*还差 1,200.*历史验证/);
+assert.match(dialog, /近 7 天日均.*2026-11-14 至 2026-11-20.*近 28 天日均.*2026-10-24 至 2026-11-20/);
 await click('cell','0:plan_difficulty');
 for (const text of ['截至 2026-11-20','还差 1,200','60.0%','2,700 – 2,750','样本不足']) assert.ok(dialog.includes(text));
 assert.doesNotMatch(dialog, /达标概率|NaN|Infinity/);
@@ -282,7 +283,7 @@ assert.match(markup, /data-id="0:rep_forecast_bias"[^>]*title="预测基准 2026
 assert.match(markup, /data-id="0:official_forecast_bias"[^>]*>0</);
 await click('result-filter','change');
 assert.match(markup, /<option value="" selected>全部月份<\/option>/);
-assert.match(markup, /<th scope="col" class="rec-col-period">2026-11<small>2026-11-30 24:00<\/small><\/th><th scope="col" class="rec-col-period">2027-01/,
+assert.match(markup, /<th scope="col" class="rec-col-period">2026-11<small>业务月末 2026-11-30 24:00<\/small><\/th><th scope="col" class="rec-col-period">2027-01/,
   'Months are columns, in order, with their cutoffs.');
 assert.match(markup, /<th scope="rowgroup" rowspan="\d+" class="rec-col-model">智界 R7 2027款<\/th>/);
 assert.match(markup, />较两个月前一级计委<\/th>/);
@@ -296,11 +297,14 @@ assert.doesNotMatch(markup.slice(markup.indexOf('<table class="rec-matrix">')), 
 const detailRoot = {listeners:{}, addEventListener(type, handler) { this.listeners[type] = handler; }, querySelector:() => null};
 globalThis.document = {querySelector:selector => selector === '.rec-detail' ? detailRoot : null};
 await click('cell', '0:sop_plan');
-assert.match(dialog, /<h2>智界 R7 2027款<\/h2><div class="rec-count">2026-11 · 全部仓库 · 截止 2026-11-30 24:00<\/div>/);
+assert.match(dialog, /<h2>智界 R7 2027款<\/h2><div class="rec-count">2026-11 · 全部仓库<br>本次取数 2026-12-02 08:15:30（北京时间）<\/div>/);
+assert.match(markup, /2026-09、2026-10 各取最后一次适用的一级计委，2026-11 取当时最近一次/);
+assert.match(markup, /title="计委决议日 2026-10-23"/);
 assert.match(dialog, /两个月前一级计委<small>会议日 2026-09-18 · 一级计委<\/small><\/span><strong class="rec-delta-up">\+12<\/strong><small>本次 912 − 结论 900/);
 assert.match(dialog, /上月一级计委<small>会议日 2026-10-23 · 一级计委<\/small><\/span><strong class="rec-delta-flat">0</);
 assert.match(dialog, /本月最近一次计委<small>会议日 2026-11-13 · 三级计委<\/small><\/span><strong class="rec-delta-flat">—</);
-assert.match(dialog, /<h3>取数日期 2026-11-16<\/h3>/);
+assert.match(dialog, /<h3>资料日期与版本<\/h3>.*2026-11-16 · 912.*本次采用/);
+assert.equal(dialog.split('2026-11-16').length - 1, 1);
 assert.match(dialog, /data-observe-metric="sop_plan" data-observe-group="model-nov"/);
 assert.match(dialog, /data-rec-cell-issue="plan-issue"[^>]*>计划值冲突/);
 await click('result-filter','supply');
@@ -386,11 +390,13 @@ await change('brand','');
 assert.match(markup, /<option value="weekly\/2026-11-16" selected>/);
 assert.match(markup, /<option value="" selected>全部月份<\/option>/);
 assert.match(markup, /计算期末库存/);
+assert.match(markup, /取数时间未留存/);
 assert.match(markup, />80</);
 assert.doesNotMatch(markup, /统计截止/);
 assert.doesNotMatch(markup, /官方销量预测偏差|代表要货与SOP差额|较上月一级计委|取数日期|data-observe-metric/);
 await change('report','monthly/2026-11');
 assert.match(markup, /<optgroup label="月末对账">/);
+assert.match(markup, /生成于 2026-12-01.*草案取数 2026-12-02 08:15:30/);
 assert.equal(controls.get('metrics').disabled, true);
 assert.equal(controls.get('finalize').disabled, false);
 await click('supplement');
@@ -530,6 +536,7 @@ await submit();
 assert.deepEqual(finalizeRequests[1], {owner:'测试员',revision:6,review_token:'draft-B'});
 assert.match(markup, /已定稿/);
 assert.match(markup, /定稿于 2026-12-02 · 测试员/);
+assert.match(markup, /批次取数 2026-12-02 08:15:30/);
 assert.equal(controls.has('supplement'), false);
 assert.equal(controls.has('finalize'), false);
 assert.equal(controls.get('save-batch').disabled,false);
@@ -581,13 +588,15 @@ detail.result.groups.push({...historic,key:'model-dec',period:'2026-12',calculat
    opening:{cutoff:'2024-02-29 24:00',values:{},reason:'缺少月初快照'},plan_difficulty:null});
 await change('report','workspace');
 await click('result-filter','difficulty');
-assert.match(markup, /2026-12<small>冻结 2026-11-30 24:00.*2026-11<small>冻结 2026-10-31 24:00.*2024-03<small>冻结 2024-02-29 24:00/);
-assert.match(markup, /上月末冻结.*缺少月初快照.*>0<.*>3000</);
+assert.match(markup, /2026-12<small>计划冻结 2026-11-30 24:00.*2026-11<small>计划冻结 2026-10-31 24:00.*2024-03<small>应冻结 2024-02-29 24:00/);
+assert.match(markup, /上月末 24:00 冻结计划量.*缺少月初快照.*>0<.*>3000</);
 assert.doesNotMatch(markup, /2027-01|>912<|正式计划 3000/);
 await click('cell','0:sop_plan');
 assert.match(dialog,/2026-10-31 24:00.*自动快照 #10/);
 await click('result-filter','forecast');
-assert.match(markup, /上月末冻结.*本月未结.*>2100<.*>2000<.*>300</);
+assert.match(markup, /上月末 24:00 冻结预测.*预测冻结 2026-11-30 24:00.*本月未结.*>2100<.*>2000<.*>300</);
+await click('cell', '0:official_forecast_bias');
+assert.match(dialog, /上月末冻结时点 2026-10-31 24:00.*锁单截至 2026-11-30/);
 assert.doesNotMatch(markup,/2027-01|>2222<|>3333<|月前周报/);
 await click('result-filter','change');
 assert.match(markup, /2027-01.*>912</);
@@ -599,15 +608,15 @@ detail.result.groups.push(another, {...december, key:'another-dec', target_id:'o
 await page.load();
 const occurrences = text => markup.replace(/<[^>]+>/g, '').split(text).length - 1;
 assert.equal(occurrences('取数口径'), 1);
-assert.equal(occurrences('本次 SOP 计划量 − 对应计委结论'), 1);
+assert.equal(occurrences('取数时正式 SOP − 计委结论'), 1);
 assert.doesNotMatch(markup, /rec-tag|<small class="rec-basis"/);
 await click('result-filter','forecast');
-assert.match(markup, /<dt>要货计划、计划代表预测销量<\/dt><dd>上月末冻结<\/dd>/);
-for (const note of ['上月末冻结', '冻结预测 − 月结锁单量', '本月未结', '缺少月初快照', '锁单截至 2026-11-30']) {
+assert.match(markup, /<dt>要货计划、计划代表预测销量<\/dt><dd>各业务月开始前的自动快照/);
+for (const note of ['上月末 24:00 冻结预测 − 月结锁单量', '本月未结', '缺少月初快照', '锁单截至 2026-11-30']) {
   assert.equal(occurrences(note), 1, note);
 }
 await click('result-filter','difficulty');
-assert.equal(occurrences('累计锁单 ÷ 冻结计划量'), 1);
+assert.equal(occurrences('累计锁单 ÷ 上月末 24:00 冻结计划量'), 1);
 assert.equal(occurrences('截至 2026-11-30'), 1);
 assert.equal(occurrences('滞后 3 天'), 1);
 another.plan_difficulty = {...historic.plan_difficulty, cutoff:'2026-11-29'};
@@ -615,4 +624,29 @@ await page.load();
 assert.doesNotMatch(markup, /锁单截至 2026-11-(29|30)/);
 assert.match(markup, /class="rec-lock-date">截至 2026-11-30</);
 assert.match(markup, /class="rec-lock-date">截至 2026-11-29</);
+for (const tab of ['change','difficulty','forecast','supply']) {
+  await click('result-filter',tab);
+  assert.equal(occurrences('本次取数 2026-12-02 08:15:30（北京时间）'), 1);
+}
+historic.time_slices.supply_plan = {record_ids:['a','b','c'],slices:[
+  {as_of:'2026-12-08', record_ids:['future']}, {as_of:'2026-11-21', record_ids:['a']},
+  {as_of:'2026-11-19', record_ids:['b']}, {as_of:null, record_ids:['c']}]};
+await page.load();
+await click('cell','0:supply_gap');
+assert.match(dialog, /计算依据 · 资料日期.*SOP计划量.*2026-11-16.*供应计划.*2026-11-21、2026-11-19、日期未注明/);
+assert.doesNotMatch(dialog, /2026-12-08|截止 2026-11-30/);
+historic.time_slices.supply_plan = {as_of:'2026-11-16'};
+await page.load();
+await click('cell','0:supply_gap');
+assert.match(dialog, /SOP计划量、供应计划.*2026-11-16/);
+assert.equal(dialog.split('2026-11-16').length - 1, 1);
+historic.restored_plan = true;
+historic.time_slices.sop_plan = {as_of:'2026-10-31', record_ids:['frozen'],
+  slices:[{as_of:'2026-10-31', record_ids:['frozen'], quantity:historic.opening.values.sop_plan}]};
+await page.load();
+await click('result-filter','supply');
+await click('cell','0:supply_gap');
+assert.match(dialog, /SOP计划量.*冻结于 2026-10-31 24:00.*供应计划.*2026-11-16/);
+await click('result-filter','change');
+assert.match(markup, /入库修正月取上月末冻结值/);
 console.log('PASS: reconciliation navigation, filters, forecast formulas, monthly finalization and saving current batches from history.');
