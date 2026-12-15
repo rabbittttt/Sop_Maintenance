@@ -1,4 +1,4 @@
-"""Demand deviations use frozen decisions, never displayed plans or inbound actuals."""
+"""Compare frozen decisions to receipts, never to lock orders or corrected plans."""
 from datetime import datetime
 import json
 from pathlib import Path
@@ -32,7 +32,7 @@ class AdjustmentTest(unittest.TestCase):
             "sales": [{"product_id": "M", "month": self.target, "metric": "locked_orders", "value": 1}],
             "model_sales": [{"generation": f"A {pid} 2026款", "month": self.target,
                              "metric": "locked_orders", "value": value, "complete": True}
-                            for pid, value in (("M", 12000), ("N", 0))]}
+                            for pid, value in (("M", 10000), ("N", 900))]}
         self.source.write_text(json.dumps(self.data), encoding="utf-8")
         self.now = datetime(2026, 10, 1, 10, tzinfo=TZ)
         self.store = SOPStore(root / "test.sqlite3", self.source, lambda: self.now)
@@ -44,18 +44,24 @@ class AdjustmentTest(unittest.TestCase):
         return {"product_id": pid, "month": self.target, "revision": row[0] if row else 0,
                 "sop": value}
 
-    def decide(self, day, number, level=3, **values):
+    def decide(self, day, number, level=3, period="2026-10", **values):
         state = self.store.state()
         view = state["generation_view"]
-        decision = {"level": level, "meeting_no": number, "period": "2026-10", "scope": "models",
+        decision = {"level": level, "meeting_no": number, "period": period, "scope": "models",
                     "model_keys": [f"A|{pid} 2026款" for pid in values], "start_month": self.target,
                     "end_month": self.target, "base_revision": state["committee"]["base_revision"]}
         if day:
-            decision["meeting_date"] = f"2026-10-{day:02}"
+            decision["meeting_date"] = f"{period}-{day:02}"
         result = self.store.save_grid_batch({"owner": "test", "request_id": str(uuid4()),
             "generation_mode": view["mode"], "generation_rule_signature": view["rule_signature"],
             "changes": [self.edit(pid, value) for pid, value in values.items()], "committee": decision})
         return result["committee"]["id"]
+
+    def settle(self, status="settled"):
+        self.now = datetime(2026, 12, 1, 12, tzinfo=TZ)
+        self.store.save_receipts({"scope": "model", "owner": "test", "changes": [
+            {"model_key": f"A|{pid} 2026款", "month": self.target, "quantity": quantity,
+             "revision": 0, "status": status} for pid, quantity in (("M", 12000), ("N", 0))]})
 
     def report(self, month=12):
         self.now = datetime(2026, month, 20, 12, tzinfo=TZ)
@@ -69,16 +75,33 @@ class AdjustmentTest(unittest.TestCase):
         self.store.manual_snapshot("before")
         for day, value in enumerate((11000, 13500, 12500), 2):
             self.now = self.now.replace(day=day)
-            self.decide(day, day - 1, M=value)
+            self.decide(day, 1, level=5-day, M=value)
         self.store.save_plans({"owner": "test", "changes": [dict(self.edit("M", 77), forecast=None)]})
         self.store.manual_snapshot("later")
+        self.settle()
         report = self.report()
         row, = report["series"]
-        self.assertEqual((row["initial"], row["final"], row["locked"], row["net"]), (10000, 12500, 12000, 1500))
+        self.assertEqual((row["initial"], row["final"], row["receipt"], row["net"]), (10000, 12500, 12000, 1500))
+        self.assertEqual([s["level"] for s in report["summary"]], [3, 2, 1])
         self.assertEqual([s.get("gain") for s in row["steps"]], [None, 1000, -500, 1000])
         self.assertEqual([s.get("delta") for s in row["steps"]], [None, 1000, 2500, -1000])
         self.assertEqual(row["counts"], dict(up=2, down=1, returned=0, reversal=1, unchanged=0))
         self.assertEqual([s["gain"] for s in report["summary"]], [1000, -500, 1000])
+
+    def test_previous_month_final_and_extra_meeting_are_kept(self):
+        self.now = self.now.replace(day=25)
+        self.decide(28, 1, level=1, period="2026-09", M=9000)
+        self.decide(5, 1, level=3, M=10000)
+        self.decide(12, 1, level=2, M=11000)
+        self.decide(14, 2, level=2, M=12000)
+        self.decide(22, 1, level=1, M=11500)
+        self.settle()
+        row, = self.report()["series"]
+        steps = [s for s in row["steps"] if s.get("level")]
+        self.assertEqual([s["level"] for s in steps], [1, 3, 2, 2, 1])
+        self.assertEqual(steps[1]["before"], 9000)
+        self.assertEqual([s["gain"] for s in steps[1:]], [1000, 1000, 1000, -500])
+        self.assertEqual(row["net"], 2500)
 
     def test_no_snapshot_split_meeting_zero_and_paired_sample(self):
         self.now = self.now.replace(day=10)
@@ -88,9 +111,10 @@ class AdjustmentTest(unittest.TestCase):
             self.decide(3, 2, M=11000, N=100)
             self.decide(4, 3, M=10000)
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0], 0)
+        self.settle()
         report = self.report()
         second, first = report["series"]
-        self.assertEqual((second["locked"], second["initial"], second["net"]), (0, 0, -100))
+        self.assertEqual((second["receipt"], second["initial"], second["net"]), (0, 0, -100))
         self.assertEqual(len(first["steps"]), 3)
         self.assertEqual(len(first["steps"][1]["records"]), 2)
         self.assertIsNone(first["steps"][0].get("gain"))
@@ -111,6 +135,7 @@ class AdjustmentTest(unittest.TestCase):
         self.decide(4, 4, M=80)
         self.decide(4, 1, level=2, M=70)
         self.decide(5, 5, M=65)
+        self.settle()
         report = self.report()
         row, = report["series"]
         self.assertIsNone(row["net"])
@@ -128,6 +153,7 @@ class AdjustmentTest(unittest.TestCase):
         earlier, = adjustment_report(self.store)["series"]
         self.assertIn("缺少实际决议日期", earlier["issues"][0]["issue"])
         self.assertEqual(earlier["steps"][0]["plan"], 11000)
+        self.settle()
         current, = self.report()["series"]
         self.assertEqual(current["net"], 1000)
         self.assertEqual(current["steps"][0]["records"][0]["recorded_at"][:10], "2026-10-10")
@@ -143,6 +169,7 @@ class AdjustmentTest(unittest.TestCase):
         self.decide(10, 2, M=12000)
         row, = self.report()["series"]
         self.assertEqual(row["initial"], 10000)
+        self.assertEqual(row["receipt"], 12000)
         self.assertIsNone(row["net"])
         self.assertIn("入库量修正", row["issues"][0]["issue"])
 
@@ -166,10 +193,27 @@ class AdjustmentTest(unittest.TestCase):
         self.assertEqual(report["summary"], [])
         row, = report["series"]
         self.assertEqual(row["steps"][1]["delta"], 20)
-        self.assertIsNone(row["locked"])
+        self.assertIsNone(row["receipt"])
         self.assertIsNone(row["net"])
-        self.data["model_sales"] = []
-        self.source.write_text(json.dumps(self.data), encoding="utf-8")
         row, = self.report()["series"]
-        self.assertIsNone(row["locked"])
-        self.assertIn("缺少", row["status"])
+        self.assertIsNone(row["receipt"])
+        self.assertIn("缺失", row["status"])
+        self.settle("pending")
+        pending = self.report()
+        self.assertIsNone(pending["series"][0]["receipt"])
+        self.assertEqual(pending["series"][0]["status"], "入库待确认")
+        self.assertEqual(pending["summary"], [])
+
+    def test_version_receipt_equal_error_and_unchanged_plan(self):
+        self.now = self.now.replace(day=10)
+        self.decide(1, 1, M=11000)
+        self.decide(4, 1, level=2, M=13000)
+        self.decide(8, 1, level=1, M=13000)
+        self.now = datetime(2026, 12, 1, 12, tzinfo=TZ)
+        self.store.save_receipts({"owner": "test", "changes": [
+            {"product_id": "M", "month": self.target, "quantity": 12000, "revision": 0, "status": "corrected"}]})
+        report = self.report()
+        row, = report["series"]
+        self.assertEqual(row["receipt"], 12000)
+        self.assertEqual([(s["delta"], s["gain"]) for s in row["steps"][-2:]], [(2000, 0), (0, 0)])
+        self.assertEqual([r["unchanged"] for r in report["summary"]], [0, 1])

@@ -1,12 +1,12 @@
-"""Read-only comparison of frozen committee plans against model-month lock totals."""
+"""Read-only comparison of frozen committee plans against confirmed monthly receipts."""
 from collections import Counter, defaultdict
 from datetime import date
 from functools import lru_cache
 import json
 
 from .committee import _model_groups
-from .committee_locks import MonthlyLocks
 from .plan_scope import effective_products, plan_total
+from .receipt_actuals import actuals, confirmed_quantity
 from .reconcile_baseline import _restore_legacy_receipts
 from .reconcile_committee import _frozen_values
 from .snapshot_plans import snapshot_catalog
@@ -15,7 +15,7 @@ from .store import TZ, stamp
 
 
 def _scope(products):
-    """Identify the original lock rows, including the members as defined at confirmation."""
+    """Identify the generations covered by a model when its plan was confirmed."""
     parent = next((p for p in products if p.get("summary_generation")), None)
     if parent:
         members = parent.get("member_generations", [])
@@ -112,7 +112,7 @@ def _meeting(batch, records, days, month):
     if day and day[:7] > month:
         reasons.append("决议晚于目标月")
     late = day and any(max(r["recorded_at"], r["dated_at"] or "")[:10] > day for r in records)
-    return {"label": label, "day": day, "records": records,
+    return {"label": label, "day": day, "records": records, "period": period, "level": level, "meeting_no": number,
             "plan": next(iter(values)) if len(values) == 1 else None,
             "issue": "、".join(reasons), "flags": ["补录"] if late else []}
 
@@ -147,14 +147,36 @@ def _start(snapshot, key, month, identity):
             "created_at": row["created_at"]}
 
 
-def _timeline(key, month, scope, batches, dates, locks, baseline):
+def _receipt_index(store, cutoff):
+    # Avoid read_sales(), which synchronizes the catalog on read.
+    sales = store._catalog_sales(store._read_source_sales())
+    scopes = {key: _scope(products) for key, products in _model_groups(sales).items()}
+    receipts = actuals(store, sales)
+
+    def lookup(key, month, scope, identity):
+        if month >= cutoff[:7]:
+            return None, "业务月份尚未结束"
+        if not identity or scopes.get(key) != (scope, identity):
+            return None, "入库车型口径不明或已变化"
+        record = receipts.get((key, month))
+        if not record or record["quantity"] is None:
+            return None, "实际入库量缺失或不完整"
+        quantity = confirmed_quantity(record)
+        if quantity is None:
+            return None, "入库待确认"
+        return quantity, "已修正" if record["status"] == "corrected" else "已结"
+
+    return lookup
+
+
+def _timeline(key, month, scope, batches, dates, lookup, baseline):
     meetings = [_meeting(batch, records, dates[batch], month) for batch, records in batches.items()]
     meetings.sort(key=lambda item: item["day"] or "")
     frequencies = Counter(item["day"] for item in meetings)
     generations = {r["generations"] for records in batches.values() for r in records}
     identity = next(iter(generations)) if len(generations) == 1 else ()
-    locked, status = locks.lookup(identity, month) if identity else (None, "锁单车型口径不明或已变化")
-    result = {"model_key": key, "month": month, "scope": scope, "status": status, "locked": locked,
+    receipt, status = lookup(key, month, scope, identity)
+    result = {"model_key": key, "month": month, "scope": scope, "status": status, "receipt": receipt,
               "initial": None, "final": None, "net": None, "steps": [], "issues": [],
               "counts": dict.fromkeys(("up", "down", "reversal", "returned", "unchanged"), 0)}
     previous = None
@@ -197,8 +219,8 @@ def _timeline(key, month, scope, batches, dates, locks, baseline):
             else:
                 counts["unchanged"] += 1
             seen.add(before)
-            if locked is not None:
-                old, new = abs(before - locked), abs(value - locked)
+            if receipt is not None:
+                old, new = abs(before - receipt), abs(value - receipt)
                 late = "补录" in previous["flags"] or "补录" in meeting["flags"]
                 meeting.update(error_before=old, error_after=new, gain=old - new,
                                basis="含补录" if late else "当日留档")
@@ -207,8 +229,8 @@ def _timeline(key, month, scope, batches, dates, locks, baseline):
     if result["steps"]:
         result["initial"] = result["steps"][0]["plan"]
         result["final"] = result["steps"][-1]["plan"]
-        if locked is not None and not result["issues"] and len(result["steps"]) > 1:
-            result["net"] = abs(result["initial"] - locked) - abs(result["final"] - locked)
+        if receipt is not None and not result["issues"] and len(result["steps"]) > 1:
+            result["net"] = abs(result["initial"] - receipt) - abs(result["final"] - receipt)
     return result
 
 
@@ -217,13 +239,13 @@ def _summarize(series):
     for row in series:
         for step in row["steps"]:
             if step.get("gain") is not None:
-                groups[step["lead_days"], row["scope"], row["status"], step["basis"]].append((row["model_key"], step))
+                groups[step["lead_days"], step["level"], row["scope"], row["status"], step["basis"]].append((row["model_key"], step))
     summary = []
-    for (lead, scope, status, basis), pairs in sorted(groups.items(), reverse=True):
+    for (lead, level, scope, status, basis), pairs in sorted(groups.items(), reverse=True):
         steps = [step for _, step in pairs]
         before = sum(step["error_before"] for step in steps)
         after = sum(step["error_after"] for step in steps)
-        summary.append({"lead_days": lead, "scope": scope, "status": status, "basis": basis,
+        summary.append({"lead_days": lead, "level": level, "scope": scope, "status": status, "basis": basis,
                         "samples": len(steps), "models": len({model for model, _ in pairs}),
                         "improved": sum(step["gain"] > 0 for step in steps),
                         "worsened": sum(step["gain"] < 0 for step in steps),
@@ -240,8 +262,9 @@ def adjustment_report(store):
     with store.lock:
         cutoff = stamp(store.clock())
         ledger = _ledger(store, cutoff)
-        sales = store._read_source_sales() if ledger else {}
-    locks = MonthlyLocks(sales, cutoff[:10])
+        if not ledger:
+            return {"series": [], "summary": [], "as_of": cutoff}
+        lookup = _receipt_index(store, cutoff)
     series, dates = _collect(store, ledger)
     # Process one meeting day at a time to avoid retaining large snapshot payloads.
     @lru_cache(maxsize=1)
@@ -249,6 +272,6 @@ def adjustment_report(store):
         return _baseline(store, day, cutoff)
 
     ordered = sorted(series.items(), key=lambda item: min(r["day"] or "" for batch in item[1].values() for r in batch))
-    rows = [_timeline(*identity, batches, dates, locks, baseline) for identity, batches in ordered]
+    rows = [_timeline(*identity, batches, dates, lookup, baseline) for identity, batches in ordered]
     rows.sort(key=lambda row: (row["month"], row["model_key"]), reverse=True)
     return {"series": rows, "summary": _summarize(rows), "as_of": cutoff}
