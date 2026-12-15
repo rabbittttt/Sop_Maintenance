@@ -20,6 +20,11 @@
 .history-archive-nav .page-section { margin: 10px 0 0; }
 .committee-batch h3 { margin: 0; padding: 8px 10px; font-size: var(--type-note); }
 .committee-batch + .committee-batch { border-top: 1px solid var(--border); }
+.committee-decision-detail .panel-head > :first-child { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.committee-decision-detail .toolbar { margin-inline-start: auto; justify-content: flex-end; }
+dialog:has(#committee-comparison) { width: min(850px, calc(100vw - 32px)); }
+#committee-comparison .table-scroll { max-height: 60dvh; }
+#committee-comparison td:nth-child(2) { white-space: nowrap; }
 .history-archive .panel-head { padding: 10px 14px; gap: 6px 12px; flex-wrap: wrap; }
 #snapshot-detail > .card { margin: 0; }
 #snapshot-detail .table-scroll { max-height: min(65vh, 760px); }

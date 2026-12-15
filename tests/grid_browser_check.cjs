@@ -73,6 +73,44 @@ function matchingFixture(params) {
   return {year,months,rows,zero_weeks,weeks};
 }
 
+async function checkCommitteeComparison(page,state) {
+  state.committee={amounts:[]};
+  const items=[1,2,3].map(id=>({id,level:3,period:'2026-10',meeting_no:id===3?2:1,
+    scope:'all',model_count:1,owner:'测试',recorded_at:'2026-10-22T08:00:00+08:00'}));
+  const rows=items.map(({id})=>({decision_id:id,month:'2026-11',model_key:'享界|S9',sop:id===1?null:0}));
+  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items}}));
+  for(const decision of items){
+    const batch_amounts=rows.filter(row=>items[row.decision_id-1].meeting_no===decision.meeting_no);
+    await page.route(origin+'/api/committee-decisions/'+decision.id,route=>route.fulfill({json:{
+      decision,batch_amounts,amounts:rows.filter(row=>row.decision_id===decision.id)
+    }}));
+  }
+  await page.goto(origin+'/');
+  await page.locator('.top-nav [data-page="history"]').click();
+  const detail=page.locator('.committee-decision-detail');
+  const check=detail.getByRole('button',{name:'同次计委决策核对'});
+  for(const width of [1440,375]){
+    await page.setViewportSize({width,height:900});
+    await page.locator('[data-committee-decision="2"]').click();
+    await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
+    assert.equal(await detail.getByText('数量冲突').count(),0);
+    assert.equal(await detail.locator('table').count(),1);
+    assert.ok(await check.isVisible());
+    assert.ok(await check.evaluate(el=>Math.abs(el.getBoundingClientRect().right-el.closest('.panel-head').getBoundingClientRect().right)<20));
+    await check.click();
+    const dialog=page.getByRole('dialog',{name:'同次计委决策核对'});
+    await dialog.getByText('数量冲突').waitFor();
+    assert.match(await dialog.innerText(),/#1 · 未填写\s+#2 · 0/);
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await dialog.press('Escape');
+    assert.ok(await detail.getByRole('button',{name:'补填决议日期'}).isVisible());
+    await page.locator('[data-committee-decision="3"]').click();
+    await detail.getByRole('heading',{name:/记录 #3$/}).waitFor();
+    assert.equal(await check.count(),0);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  }
+}
+
 async function checkSnapshotComparison(page) {
   await page.locator('[data-snapshot="2"]').click();
   await page.locator('#snapshot-detail h2').filter({hasText:'测试快照2'}).waitFor();
@@ -525,6 +563,12 @@ async function main() {
       return route.fulfill({body:await fs.readFile(path.join(root,'web',name)),contentType});
     };
     await page.route(`${origin}/**`,routeApp);
+    if(process.argv.includes('--check-committee-comparison')){
+      await checkCommitteeComparison(page,state);
+      assert.deepEqual(errors,[]);
+      console.log('同次计委决策核对桌面及窄屏验收通过');
+      return;
+    }
     if(process.argv.includes('--check-sticky-headers')) {
       await checkStickyHeaders(page,state);
       assert.deepEqual(errors,[]);

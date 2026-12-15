@@ -279,8 +279,7 @@ async function adjustmentsPage(){
     if(page==='adjustments'&&request===activeRequest)host.innerHTML=`<div class="empty-state" role="alert">${esc(error.message)}</div>`;
   }
 }
-function committeeBatchTable(rows){
-  if(new Set(rows.map(row=>row.decision_id)).size<2)return '';
+function openCommitteeComparison(decision,rows){
   const groups=new Map();
   for(const row of rows){
     const key=JSON.stringify([row.model_key,row.month]);
@@ -293,8 +292,10 @@ function committeeBatchTable(rows){
     return `<tr><td>${esc(committeeModelName(first.model_key))}</td><td>${esc(first.month)}</td>
       <td>${values}</td><td>${conflict?'<span class="badge warn">数量冲突</span>':'—'}</td></tr>`;
   }).join('');
-  return `<section><div class="panel-head"><h3>同批记录对照</h3></div><div class="table-scroll" tabindex="0" aria-label="同批记录对照"><table class="detail-table">
-    <thead><tr><th>品牌 / 车型</th><th>目标月</th><th>记录编号 · 计委量</th><th>核对结果</th></tr></thead><tbody>${body}</tbody></table></div></section>`;
+  openDialog(`<section id="committee-comparison"><h2>同次计委决策核对</h2>
+    <p class="subtitle">${esc(committeeBatchTitle(decision))}</p>
+    <div class="table-scroll" tabindex="0" aria-label="同次计委决策核对"><table class="detail-table">
+    <thead><tr><th>品牌 / 车型</th><th>目标月</th><th>记录编号 · 计委量</th><th>核对结果</th></tr></thead><tbody>${body}</tbody></table></div></section>`);
 }
 function renderCommitteeDecision(detail){
   const {decision,amounts,products=[],plans=[]}=detail;
@@ -307,8 +308,15 @@ function renderCommitteeDecision(detail){
     const product=byId.get(row.product_id);
     return `<tr><td>${esc(committeeModelName(modelGroupKey(product)))}</td><td>${esc(product.version)}</td><td>${esc(row.month)}</td><td class="number">${quantity(row.sop)}</td></tr>`;
   }).join('')}</tbody></table></div></details>`:'';
-  const batch=committeeBatchTable(detail.batch_amounts||[]);
-  $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail"><div class="panel-head"><div><h2>${esc(committeeBatchTitle(decision))} · 记录 #${esc(decision.id)}</h2><p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>${button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small')}</div>${batch}${batch?`<div class="panel-head"><h3>记录 #${esc(decision.id)} 明细</h3></div>`:''}${table}${details}</section>`;
+  const batch=detail.batch_amounts||[];
+  const canCompare=new Set(batch.map(row=>row.decision_id)).size>1;
+  $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail">
+    <div class="panel-head"><div><h2>${esc(committeeBatchTitle(decision))} · 记录 #${esc(decision.id)}</h2>
+      <p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>
+      <div class="toolbar">${button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small')}
+        ${canCompare?'<button type="button" class="button small" id="open-committee-comparison" aria-haspopup="dialog">同次计委决策核对</button>':''}
+      </div></div>${table}${details}</section>`;
+  if(canCompare)$('#open-committee-comparison').onclick=()=>openCommitteeComparison(decision,batch);
 }
 function editMeetingDate(){
   const decision=currentCommitteeDecision.decision;
