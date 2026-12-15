@@ -541,7 +541,12 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .muted-action { color: var(--muted); }
 .saved-view-strip .text-action { padding-inline: 6px; }
 .saved-view-strip .text-action:disabled { opacity: .45; }
-.tool-divider { display: inline-block; width: 1px; height: 16px; background: #d8e0e9; margin: 0 3px; }
+.row-restore-actions { display: inline-flex; align-items: center; gap: 2px; }
+#restore-hidden-row {
+  width: 78px; height: 26px; padding: 0 3px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted); font-size: var(--type-note); cursor: pointer;
+}
+#restore-hidden-row:is(:hover, :focus-visible) { background: var(--blue-soft); color: var(--primary-hover); }
 
 /* Saved views and table display settings */
 #plan-options .view-field { width: 100%; }
@@ -552,18 +557,13 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .committee-toggles, .plan-toggle-group { display: flex; align-items: center; width: 100%; }
 .view-field > label, .committee-toggle-label, .toggle-label { flex: 0 0 4em; font-size: inherit; font-weight: 500; }
 .committee-toggle-label, .toggle-label { margin-inline-end: 6px; }
-.button.lock-toggle { gap: 5px; padding: 4px 9px; border-radius: 0; font-weight: 500; }
-.display-toggles .lock-toggle { flex: 1 1 0; padding-inline: 4px; }
-.lock-toggle + .lock-toggle { border-inline-start: 0; }
-.lock-toggle:first-of-type { border-radius: var(--radius-control) 0 0 var(--radius-control); }
-.lock-toggle:last-of-type { border-radius: 0 var(--radius-control) var(--radius-control) 0; }
-.lock-toggle:focus-visible { position: relative; z-index: 1; }
+.button.lock-toggle { flex: 1 1 0; gap: 5px; padding: 4px; border: 0; background: transparent; font-weight: 500; }
 .lock-toggle:hover { background: var(--blue-soft); color: var(--primary-hover); }
 .lock-toggle::before {
   content: ''; display: inline-block; width: 14px; height: 14px; flex: 0 0 14px;
   border: 1px solid #8b98a8; border-radius: 3px; background: var(--surface);
 }
-.lock-toggle[aria-pressed="true"] { background: var(--blue-soft); color: var(--primary-hover); font-weight: 600; }
+.lock-toggle[aria-pressed="true"] { color: var(--primary-hover); font-weight: 600; }
 .lock-toggle[aria-pressed="true"]::before {
   content: '✓'; content: '✓' / ''; background: var(--primary); border-color: var(--primary);
   color: #fff; font-size: 10px; line-height: 13px; text-align: center;
@@ -1160,7 +1160,6 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
   .scope-model-input #scope-model-search { padding-inline: 4px; }
   .header-actions [popover] { padding: 10px; }
   .saved-view-strip { gap: 4px; }
-  .saved-view-strip .tool-divider { display: none; }
   .display-toggles .lock-toggle { padding-inline: 2px; gap: 3px; }
   .annual-sheet { --plan-name-width: 145px; --plan-metric-width: 76px; }
   .annual-sheet.grid-editing { --plan-name-width: 196px; --plan-metric-width: 64px; }

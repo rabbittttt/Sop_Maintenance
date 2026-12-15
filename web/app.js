@@ -318,9 +318,10 @@ function viewControls(){
     </div></div>
     ${button('保存视图','view-save','small text-action',disabled)}
     ${button('删除视图','view-delete','small text-action muted-action',disabled||(!selectedView?'disabled':''))}
-    ${migration}${retry}<span class="tool-divider" aria-hidden="true"></span>
+    ${migration}${retry}
+    <div class="row-restore-actions">
     ${button(`${planToolIcon('restore')}恢复隐藏行${entries.length?`（${entries.length}）`:''}`,'rows-restore','small text-action',entries.length?'':'disabled')}
-    ${entries.length?`<label class="field inline-field"><span class="visually-hidden">恢复单行</span><select id="restore-hidden-row"><option value="">恢复单行…</option>${entries.map(([key,label])=>opt(key,label,'')).join('')}</select></label>`:''}</div>`;
+    ${entries.length?`<select id="restore-hidden-row" aria-label="恢复单行"><option value="">恢复单行</option>${entries.map(([key,label])=>opt(key,label,'')).join('')}</select>`:''}</div></div>`;
 }
 function hasLegacyTableViews(){
   return !!access.user&&legacyTableViews.views.length>0&&readBrowserPreference(migratedTableViewsKey)!=='true';
