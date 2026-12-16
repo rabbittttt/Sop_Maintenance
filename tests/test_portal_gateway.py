@@ -99,11 +99,15 @@ def request(server, path="/sop/", *, method="GET", body=None, headers=None):
 
 
 class GatewayHTTPTest(unittest.TestCase):
-    def test_verified_short_account_uses_private_model_grant(self):
+    def test_verified_short_account_requires_live_portal_grant(self):
         with tempfile.TemporaryDirectory() as directory, running(writes=True) as (server, store, _):
             store.db_path = Path(directory) / "sop.sqlite3"
             (store.db_path.parent / "model_admins.json").write_text('["staff001"]', encoding="utf-8")
             headers = {**frame_headers("staff001"), "X-SOP-User": "staff001"}
+            for role in (None, "0"):
+                _, _, body = request(server, "/sop/api/session", headers={**headers, "X-SOP-Admin": role})
+                self.assertFalse(json.loads(body)["canManageModels"])
+            headers["X-SOP-Admin"] = "1"
             status, _, body = request(server, "/sop/api/session", headers=headers)
             self.assertEqual(status, 200)
             self.assertTrue(json.loads(body)["canManageModels"])

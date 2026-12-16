@@ -346,13 +346,14 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             if gateway and (not gateway.allow_writes or not self.actor):
                 return False
             if debug_models:
+                if gateway and self.headers.get_all("X-SOP-Admin", []) != ["1"]:
+                    return False
                 listener = ipaddress.ip_address(self.server.server_address[0])
                 peer = ipaddress.ip_address(self.client_address[0])
                 return listener.is_loopback and peer.is_loopback
             if not gateway:
                 return False
-            db_path = getattr(store, "db_path", None)
-            return bool(db_path and can_manage_models(db_path.parent, self.headers, self.identity.get("account")))
+            return can_manage_models(self.headers, self.identity.get("account"))
 
         def _handle_error(self, error):
             if isinstance(error, ModelAdminRequired):

@@ -104,6 +104,9 @@ class CatalogAPITest(unittest.TestCase):
         for portal in (False, True):
             with self.subTest(portal=portal):
                 base, headers = self.set_launch_mode(portal=portal)
+                if portal:
+                    self.assertFalse(self.request(path=base + "/session", headers=headers)[1]["canManageModels"])
+                    headers["X-SOP-Admin"] = "1"
                 status, session = self.request(path=base + "/session", headers=headers)
                 self.assertEqual((status, session["canWrite"], session["canManageModels"]), (200, True, True))
                 path = base + "/products"
@@ -150,6 +153,9 @@ class CatalogAPITest(unittest.TestCase):
                     self.assertEqual(self.request("POST", body, save_path, member)[0], 403)
                     self.assertEqual([p["id"] for p in self.store.list_products()["items"]], [pid])
                     headers["X-SOP-User"] = "developer"
+                    self.assertEqual(self.request("POST", body, save_path, headers)[0], 403)
+                if mode != "console":
+                    headers["X-SOP-Admin"] = "1"
                 status, result = self.request("POST", body, save_path, headers)
                 self.assertEqual(status, 200, result)
                 self.assertEqual(result["deleted_model_count"], 1)
@@ -228,6 +234,7 @@ class CatalogAPITest(unittest.TestCase):
                 if settings.get("writes") is False:
                     self.assertEqual(self.request("POST", self.change(), base + "/products", headers)[0], 403)
         base, headers = self.set_launch_mode(portal=True)
+        headers["X-SOP-Admin"] = "1"
         without_identity = {k: v for k, v in headers.items() if k != "Sop-Frame-Identity"}
         self.assertFalse(self.request(path=base + "/session", headers=without_identity)[1]["canManageModels"])
         self.assertEqual(self.request(path=base + "/session", headers={})[0], 403)

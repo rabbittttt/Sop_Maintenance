@@ -143,7 +143,6 @@ class GridBatchTest(unittest.TestCase):
         created = self.store.save_grid_batch(self.body(entries=entries))["entry_ids"]
         members = [created["plus"], created["base"]]
         payload = {"changes": [self.delete(pid) for pid in members], "model_groups": [members]}
-        (self.root / "model_admins.json").write_text('["testadmin"]', encoding="utf-8")
         server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
         server.RequestHandlerClass = make_handler(self.store, self.root, server.server_port,
                                                   gateway=GatewayConfig("/sop", ORIGIN, KEY, True))
@@ -154,7 +153,7 @@ class GridBatchTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
 
         def submit(account, body):
-            headers = {**frame_headers(account), "X-SOP-User": account}
+            headers = {**frame_headers(account), "X-SOP-User": account, "X-SOP-Admin": "1" if account == "testadmin" else "0"}
             status, _, data = request(server, "/sop/api/products", method="POST", headers=headers, body=body)
             return status, json.loads(data)
 

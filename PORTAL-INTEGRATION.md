@@ -14,7 +14,7 @@
 
 SOP 网关校验可信代理和密钥，POST 还校验 Origin。PlanHub 的 Docker 发布版从包外 `planhub-runtime/config.json` 读取 `publicOrigin`、`sopSecret` 和 `sopSharedConfig`，启动时派生 `config/sop-local.json`。正式入口由公司认证网关核实部门访问资格，门户转发受信请求。后端 `allow_writes` 是全服务维护开关，门户正常运行时设为 `true`。网页保存、Excel 导入和个人视图采用外层系统传给 SOP 的账号；该账号用于业务署名。
 
-源码工作台在本机回环地址联调且允许写入时，与正式版已授权的车型管理员共用改名、删除和停用操作。发布包预览及正式部署按公司网关和 iframe 双方确认的工号授权。网关身份取自 `X-SOP-User`，支持纯工号、域账号、UPN 和门户的 `b64:` 传输格式。全新部署自动使用随版本发布的管理员授权。需要覆盖默认授权时，可在 `sop.sqlite3` 同目录放置 `model_admins.json`，内容为短工号数组，例如 `["staff001"]`。该文件优先，空数组关闭所有车型管理员权限。名单损坏、身份不符或暂停写入时均不可管理车型。
+工作台管理员需同时拥有 SOP 应用访问权。工作台代理逐次清除客户端的 X-SOP-* 请求头，按当前权限设置写入 X-SOP-Admin。SOP 在验证代理、写入权限、网关账号和页面工号后，仅接受唯一的管理员标记 1。旧版门户缺少标记时关闭车型管理。原 model_admins.json 和版本内置账号不再授权，升级前请在工作台核对人员，勿直接将原车型管理员批量提升为工作台管理员。开发版门户使用本机调试管理员，独立启动的本地调试仍仅允许回环地址管理。
 
 源码联调从本仓库启动 Python，默认与独立入口共用 `../工作台数据/database/sop/`。发布包的 `preview.cmd` 和正式容器默认共用包外 `planhub-runtime/database/sop/`、共享来源及 `logs/sop/`；两种方式应先停一方再启动另一方。源码联调使用 `--snapshot`、发布包本机试运行使用 `preview.cmd -Snapshot` 时才创建隔离数据副本。
 
