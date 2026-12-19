@@ -14,7 +14,7 @@ import sys
 
 import openpyxl
 
-from .paths import PROJECT_ROOT, sales_source_files, source_directory, runtime_data_directory
+from .paths import PROJECT_ROOT, order_workbook, sales_source_files, source_directory, runtime_data_directory
 
 
 ROOT = PROJECT_ROOT
@@ -100,7 +100,7 @@ def _source_file(path):
 
 def _option_consistency(source_dir):
     """Review monthly controls without importing conflicting option dimensions."""
-    path = source_dir / "鸿蒙智行大定选配比例分析.xlsx"
+    path = order_workbook(source_dir, "鸿蒙智行大定选配比例分析.xlsx")
     if not path.exists():
         return []
     workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -350,7 +350,7 @@ def _extract_version_reference(source_dir=None, *, as_of=None):
                 rows = list(sheet.iter_rows(values_only=True))
                 if not rows or tuple(rows[0][:3]) != ("指标", "统计类型", "分类"):
                     continue
-                generation = sheet.title[:-3]
+                generation = sheet.title[:-3].strip()
                 base = _product(generation, "")
                 month_columns = [(col, _month(value)) for col, value in enumerate(rows[0]) if col >= 3 and _month(value)]
                 version_rows, controls = [], {}
@@ -496,7 +496,7 @@ def _model_monthly_locks(source_dir, *, as_of=None):
             rows = list(sheet.iter_rows(values_only=True))
             if not rows or tuple(rows[0][:3]) != ("指标", "统计类型", "分类"):
                 continue
-            generation = sheet.title[:-3]
+            generation = sheet.title[:-3].strip()
             product = _product(generation, "")
             source_id = "src_" + hashlib.sha256((path.name + "|" + sheet.title).encode()).hexdigest()[:12]
             lock_rows = [(index, row) for index, row in enumerate(rows, 1)
@@ -628,12 +628,13 @@ def _build_lock_data(version_data, model_sales, basis):
                                   "reconciliation": version_data["meta"]["reconciliation"]}}
 
 
-def extract(source_dir=None, *, as_of=None, version_lock_basis=None):
-    """Read inputs without writing any file, including during source validation."""
+def extract(source_dir=None, *, as_of=None, version_lock_basis=None, _workbook=None):
+    """Read the same lock workbook for both totals without modifying the source."""
     source_dir = Path(source_dir) if source_dir is not None else source_directory(ROOT)
     basis = _resolve_lock_basis(version_lock_basis)
-    version_data = _extract_version_reference(source_dir, as_of=as_of)
-    models = _model_monthly_locks(source_dir, as_of=as_of)
+    workbook = _workbook or order_workbook(source_dir)
+    version_data = _extract_version_reference(workbook.parent, as_of=as_of)
+    models = _model_monthly_locks(workbook.parent, as_of=as_of)
     result = _build_lock_data(version_data, models, basis)
     result["meta"]["source_directory"] = str(source_dir.resolve())
     result["meta"]["source_schema_version"] = 2
@@ -643,9 +644,10 @@ def extract(source_dir=None, *, as_of=None, version_lock_basis=None):
 def refresh(source_dir=None, output_path=None, *, as_of=None, version_lock_basis=None):
     """Refresh the local JSON atomically from configured sources; never modify them."""
     source_dir = Path(source_dir) if source_dir is not None else source_directory(ROOT)
-    result = extract(source_dir, as_of=as_of, version_lock_basis=version_lock_basis)
+    workbook = order_workbook(source_dir)
+    result = extract(source_dir, as_of=as_of, version_lock_basis=version_lock_basis, _workbook=workbook)
     from .option_mix import source_sheets
-    result["option_mix_sheets"] = source_sheets(source_dir)
+    result["option_mix_sheets"] = source_sheets(source_dir, workbook=workbook)
     output_path = Path(output_path) if output_path is not None else runtime_data_directory(ROOT) / "sales.json"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_path.with_suffix(output_path.suffix + ".tmp")

@@ -15,6 +15,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from .lock_progress import LockProgress
+from .order_source import resolve_files
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
 from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts
 from .reconcile_baseline import capture_baseline
@@ -664,13 +665,15 @@ class Reconciliation:
             roots.insert(0, (orders.parent / "对账资料").resolve())
         result = {}
         for root in dict.fromkeys(roots):
-            if not root.is_dir():
-                continue
-            for path in sorted(root.iterdir()):
+            entries = list(root.iterdir()) if root.is_dir() else []
+            if root == orders:
+                entries = [path for path in entries if path.suffix.lower() != ".xlsx"]
+                entries.extend(resolve_files(root))
+            for path in sorted(entries):
                 name = path.name
                 if (name.startswith(("~$", ".")) or name.casefold() in EXCLUDED_SHARED_WORKBOOKS
                         or name.lower().endswith(".pending.xlsx") or path.suffix.lower() not in SHEET_TYPES
-                        or path.is_symlink() or not path.is_file() or path.resolve().parent != root):
+                        or path.is_symlink() or not path.is_file() or path.resolve().parent != path.parent):
                     continue
                 try:
                     info = path.stat()

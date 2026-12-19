@@ -33,6 +33,7 @@ from sop.export import ExportError, MAX_REQUEST_BYTES, PlanExport
 from sop.refresh import SalesRefresh
 from sop.source_rules import MergeRuleError
 from sop.gateway import GatewayConfig, GatewayError, attributed_body, canonical_origin, frame_identity
+from sop.order_source import SourceError
 from sop.option_mix import OptionMixError, read_option_mix
 from sop import user_views
 
@@ -367,7 +368,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 self._json({"error": str(error)}, 400)
             elif isinstance(error, ExportError):
                 self._json({"error": str(error)}, error.status)
-            elif isinstance(error, OptionMixError):
+            elif isinstance(error, (OptionMixError, SourceError)):
                 self._json({"error": str(error)}, 503)
             else:
                 LOGGER.exception("Request failed")

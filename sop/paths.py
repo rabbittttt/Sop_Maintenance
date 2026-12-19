@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+from .order_source import ORDER_FILES, SourceError, database_path, mode, resolve_files
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PLAN_WORKBOOK_NAME = "SOP计划维护.xlsx"
@@ -30,7 +32,23 @@ def source_directory(root):
     if os.environ.get("SOP_SOURCE_DIR"):
         return project_path(root, os.environ["SOP_SOURCE_DIR"])
     shared_root = _shared_data_root(root)
-    return shared_root / "订单汇总" if shared_root is not None else Path(root) / "input_file"
+    if shared_root is not None:
+        return shared_root / "订单汇总"
+    # A database-only installation need not create an empty Excel directory.
+    candidate = project_path(root, os.environ.get("PLANHUB_DATA_ROOT") or "../工作台数据") / "shared" / "订单汇总"
+    if mode() != "excel" and (mode() == "sqlite" or database_path(candidate).exists()):
+        return candidate
+    return Path(root) / "input_file"
+
+
+def order_workbook(directory, name=ORDER_FILES[2]):
+    """SOP uses the current workbook, which includes historical monthly rows."""
+    for path in resolve_files(directory, only=(name,), required=(name,)):
+        if path.name.casefold() == name.casefold():
+            return path
+    if mode() == "sqlite":
+        raise SourceError(f"缺数据：{name}")
+    return Path(directory) / name
 
 
 def service_log_directory(root):

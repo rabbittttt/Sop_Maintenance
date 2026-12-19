@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from .paths import PROJECT_ROOT, source_directory, runtime_data_directory
+from .paths import PROJECT_ROOT, order_workbook, source_directory, runtime_data_directory
 from .store import ValidationError
 
 LOGGER = logging.getLogger("sop")
@@ -24,7 +24,7 @@ SOURCE_FILES = ("鸿蒙智行锁单选配比例分析.xlsx",)
 
 def calculation_revision(root):
     digest = hashlib.sha256()
-    for name in ("sop/data.py", "sop/option_mix.py", "sop/paths.py", "sop/source_rules.py", "requirements.txt"):
+    for name in ("sop/data.py", "sop/order_source.py", "sop/option_mix.py", "sop/paths.py", "sop/source_rules.py", "requirements.txt"):
         digest.update(hashlib.sha256((root / name).read_bytes()).digest())
     return digest.hexdigest()
 
@@ -55,7 +55,7 @@ class SalesRefresh:
 
     def fingerprint(self):
         source = source_directory(self.root)
-        paths = [source / name for name in SOURCE_FILES]
+        paths = [order_workbook(source, name) for name in SOURCE_FILES]
         paths.append(runtime_data_directory(self.root) / "source_settings.json")
         result = []
         for path in paths:

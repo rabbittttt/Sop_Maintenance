@@ -12,7 +12,7 @@ from zipfile import BadZipFile
 
 import openpyxl
 
-from .paths import PROJECT_ROOT, source_directory
+from .paths import PROJECT_ROOT, order_workbook, source_directory
 from .source_rules import load_merge_rules, normalize_generation
 
 
@@ -279,9 +279,9 @@ def _source_rows(path):
             raise OptionMixError(f"无法读取锁单选配表：{error}") from error
 
 
-def source_sheets(source_dir=None):
+def source_sheets(source_dir=None, *, workbook=None):
     """Parse the same source version as monthly locks before it is published."""
-    path = Path(source_dir) / SOURCE_NAME if source_dir is not None else source_directory(PROJECT_ROOT) / SOURCE_NAME
+    path = workbook or order_workbook(source_dir or source_directory(PROJECT_ROOT))
     sheets, status, error = _source_rows(path)
     if status != "ready":
         raise OptionMixError(error or "选配来源尚未稳定。")
@@ -291,7 +291,7 @@ def source_sheets(source_dir=None):
 def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
     """Return shares for the requested period and map summary source names."""
     if published_sheets is None:
-        path = Path(source_dir) / SOURCE_NAME if source_dir is not None else source_directory(PROJECT_ROOT) / SOURCE_NAME
+        path = order_workbook(source_dir or source_directory(PROJECT_ROOT))
         sheets, status, error = _source_rows(path)
     else:
         sheets, status, error = published_sheets, "ready", None
