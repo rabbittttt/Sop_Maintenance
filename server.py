@@ -39,6 +39,14 @@ from sop import user_views
 
 ROOT = Path(__file__).resolve().parent
 LOGGER = logging.getLogger("sop")
+# Keep browser assets independent of Windows registry file associations.
+WEB_MIME_TYPES = {
+    ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript",
+    ".json": "application/json", ".wasm": "application/wasm",
+    ".ico": "image/x-icon", ".png": "image/png", ".svg": "image/svg+xml",
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+    ".woff": "font/woff", ".woff2": "font/woff2",
+}
 OCR_LANG_PATH = "reconcile_ingest/vendor/tesseract/lang/"
 OCR_LANG_FILES = {"eng.traineddata", "chi_sim.traineddata"}
 
@@ -293,7 +301,10 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                         if self.command not in {"GET", "HEAD"}:
                             raise GatewayError("应用路径不存在。", 404)
                         self.send_response(308)
-                        self.send_header("Location", gateway.base_path + "/")
+                        # Preserve any outer gateway prefix stripped by the portal.
+                        target = gateway.base_path.rsplit("/", 1)[-1] + "/"
+                        query = urlparse(self.path).query
+                        self.send_header("Location", target + ("?" + query if query else ""))
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                         return False
@@ -498,7 +509,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                         # canonical_origin restricts the value to an ASCII HTTP(S) origin.
                         encoded = encoded.replace(b'name="sop-parent-origin" content=""',
                                                   f'name="sop-parent-origin" content="{frame_origin}"'.encode("ascii"))
-                    content_type = ("text/javascript" if target.suffix.lower() == ".mjs" else
+                    content_type = (WEB_MIME_TYPES.get(target.suffix.lower()) or
                                     mimetypes.guess_type(target.name)[0] or "application/octet-stream")
                     if content_type.startswith("text/") or content_type in {"application/javascript", "application/json"}:
                         content_type += "; charset=utf-8"

@@ -31,6 +31,13 @@ function fixture(base='/sop/', frameAccount=null) {
 // Every request, including binary imports/exports and snapshots, shares one scoped transport.
 assert.equal((source.match(/\bfetch\s*\(/g)||[]).length,1);
 assert.doesNotMatch(source,/(?:href|src)\s*=\s*['"]\/api\//);
+const nested='/outer/hima-apps/session/sop/';
+const embedded=fixture(nested);
+embedded.respond('/api/state',200,{products:[]});
+await embedded.run("api('/api/state')");
+assert.equal(embedded.requests[0].path,nested+'api/state');
+assert.equal(embedded.run("serviceUrl('/api/snapshots/12/excel')"),nested+'api/snapshots/12/excel');
+
 let f=fixture();
 assert.equal(f.run("serviceUrl('/api/history?product_id=a%2Fb&month=2026-11')"),'/sop/api/history?product_id=a%2Fb&month=2026-11');
 assert.equal(f.run("serviceUrl('/api/snapshots/12/excel')"),'/sop/api/snapshots/12/excel');

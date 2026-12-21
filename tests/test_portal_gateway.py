@@ -12,7 +12,7 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 
 from server import make_handler
 from sop.gateway import GatewayConfig, GatewayError, canonical_origin
@@ -118,6 +118,23 @@ class GatewayHTTPTest(unittest.TestCase):
                 self.assertFalse(session["canManageModels"])
                 self.assertTrue(session["canWrite"])
 
+    def test_assets_ignore_incorrect_windows_mime_associations(self):
+        assets = {
+            "index.html": "text/html", "styles.css": "text/css", "app.js": "text/javascript",
+            "reconcile.mjs": "text/javascript", "sop-icon.png": "image/png", "favicon.ico": "image/x-icon",
+            "logo.svg": "image/svg+xml", "languages.json": "application/json", "font.woff2": "font/woff2",
+        }
+        with tempfile.TemporaryDirectory() as directory, patch("mimetypes.guess_type", return_value=("text/plain", None)):
+            root = Path(directory)
+            with running(web_root=root) as (server, _, _):
+                for name, expected in assets.items():
+                    with self.subTest(asset=name):
+                        (root / name).write_bytes(b"fixture")
+                        code, headers, body = request(server, "/sop/" + name + "?v=1")
+                        self.assertEqual((code, body), (200, b"fixture"))
+                        self.assertEqual(headers["Content-Type"].split(";")[0], expected)
+                        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+
     def test_reload_reads_current_frontend_files_in_running_portal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -176,8 +193,12 @@ class GatewayHTTPTest(unittest.TestCase):
             self.assertNotIn("frame-ancestors", headers.get("Content-Security-Policy", ""))
             self.assertEqual(request(server, "/api/products")[0], 404)
             self.assertEqual(request(server, "/sop-other/api/products")[0], 404)
-            self.assertEqual(request(server, "/sop")[0:1], (308,))
-            self.assertEqual(request(server, "/sop")[1]["Location"], "/sop/")
+            for method, query in (("GET", ""), ("HEAD", "?view=a%2Fb&month=26-12")):
+                code, headers, _ = request(server, "/sop" + query, method=method)
+                self.assertEqual(code, 308)
+                for prefix in ("", "/outer/hima-apps/session"):
+                    self.assertEqual(urljoin(ORIGIN + prefix + "/sop" + query, headers["Location"]),
+                                     ORIGIN + prefix + "/sop/" + query)
             code, headers, body = request(server, method="HEAD")
             self.assertEqual(code, 200)
             self.assertEqual(body, b"")
