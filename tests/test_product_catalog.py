@@ -88,8 +88,8 @@ class ProductCatalogTest(unittest.TestCase):
         self.assertEqual(state["plans"][0]["product_id"], "stable-2026")
         self.assertEqual((state["sales"][0]["product_id"], state["sales"][0]["value"]), ("stable-2026", 18))
         records = list_operations(self.store, "catalog")["items"]
-        self.assertEqual(records[0]["detail"], "车型与版本无变化")
-        self.assertIn("变更 1 项", records[1]["detail"])
+        self.assertEqual(len(records), 2)
+        self.assertIn("变更 1 项", records[0]["detail"])
         self.assertEqual(self.store.source_aliases(), {"new-id": "stable-2026"})
 
     def test_same_label_other_year_and_ambiguous_sources_remain_separate(self):
@@ -113,11 +113,32 @@ class ProductCatalogTest(unittest.TestCase):
         retained = [{**p, "source_present": False, "revision": 2, "updated_at": "new"} for p in old]
         incoming = [{**p, "id": f"new-{n}"} for n, p in enumerate(old)]
         record(retained + incoming)
-        self.assertEqual(list_operations(self.store, "catalog")["items"][0]["detail"], "车型与版本无变化")
+        self.assertEqual(len(list_operations(self.store, "catalog")["items"]), 2)
         incoming[0]["active"] = False
         record(retained + incoming + [{**incoming[1], "id": "new-version", "version": "新版本", "name": "新版本"}])
         self.assertEqual(list_operations(self.store, "catalog")["items"][0]["detail"],
                          "新增 1 项（新版本）；变更 1 项（智界 R7 版本0）")
+
+    def test_unchanged_catalog_is_excluded_before_grouping_and_paging(self):
+        from unittest.mock import patch
+
+        self.plan()
+        db = self.store.db
+        operation = db.execute("SELECT operation_id FROM events ORDER BY id DESC LIMIT 1").fetchone()[0]
+        self.store._record_catalog("测试维护人", "同次保存", operation_id=operation)
+        self.store._record_catalog("来源刷新", "刷新")
+        self.assertEqual(db.execute("SELECT count(*) FROM catalog_versions").fetchone()[0], 3)
+        with patch("sop.operations.PAGE_SIZE", 1):
+            catalog = list_operations(self.store, "catalog")
+            self.assertEqual(catalog["remaining_pages"], 1)
+            self.assertIsNone(catalog["next_cursor"])
+            first = list_operations(self.store)
+            self.assertEqual(first["remaining_pages"], 2)
+            self.assertNotIn("changes", first["items"][0])
+            self.assertIn("SOP计划量", first["items"][0]["detail"])
+            last = list_operations(self.store, cursor=first["next_cursor"])
+            self.assertEqual(last["items"], catalog["items"])
+            self.assertIsNone(last["next_cursor"])
 
     def test_unique_manual_and_new_source_same_label_share_one_identity(self):
         manual = self.store.save_products({"changes": [{"brand": "问界", "model": "M7", "version": "Max"}]})["items"][0]

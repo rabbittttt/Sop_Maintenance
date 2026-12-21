@@ -26,7 +26,7 @@ def _decode_cursor(value):
         raise ValidationError("操作记录翻页位置无效。") from None
 
 
-def _page_keys(db, entity, cursor):
+def _page_keys(db, entity, cursor, catalog_details):
     sources, args = [], []
     boundary = _decode_cursor(cursor) if cursor else None
     if not entity or entity in EVENT_NAMES:
@@ -50,6 +50,9 @@ def _page_keys(db, entity, cursor):
         if not entity or entity == kind:
             sources.append(f"""SELECT recorded_at, '{kind}' AS entity, id AS entry, '' AS batch,
                 operation_id, owner, COALESCE(operation_id, '{kind}:' || id) AS group_key FROM {table}""")
+            if kind == "catalog":
+                sources[-1] += " WHERE id IN (SELECT value FROM json_each(?))"
+                args.append(json.dumps([entry for entry, detail in catalog_details.items() if detail]))
     # Reconciliation creates its tables only when first used.
     if (not entity or entity == "reconcile") and db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_audit'").fetchone():
@@ -135,17 +138,23 @@ def _catalog_changes(before, after):
     return added, changed, removed
 
 
-def _catalog(db, entry, snapshot):
-    row = db.execute("SELECT owner, reason FROM catalog_versions WHERE id=?", (entry,)).fetchone()
-    prior = db.execute("SELECT MAX(id) FROM catalog_versions WHERE id < ?", (entry,)).fetchone()[0]
-    before, after = snapshot(prior), snapshot(entry)
+def _catalog_detail(before, after):
     added, changed, removed = _catalog_changes(before, after)
     parts = []
     for label, items in (("新增", added), ("变更", changed), ("移出", removed)):
         if items:
             names = "、".join(p.get("name") or p["id"] for p in items[:3])
             parts.append(f"{label} {len(items)} 项（{names}{'等' if len(items) > 3 else ''}）")
-    return row["owner"], "更新车型目录", "车型与版本", "", "；".join(parts) or "车型与版本无变化", row["reason"]
+    return "；".join(parts)
+
+
+def _refresh_catalog_details(store, snapshot):
+    # Catalog snapshots are immutable. Compare each pair once, including hidden refreshes.
+    details = store.catalog_operation_details
+    prior = next(reversed(details), None)
+    for (entry,) in store.db.execute("SELECT id FROM catalog_versions WHERE id > ? ORDER BY id", (prior or 0,)):
+        details[entry] = _catalog_detail(snapshot(prior), snapshot(entry))
+        prior = entry
 
 
 def _committee(db, entry):
@@ -191,7 +200,7 @@ def _reconcile(db, batch, revision):
     return row["owner"], actions[action], row["name"], "", detail, ""
 
 
-def _operation(db, key, entity_filter, catalog_at, snapshot):
+def _operation(db, key, entity_filter, catalog_at, catalog_details):
     kind, entry = key["entity"], key["entry"]
     single = key["member_count"] == 1
     operation_id = key["operation_id"]
@@ -219,7 +228,11 @@ def _operation(db, key, entity_filter, catalog_at, snapshot):
             entries = [entry] if single else [
                 row[0] for row in db.execute(f"SELECT id FROM {table} WHERE operation_id=? ORDER BY id", (operation_id,))]
             for member in entries:
-                values.append(_catalog(db, member, snapshot) if member_kind == "catalog" else _committee(db, member))
+                if member_kind == "committee":
+                    values.append(_committee(db, member))
+                elif catalog_details.get(member):
+                    row = db.execute("SELECT owner, reason FROM catalog_versions WHERE id=?", (member,)).fetchone()
+                    values.append((row["owner"], "更新车型目录", "车型与版本", "", catalog_details[member], row["reason"]))
     if kind == "reconcile":
         values.append(_reconcile(db, key["batch"], entry))
     fields = ("owner", "action", "subject", "month", "detail", "reason")
@@ -274,8 +287,11 @@ def list_operations(store, entity=None, cursor=None):
         return snapshot(entry or catalog_id_at(stamp))
 
     with store.lock:
-        keys, remaining_pages = _page_keys(db, entity, cursor)
-        items = [_operation(db, key, entity, catalog_at, snapshot) for key in keys]
+        if not entity or entity == "catalog":
+            _refresh_catalog_details(store, snapshot)
+        details = store.catalog_operation_details
+        keys, remaining_pages = _page_keys(db, entity, cursor, details)
+        items = [_operation(db, key, entity, catalog_at, details) for key in keys]
         next_cursor = None
         if remaining_pages > 1:
             next_cursor = json.dumps([keys[-1][field] for field in ("recorded_at", "entity", "entry", "batch")],

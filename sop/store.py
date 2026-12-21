@@ -162,6 +162,7 @@ class SOPStore:
         self.sales_path = Path(sales_path)
         self.clock = clock
         self.lock = threading.RLock()
+        self.catalog_operation_details = {}
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(self.db_path), check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
