@@ -15,6 +15,11 @@ def create_schema(db):
             period TEXT NOT NULL, level INTEGER NOT NULL, scope TEXT NOT NULL,
             brands TEXT NOT NULL, model_keys TEXT NOT NULL, model_count INTEGER NOT NULL,
             owner TEXT NOT NULL, recorded_at TEXT NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS plan_save_versions (
+            operation_id TEXT PRIMARY KEY, catalog_id INTEGER, rules_id INTEGER, settings_id INTEGER);
+        CREATE TABLE IF NOT EXISTS committee_backfills (
+            event_id INTEGER PRIMARY KEY REFERENCES events(id),
+            decision_id INTEGER NOT NULL UNIQUE REFERENCES committee_decisions(id));
         CREATE INDEX IF NOT EXISTS committee_period ON committee_decisions(period, id);
         CREATE TABLE IF NOT EXISTS committee_meeting_dates (
             id INTEGER PRIMARY KEY, decision_id INTEGER NOT NULL REFERENCES committee_decisions(id),
@@ -80,7 +85,7 @@ def validate_meeting_date(value, latest_day):
     return value
 
 
-def validate_request(value, store, sales, current_month, plan_end):
+def validate_request(value, store, sales, current_month, plan_end, *, historical=None):
     fields = {"level", "period", "meeting_no", "meeting_date", "scope", "brands", "model_keys", "base_revision", "start_month", "end_month"}
     if not isinstance(value, dict) or set(value) - fields:
         raise ValidationError("计委决策格式无效。")
@@ -118,10 +123,10 @@ def validate_request(value, store, sales, current_month, plan_end):
     base = value.get("base_revision")
     if not isinstance(base, str) or not base or len(base) > 100:
         raise ValidationError("计委决策缺少计划基准，请刷新后重试。")
-    if base != revision(store):
+    if base != (historical["base_revision"] if historical else revision(store)):
         raise ConflictError([{"kind": "committee", "reason": "plans_changed",
                               "message": "计委决策的计划或车型目录已更新，请刷新后核对决策范围和数量。"}])
-    months = plan_months(current_month, plan_end, sales, store.view_plans(sales))
+    months = historical["months"] if historical else plan_months(current_month, plan_end, sales, store.view_plans(sales))
     if start_month not in months or end_month not in months:
         raise ValidationError(f"计委决策月份须在开放计划范围 {months[0]} 至 {months[-1]} 内。")
     meeting_date = validate_meeting_date(value["meeting_date"], store.clock().astimezone(TZ).date().isoformat()) if "meeting_date" in value else None
@@ -171,21 +176,29 @@ def _selected_groups(request, before, after):
     return {key: products for key, products in after.items() if key in selected}
 
 
-def capture(store, request, before, sales, owner, recorded_at, *, operation_id):
-    """Freeze effective monthly totals and the raw model/version inputs used by them."""
-    groups = _model_groups(sales)
-    selected = _selected_groups(request, _model_groups(before), groups)
+def contributors(groups, selected):
     all_products = {p["id"]: p for products in groups.values() for p in products}
     contributing = {}
     for key, products in selected.items():
         linked_ids = {pid for p in products for pid in p.get("summary_member_product_ids", [])}
         own_ids = {p["id"] for p in products}
         contributing[key] = [*products, *(all_products[pid] for pid in sorted(linked_ids - own_ids) if pid in all_products)]
+    return contributing
+
+
+def capture(store, request, before, sales, owner, recorded_at, *, operation_id, historical_plans=None):
+    """Freeze effective monthly totals and the raw model/version inputs used by them."""
+    groups = _model_groups(sales)
+    selected = _selected_groups(request, _model_groups(before), groups)
+    contributing = contributors(groups, selected)
     frozen_products = {p["id"]: p for products in contributing.values() for p in products}
 
     start_month, end_month = request["start_month"], request["end_month"]
-    raw_plans = store.db.execute("SELECT * FROM plans WHERE month BETWEEN ? AND ? ORDER BY product_id, month",
-                                 (start_month, end_month))
+    if historical_plans is None:
+        raw_plans = store.db.execute("SELECT * FROM plans WHERE month BETWEEN ? AND ? ORDER BY product_id, month",
+                                     (start_month, end_month))
+    else:
+        raw_plans = (row for row in historical_plans if start_month <= row["month"] <= end_month)
     plans = [dict(row) for row in raw_plans if row["product_id"] in frozen_products]
     months = month_range(start_month, end_month)
     plan_index = {(row["product_id"], row["month"]): row for row in plans}

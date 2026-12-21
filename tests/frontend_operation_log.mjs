@@ -19,6 +19,7 @@ Object.defineProperty(app, 'innerHTML', {set() {
 }});
 const context = vm.createContext({
   page:'operation-log', document:{hidden:false}, pageHeading:()=>'',
+  access:{canWrite:true}, committeeLevels:['普通保存','一级计委','二级计委','三级计委'],
   opt:(id, label)=>`<option value="${id}">${label}</option>`,
   URLSearchParams, dateText:v=>v, esc:v=>String(v ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;'),
   $:selector=>elements.get(selector) ?? (selector === '#operation-log-filter' ? null : node(selector)),
@@ -27,6 +28,15 @@ const context = vm.createContext({
 vm.runInContext(source, context);
 const fixture = {recorded_at:'2026-10-22 20:00:00',owner:'张三',action:'修改计划',subject:'智界 R7',month:'2026-12',detail:'SOP计划量 100 → 0',reason:'<test>'};
 const renderTable = vm.runInContext('operationLogTable', context);
+const ordinary = {...fixture, plan_event:25};
+assert.match(renderTable([ordinary]), /data-action="committee-backfill" data-event="25">补标计委/);
+assert.doesNotMatch(renderTable([fixture]), /补标计委/);
+context.access.canWrite=false;
+assert.doesNotMatch(renderTable([ordinary]), /补标计委/);
+const tagged = {...fixture, decision:{id:6,level:3,period:'2026-10',meeting_no:2}};
+assert.match(renderTable([tagged]), /data-operation-decision="6">三级计委 · 2026-10 第2次/);
+context.access.canWrite=true;
+assert.doesNotMatch(renderTable([tagged]), /补标计委/);
 const second = {...fixture, month:'2027-01', detail:'预测销量 — → 80'};
 const grouped = renderTable([{...fixture, changes:[fixture, second]}, fixture]);
 assert.equal(grouped.match(/<tbody>(.*?)<\/tbody>/s)[1].match(/<tr>/g).length, 2);

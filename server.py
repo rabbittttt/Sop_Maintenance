@@ -429,6 +429,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                         generation_view = {"error": str(error)}
                     self._json({"data_revision": store.data_revision(), "source_refresh": source_refresh.status(),
                                 "generation_view": generation_view, "demand_revision": demand.revision(store)})
+                elif path == "/api/operations/committee":
+                    from sop.committee_backfill import preview
+                    self._json(preview(store, query.get("event")))
                 elif path == "/api/operations":
                     from sop.operations import list_operations
                     self._json(list_operations(store, query.get("entity"), query.get("cursor")))
@@ -612,6 +615,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     result = store.save_plans(body)
                 elif path == "/api/plans/batch-edit":
                     result = store.save_grid_batch(body, can_manage_models=self._can_manage_models())
+                elif path == "/api/operations/committee":
+                    from sop.committee_backfill import confirm
+                    result = confirm(store, body, actor or body.get("owner"))
                 elif path == "/api/committee-decisions/meeting-date":
                     from sop.committee import save_meeting_date
                     result = save_meeting_date(store, {**body, "owner": actor or body.get("owner")})

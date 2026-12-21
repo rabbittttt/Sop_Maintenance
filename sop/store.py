@@ -1195,6 +1195,13 @@ class SOPStore:
                 json.dumps(before, ensure_ascii=False) if before else None,
                 json.dumps(row, ensure_ascii=False), owner, row.get("reason", reason), row.get("notes", notes), recorded_at, operation_id))
             saved.append(row)
+        if entity == "plan" and saved:
+            # Pin the catalogs even when multiple saves have the same timestamp.
+            # A catalog created later in this batch takes precedence on replay.
+            self.db.execute("""INSERT INTO plan_save_versions
+                SELECT ?, (SELECT MAX(id) FROM catalog_versions),
+                          (SELECT MAX(id) FROM generation_rules_versions),
+                          (SELECT MAX(id) FROM settings_versions)""", (operation_id,))
         return saved
 
     def data_revision(self):

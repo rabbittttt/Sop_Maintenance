@@ -128,7 +128,11 @@ def _committee(db, entry):
                             WHERE decision_id=? ORDER BY brand, model LIMIT 3""", (entry,))
         labels = "、".join(f"{brand} {model}" for brand, model in models)
         scope = labels + ("等" if row["model_count"] > 3 else "") + " · " + scope
-    return row["owner"], "保存计委决策", level + "计委", row["period"], f"第 {row['meeting_no']} 次 · {scope}", ""
+    source = db.execute("""SELECT e.recorded_at, e.owner FROM committee_backfills b
+                           JOIN events e ON e.id=b.event_id WHERE b.decision_id=?""", (entry,)).fetchone()
+    reason = f"原保存 {source[0][:19].replace('T', ' ')} · {source[1]}" if source else ""
+    action = "补标计委决策" if source else "保存计委决策"
+    return row["owner"], action, level + "计委", row["period"], f"第 {row['meeting_no']} 次 · {scope}", reason
 
 
 def _reconcile(db, batch, revision):
@@ -160,6 +164,7 @@ def _operation(db, key, entity_filter, catalog_at, snapshot):
     operation_id = key["operation_id"]
     kinds = {kind} if single or not operation_id else ({entity_filter} if entity_filter else ENTITIES)
     values = []
+    plan_event = None
     if kinds.intersection(EVENT_NAMES):
         if single:
             where, args = "id=?", (entry,)
@@ -172,7 +177,10 @@ def _operation(db, key, entity_filter, catalog_at, snapshot):
                 where += " AND entity=?"
                 args += (entity_filter,)
         events = db.execute(f"SELECT * FROM business_events WHERE {where} ORDER BY id", args)
-        values.extend(_event(row, catalog_at) for row in events)
+        for row in events:
+            values.append(_event(row, catalog_at))
+            if row["entity"] == "plan" and row["action"] != "delete":
+                plan_event = row["id"]
     for member_kind, table in (("catalog", "catalog_versions"), ("committee", "committee_decisions")):
         if member_kind in kinds:
             entries = [entry] if single else [
@@ -190,6 +198,14 @@ def _operation(db, key, entity_filter, catalog_at, snapshot):
             if any(change[field] != item[field] for change in changes):
                 item[field] = "批量维护" if field == "action" else ""
         item["detail"] = ""
+    if plan_event:
+        tagged = db.execute("""SELECT d.id, d.level, d.period, d.meeting_no FROM committee_decisions d
+            WHERE d.operation_id=? OR d.id=(SELECT decision_id FROM committee_backfills WHERE event_id=?)""",
+            (operation_id, plan_event)).fetchone()
+        if tagged:
+            item["decision"] = dict(tagged)
+        else:
+            item["plan_event"] = plan_event
     return item
 
 

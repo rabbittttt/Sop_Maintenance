@@ -1025,6 +1025,25 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 
 #operation-log-page-count { font-size: var(--type-note); }
 #operation-log-search { width: 224px; }
+.operation-log-table .operation-tag {
+  display: block; margin-top: 3px; font-size: var(--type-note); white-space: normal; text-align: left;
+}
+dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
+#operation-tag-form .tag-fields {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 14px;
+}
+#operation-tag-form .tag-fields .toolbar { display: contents; }
+#operation-tag-form .tag-fields label:has(#grid-committee-scope) { grid-column: span 2; }
+#operation-tag-form .field input[type=date], #operation-tag-form .field input[type=month] { padding-inline: 6px; }
+#operation-tag-form .field.inline-field { flex-direction: column; align-items: stretch; gap: 4px; }
+#operation-tag-form .field :is(input,select) { width: 100%; max-width: none; min-width: 0; }
+#operation-tag-form .table-scroll { margin-top: 12px; max-height: 32vh; }
+#operation-tag-form .detail-table :is(th,td) { padding: 7px 10px; white-space: nowrap; }
+#operation-tag-form tbody th { font-weight: 500; text-align: left; }
+#operation-tag-form .inline-error:empty { display: none; }
+@media (max-width: 640px) {
+  #operation-tag-form .tag-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .operation-log-table { table-layout: fixed; }
 .operation-log-table :is(th, td) { padding: 8px 12px; vertical-align: top; }
 .operation-log-table td { overflow-wrap: anywhere; }

@@ -43,7 +43,7 @@ function operationLogRow(item) {
   return `<tr>
     <td>${esc(dateText(item.recorded_at))}</td>
     <td>${esc(item.owner || '—')}</td>
-    <td>${esc(actions.length === 1 ? actions[0] : '批量维护')}</td>
+    <td>${esc(actions.length === 1 ? actions[0] : '批量维护')}${operationDecision(item)}</td>
     <td>${esc(subject || '—')}${month ? `<small>${esc(month)}</small>` : ''}</td>
     <td>${visibleDetails}${reason ? `<small>${esc(reason)}</small>` : ''}</td>
   </tr>`;
@@ -123,4 +123,88 @@ async function operationLogPage({background=false}={}) {
     if (request === operationLogRequest) operationLogLoading = false;
     if (!background && isCurrent()) content.setAttribute('aria-busy', 'false');
   }
+}
+
+function operationDecision(item) {
+  const decision = item.decision;
+  if (decision) return `<button class="text-button operation-tag" data-operation-decision="${decision.id}">${committeeLevels[decision.level]} · ${esc(decision.period)} 第${decision.meeting_no}次</button>`;
+  if (!item.plan_event || !access.canWrite) return '';
+  return `<button type="button" class="text-button operation-tag" data-action="committee-backfill" data-event="${item.plan_event}">补标计委</button>`;
+}
+
+async function openOperationTag(eventId) {
+  const source = await api('/api/operations/committee?event=' + encodeURIComponent(eventId));
+  if (page !== 'operation-log' || $('#edit-dialog').open) return;
+  const savedDay = source.recorded_at.slice(0,10);
+  const draft = {level:0, period:savedDay.slice(0,7), meeting_date:savedDay, meeting_no:1, scope:'brands',
+    brands:[], model_keys:[], start_month:source.start_month, end_month:source.end_month, base_revision:source.base_revision};
+  openDialog(`<form id="operation-tag-form">
+    <h2>补标计委决策</h2>
+    <p class="muted">原保存 · ${esc(dateText(source.recorded_at))} · ${esc(source.owner)}</p>
+    ${access.user ? '' : `<label class="field">补标人<input id="tag-owner" required maxlength="100" value="${esc(owner)}"></label>`}
+    <div class="tag-fields">${committeeFields(draft,source)}</div>
+    <div class="tag-scope"></div><div class="tag-preview"></div>
+    <div class="inline-error" role="alert"></div>
+    <div class="dialog-actions"><button type="button" class="button" data-close>取消</button>
+      <button type="submit" class="button primary" disabled>确认补标</button></div>
+  </form>`);
+  const form = $('#operation-tag-form'), submit = $('button[type=submit]',form), error = $('.inline-error',form);
+  const control = id => form.querySelector('#grid-'+id);
+  function preview() {
+    const months = source.months.filter(m=>draft.start_month && m>=draft.start_month && m<=draft.end_month);
+    const selected = source.models.filter(m=>draft.scope==='all' ||
+      (draft.scope==='brands' && draft.brands.includes(m.brand)) ||
+      (draft.scope==='models' && draft.model_keys.includes(m.value)));
+    const count = $('#grid-committee-count',form);
+    if (count) count.textContent = draft.scope==='brands' ? draft.brands.length : draft.model_keys.length;
+    const ready = draft.level && months.length && selected.length;
+    submit.disabled = !ready || !access.canWrite;
+    $('.tag-preview',form).innerHTML = ready ? `<div class="table-scroll"><table class="detail-table">
+      <thead><tr><th scope="col">原保存计划量</th>${months.map(m=>`<th scope="col" class="number">${esc(m)}</th>`).join('')}</tr></thead>
+      <tbody>${selected.map(m=>`<tr><th scope="row">${esc(m.brand)} ${esc(m.model)}${m.parent?' · 单代际':m.summary?' · 汇总':''}</th>
+      ${months.map(month=>`<td class="number">${fmt(m.amounts[month])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '';
+  }
+  function collect() {
+    Object.assign(draft, {level:Number(control('committee-level').value),period:control('committee-period').value,
+      meeting_date:control('meeting-date').value,meeting_no:Number(control('meeting-no').value),
+      scope:control('committee-scope').value,start_month:control('committee-start').value,end_month:control('committee-end').value});
+    const field = draft.scope==='brands'?'brands':'model_keys';
+    draft[field] = $$('[data-committee-selection]:checked',form).map(el=>el.value);
+  }
+  const scope = () => { $('.tag-scope',form).innerHTML=committeeSelectionControls(draft,source.models); };
+  scope();
+  preview();
+  form.onchange = e => {
+    error.textContent='';
+    if (e.target===control('committee-scope')) { draft.scope=e.target.value; scope(); }
+    collect();
+    if (e.target===control('committee-start')) {
+      if(draft.end_month<draft.start_month) draft.end_month='';
+      const end=control('committee-end');
+      end.disabled=!draft.start_month;
+      end.innerHTML='<option value="">选择月份</option>'+source.months.filter(m=>m>=draft.start_month)
+        .map(m=>opt(m,shortMonth(m),draft.end_month)).join('');
+    }
+    preview();
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if(submit.disabled) return;
+    collect();
+    submit.disabled=true;
+    try {
+      const committee=committeePayload(draft,source);
+      if(!committee) throw new Error('请选择计委级别');
+      await api('/api/operations/committee',{event:source.event,owner:access.user||$('#tag-owner',form).value,committee});
+    } catch (err) {
+      error.textContent=err.message;
+      submit.disabled=!access.canWrite;
+      return;
+    }
+    if(!form.isConnected)return;
+    closeDialog();
+    toast('已补标'+committeeLevels[draft.level]);
+    await operationLogPage();
+    try {await load(false);} catch(err){toast(err.message,true);}
+  };
 }

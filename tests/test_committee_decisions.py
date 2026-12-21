@@ -88,6 +88,75 @@ class CommitteeDecisionsTest(unittest.TestCase):
         return {(row["level"], row["model_key"], row["month"]): row["sop"]
                 for row in self.store.state()["committee"]["amounts"]}
 
+    def test_backfill_from_original_brand_save_ignores_later_edits(self):
+        from sop.committee_backfill import preview, confirm
+        from sop.operations import list_operations
+
+        # Same clock, different transactions. One changed cell, several untouched models.
+        self.store.save_grid_batch(self.body(changes=[self.edit("r7-pro", 81)]))
+        source = list_operations(self.store, "plan")["items"][0]["plan_event"]
+        self.store.save_grid_batch(self.body(changes=[self.edit("r7-pro", 300), self.edit("r7-max", 250)]))
+        view = preview(self.store, source)
+        self.assertEqual(next(p for p in view["models"] if p["value"] == self.older_r7)["amounts"][self.target], 101)
+        self.store.save_grid_batch(self.body(changes=[self.edit("r7-pro", 390)]))
+        request = self.confirm(3, scope="brands", brands=["智界"], end_month=self.target)["committee"]
+        request.update(meeting_date="2026-10-28", meeting_no=2, base_revision=view["base_revision"])
+        body = {"event": source, "owner": "伪造", "committee": request}
+        before = [tuple(row) for row in self.store.db.execute("SELECT * FROM plans")]
+        tagged = confirm(self.store, body, "补标人")["committee"]
+        self.assertEqual(tagged["owner"], "补标人")
+        self.assertEqual([tuple(row) for row in self.store.db.execute("SELECT * FROM plans")], before)
+        self.assertEqual(self.amounts(), {(3,self.older_r7,self.target):101, (3,self.newer_r7,self.target):40,
+                                          (3,self.s7,self.target):0})
+        item = list_operations(self.store, "plan")["items"][2]
+        self.assertEqual(item["decision"]["id"], tagged["id"])
+        self.assertEqual(item["owner"], "计委记录人")
+        self.assertNotIn("plan_event", item)
+        audit = list_operations(self.store, "committee")["items"][0]
+        self.assertEqual((audit["owner"],audit["action"]), ("补标人","补标计委决策"))
+        with self.assertRaisesRegex(ValidationError, "已有计委标签"):
+            confirm(self.store, body, "另一人")
+        self.assertEqual(len(self.store.committee_decisions()["items"]),1)
+
+    def test_backfill_uses_original_generation_and_rejects_forged_inputs(self):
+        from sop.committee_backfill import preview, confirm
+        from sop.operations import list_operations
+
+        event = list_operations(self.store,"plan")["items"][0]["plan_event"]
+        self.store.save_grid_batch(self.body(changes=[self.edit("member-a", 90)]))
+        write_rules(self.rules,{})
+        self.store.read_sales()
+        request = self.confirm(2,scope="models",models=[self.parent_model])["committee"]
+        request.update(meeting_date="2026-10-28",base_revision=preview(self.store,event)["base_revision"])
+        body = {"event":event, "committee":request}
+        with self.assertRaises(ConflictError):
+            confirm(self.store,{**body,"committee":dict(request,base_revision="other")},"补标人")
+        with self.assertRaises(ValidationError):
+            confirm(self.store,{**body,"plans":[]},"补标人")
+        with self.assertRaises(ValidationError):
+            preview(self.store,event-1)
+        self.assertFalse(self.store.committee_decisions()["items"])
+        confirm(self.store,body,"补标人")
+        self.assertEqual(self.amounts(),{(2,self.parent_model,self.target):30,(2,self.parent_model,self.next_target):None})
+
+    def test_backfill_older_save_and_already_tagged_batch(self):
+        from sop.committee_backfill import preview
+        from sop.operations import list_operations
+
+        self.now = self.now.replace(hour=13)
+        self.store.save_grid_batch(self.body(changes=[self.edit("r7-pro",95)]))
+        event = list_operations(self.store,"plan")["items"][0]["plan_event"]
+        self.store.db.execute("DELETE FROM plan_save_versions")
+        self.now = self.now.replace(hour=14)
+        self.store.save_grid_batch(self.confirm(changes=[self.edit("r7-pro",120)]))
+        models = preview(self.store,event)["models"]
+        self.assertEqual(next(p for p in models if p["value"]==self.older_r7)["amounts"][self.target],115)
+        row = list_operations(self.store,"plan")["items"][0]
+        self.assertNotIn("plan_event",row)
+        self.assertEqual(row["decision"]["level"],1)
+        with self.assertRaises(ValidationError):
+            preview(self.store,event+1)
+
     def test_meeting_batches_keep_separate_rounds_and_legacy_rows(self):
         from sop.committee import create_schema
 

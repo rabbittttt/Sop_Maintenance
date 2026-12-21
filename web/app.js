@@ -11,7 +11,7 @@ const serviceBase = (() => {
 const frameAccount = typeof window === 'undefined' ? null : window.sopFrameAccount;
 const access = {gateway:!!serviceBase,canWrite:!serviceBase && !frameAccount,canManageModels:false,user:'',message:serviceBase?'正在连接业务服务…':''};
 const hasTrustedOperator = () => !!frameAccount || access.gateway || !!access.user;
-const writeActions = new Set(['grid-save','grid-add','manage-products','new-product','rename-model','edit-first','bulk-plan','export-plan','import-plan','detail-edit','edit-receipts','edit-meeting-date','create-snapshot','view-save','view-delete','view-import-local']);
+const writeActions = new Set(['committee-backfill','grid-save','grid-add','manage-products','new-product','rename-model','edit-first','bulk-plan','export-plan','import-plan','detail-edit','edit-receipts','edit-meeting-date','create-snapshot','view-save','view-delete','view-import-local']);
 const readOnlyMessage = '当前服务暂停写入或连接校验未通过，请稍后重试或联系维护人员。';
 function serviceUrl(path) {
   if (typeof path !== 'string' || !path.startsWith('/api/') || /[\\\r\n]/.test(path)) throw new Error('无效的业务接口地址');
@@ -505,37 +505,33 @@ function committeeScopeModels(){
   }
   return [...options.values()].sort((a,b)=>a.brand.localeCompare(b.brand,'zh-CN')||a.model.localeCompare(b.model,'zh-CN'));
 }
-function committeeScopeOptions(scope){
-  const models=committeeScopeModels();
+function committeeScopeOptions(scope,models=committeeScopeModels()){
   if(scope==='brands')return [...new Set(models.map(item=>item.brand))].map(brand=>({value:brand,label:brand}));
   return models.map(({value,brand,model,parent,summary})=>({
     value,label:[brand,model,parent?`单代际 · ${parent}`:summary?'汇总代际':''].filter(Boolean).join(' · '),
   }));
 }
-function committeeSelectionControls(){
-  const draft=gridDraft.committee;
-  if(!draft?.level)return '';
-  if(draft.scope==='all')return `<span class="committee-scope-total">已选 ${committeeScopeModels().length} 个车型</span>`;
+function committeeSelectionControls(draft=gridDraft.committee,models=null){
+  if(!draft?.level&&!models)return '';
+  if(draft.scope==='all')return `<span class="committee-scope-total">已选 ${(models||committeeScopeModels()).length} 个车型</span>`;
   if(!['brands','models'].includes(draft.scope))return '';
-  const options=committeeScopeOptions(draft.scope),selected=new Set(draft[draft.scope==='brands'?'brands':'model_keys']);
+  const options=committeeScopeOptions(draft.scope,models||committeeScopeModels()),selected=new Set(draft[draft.scope==='brands'?'brands':'model_keys']);
   const count=options.filter(item=>selected.has(item.value)).length;
   return `<fieldset class="committee-options"${gridLocked()?' disabled':''}><legend>${draft.scope==='brands'?'品牌':'车型及年款'} · 已选 <span id="grid-committee-count">${count}</span></legend><div class="committee-options-list">${options.length?options.map(item=>`<label><input type="checkbox" data-committee-selection value="${esc(item.value)}"${selected.has(item.value)?' checked':''}>${esc(item.label)}</label>`).join(''):'<span>暂无可选范围</span>'}</div></fieldset>`;
 }
-function committeeFields(){
-  const draft=gridDraft.committee;
+function committeeFields(draft=gridDraft.committee,source=null){
   if(!draft)return '';
   const disabled=gridLocked()?' disabled':'';
-  const levelField=`<label class="field inline-field">决策标签<select id="grid-committee-level"${disabled}>${committeeLevels.map((label,i)=>opt(String(i),label,String(draft.level))).join('')}</select></label>`;
-  if(!draft.level)return levelField;
-  const availableMonths=state.committee.plan_months;
+  const levelField=`<label class="field inline-field">决策标签<select id="grid-committee-level"${disabled}>${committeeLevels.map((label,i)=>opt(String(i),source&&!i?'选择级别':label,String(draft.level))).join('')}</select></label>`;
+  if(!draft.level&&!source)return levelField;
+  const availableMonths=source?.months||state.committee.plan_months;
   const startOptions=availableMonths.map(month=>opt(month,shortMonth(month),draft.start_month)).join('');
   const endOptions=availableMonths.filter(month=>month>=draft.start_month).map(month=>opt(month,shortMonth(month),draft.end_month)).join('');
   return `${levelField}<label class="field inline-field">决策期次<input type="month" id="grid-committee-period" value="${esc(draft.period)}" max="${esc(state.committee.current_period)}"${disabled}></label><label class="field inline-field">会议次数<input type="number" id="grid-meeting-no" min="1" step="1" required value="${esc(draft.meeting_no)}"${disabled}></label><label class="field inline-field">实际决议日期<input type="date" id="grid-meeting-date" value="${esc(draft.meeting_date)}" max="${esc(state.now?.slice(0,10)||'')}" required${disabled}></label><label class="field inline-field">决策范围<select id="grid-committee-scope"${disabled}>${[['','选择范围'],['all','全部'],['brands','按品牌'],['models','按车型']].map(([value,label])=>opt(value,label,draft.scope)).join('')}</select></label>
     <div class="toolbar" role="group" aria-label="计划月份范围"><label class="field inline-field">计划起月<select id="grid-committee-start" required${disabled}><option value="">选择月份</option>${startOptions}</select></label>
     <label class="field inline-field">计划止月<select id="grid-committee-end" required${gridLocked()||!draft.start_month?' disabled':''}><option value="">选择月份</option>${endOptions}</select></label></div>`;
 }
-function committeePayload(){
-  const draft=gridDraft.committee;
+function committeePayload(draft=gridDraft.committee,source=null){
   if(!draft?.level)return null;
   if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(draft.period)||draft.period>state.committee.current_period){
     $('#grid-committee-period')?.focus();
@@ -546,7 +542,7 @@ function committeePayload(){
     $('#grid-committee-scope')?.focus();
     throw new Error('请选择决策范围');
   }
-  const availableMonths=state.committee.plan_months;
+  const availableMonths=source?.months||state.committee.plan_months;
   if(!availableMonths.includes(start_month)){
     $('#grid-committee-start')?.focus();
     throw new Error('请选择计委决策的计划起月');
@@ -566,9 +562,10 @@ function committeePayload(){
   const request={level,period,meeting_no:draft.meeting_no,scope,start_month,end_month,base_revision,meeting_date:draft.meeting_date};
   if(scope==='all')return request;
   const field=scope==='brands'?'brands':'model_keys';
+  const models=source?.models||committeeScopeModels();
   const choices=new Map(scope==='brands'
-    ? committeeScopeOptions(scope).map(({value})=>[value,value])
-    : committeeScopeModels().map(({value,key})=>[value,key]));
+    ? committeeScopeOptions(scope,models).map(({value})=>[value,value])
+    : models.map(({value,key})=>[value,key??value]));
   if(!draft[field].length||draft[field].some(value=>!choices.has(value))){
     $('[data-committee-selection]')?.focus();
     throw new Error(scope==='brands'?'请选择本次确认的品牌':'请选择本次确认的车型及年款');
@@ -1479,6 +1476,7 @@ async function renderPage({showResults = false} = {}) {
 }
 async function handleAction(action,el) {
   if(writeActions.has(action))requireWrite();
+  if(action==='committee-backfill')return openOperationTag(el.dataset.event);
   if(action==='edit-meeting-date')return editMeetingDate();
   if(action==='grid-save')return saveGrid();
   if(action==='grid-cancel'){if(gridLocked())return;gridDraft=null;planning();return;}
@@ -1613,10 +1611,11 @@ document.addEventListener('click',async e=>{
       if(decision)renderCommitteeDecision(detail);else renderSnapshot(detail);
       return;
     }
-    if(el.dataset.matchDecision){
+    if(el.dataset.matchDecision||el.dataset.operationDecision){
+      const originPage=el.dataset.operationDecision?'operation-log':'matching';
       const request=++activeRequest;
-      const detail=await api(`/api/committee-decisions/${encodeURIComponent(el.dataset.matchDecision)}`);
-      if(page!=='matching'||request!==activeRequest)return;
+      const detail=await api(`/api/committee-decisions/${encodeURIComponent(el.dataset.matchDecision||el.dataset.operationDecision)}`);
+      if(page!==originPage||request!==activeRequest)return;
       closeDialog();
       currentCommitteeDecision=detail;currentSnapshot=null;page='history';await renderPage();return;
     }
