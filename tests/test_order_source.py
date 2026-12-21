@@ -141,13 +141,25 @@ class OrderSourceTest(unittest.TestCase):
         saved = published.read_bytes()
         self.writer.execute("BEGIN EXCLUSIVE")
         try:
-            self.assertEqual(watcher.poll()["status"], "error")
+            with self.assertLogs("sop", level="WARNING") as logs:
+                self.assertEqual(watcher.poll()["status"], "error")
+            self.assertIn("database is locked", logs.output[-1])
+            self.assertNotIn("database is locked", watcher.status()["message"])
             with self.assertRaises(source.SourceError):
                 publish()
         finally:
             self.writer.rollback()
         self.assertEqual(published.read_bytes(), saved)
         self.assertEqual(publish()["model_sales"][0]["value"], 25)
+
+    def test_current_sales_skip_incomplete_archive(self):
+        self.add_report("b", "archive", ARCHIVE, 5, 7)
+        with self.writer as db:
+            db.execute("DELETE FROM sheet WHERE parent_key='archive'")
+        watcher = SalesRefresh(None, root=self.root)
+        self.assertEqual(Path(watcher.fingerprint()[0][0]).name, LOCK)
+        with self.assertRaises(source.SourceError):
+            self.files()
 
     def test_incomplete_workbook_does_not_fall_back(self):
         with self.writer as db:

@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -50,8 +51,8 @@ class SalesRefresh:
         self._status = {"status": "watching", "message": "自动检查原始文件；保存稳定后读取", "last_refresh": None}
 
     def status(self):
-        with self.lock:
-            return dict(self._status)
+        # Writers replace the whole dict. Page requests never wait for source I/O.
+        return dict(self._status)
 
     def fingerprint(self):
         source = source_directory(self.root)
@@ -130,9 +131,15 @@ class SalesRefresh:
                 self.next_check = self.clock() + self.interval
                 return {**result, "status": "synced"}
             except Exception as error:
-                self._status.update(status="error", message="原始文件尚未更新，保留上次数据；将自动重试。" + str(error))
+                self._status = {**self._status, "status": "error",
+                                "message": "原始文件尚未更新，保留上次数据；将自动重试。" + str(error)}
                 self.next_check = self.clock() + self.stable_seconds
-                LOGGER.warning("Sales refresh deferred: %s", error)
+                cause = error.__cause__
+                if isinstance(cause, sqlite3.Error):
+                    LOGGER.warning("Sales refresh deferred: %s [%s] %s", error,
+                                   getattr(cause, "sqlite_errorname", type(cause).__name__), cause)
+                else:
+                    LOGGER.warning("Sales refresh deferred: %s", error)
                 if force:
                     raise
                 return {"ok": False, "status": "error", "message": self._status["message"]}

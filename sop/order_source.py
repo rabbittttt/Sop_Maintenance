@@ -167,16 +167,19 @@ def resolve_files(directory, *, required=(), cache_dir=None, only=None):
 
     Non-order workbooks remain ordinary inputs. required is a list of report
     families needed by this particular consumer in strict SQLite mode.
+    only requests exact current filenames, excluding dated archives.
     """
     directory = Path(directory)
     selected = mode()
     families = set(ORDER_FILES if only is None else only)
+    exact = None if only is None else {name.casefold() for name in families}
     try:
         try:
             paths = [] if selected == "sqlite" and only is not None else list(directory.iterdir())
         except FileNotFoundError:
             paths = []
-        files = {p.name.casefold(): p for p in paths if not p.name.startswith("~$")
+        files = {p.name.casefold(): p for p in paths if (exact is None or p.name.casefold() in exact)
+                 and not p.name.startswith("~$")
                  and p.suffix.lower() == ".xlsx"
                  and (selected != "sqlite" or not is_order_file(p.name)) and p.is_file()}
         if selected != "excel":
@@ -195,6 +198,8 @@ def resolve_files(directory, *, required=(), cache_dir=None, only=None):
                     conn.execute("PRAGMA query_only=ON")
                     conn.execute("BEGIN")
                     records = _latest(conn, families)
+                    if exact is not None:
+                        records = {key: row for key, row in records.items() if key in exact}
                     if selected == "sqlite":
                         missing = missing_names(records, required)
                         if missing:

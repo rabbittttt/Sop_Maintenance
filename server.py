@@ -725,10 +725,10 @@ def main():
                                            backupCount=3, encoding="utf-8")
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                             handlers=[logging.StreamHandler(), file_handler], force=True)
+        LOGGER.info("Initializing SOP store and daily snapshots")
         store = SOPStore(args.data_dir / "sop.sqlite3", args.data_dir / "sales.json")
         store.ensure_daily_snapshots()
         source_refresh = SalesRefresh(store, root=ROOT)
-        source_refresh.poll()  # Start the first one-minute stability window immediately.
         snapshot_backup = SnapshotBackup(store)
         from sop.reconcile import Reconciliation
         reconciliation = Reconciliation(store, ROOT)
@@ -746,9 +746,14 @@ def main():
             while not stop.wait(8):
                 try:
                     store.ensure_daily_snapshots()
-                    source_refresh.poll()
                 except Exception:
                     LOGGER.exception("Daily snapshot failed; will retry")
+
+        def sales_worker():
+            # A cold order cache can take longer to build than the portal waits.
+            while not stop.is_set():
+                source_refresh.poll()
+                stop.wait(8)
 
         def backup_worker():
             while not stop.is_set():
@@ -759,7 +764,8 @@ def main():
                     attempted = 0
                 stop.wait(1 if attempted else 8)
 
-        for name, target in (("daily-snapshot", daily_worker), ("snapshot-excel-backup", backup_worker),
+        for name, target in (("daily-snapshot", daily_worker), ("sales-refresh", sales_worker),
+                             ("snapshot-excel-backup", backup_worker),
                              ("scheduled-reconciliation", reconciliation_worker)):
             worker = threading.Thread(target=target, name=name, daemon=True)
             worker.start()
@@ -777,6 +783,7 @@ def main():
         print(f"\nSOP管理已就绪：{url}\n保持此窗口打开；关闭窗口或按 Ctrl+C 即停止。\n关闭浏览器页面不会停止工作台。\n", flush=True)
         if args.open_browser:
             threading.Thread(target=open_workbench, args=(url,), name="open-browser", daemon=True).start()
+        LOGGER.info("SOP ready on port %s", args.port)
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         pass
