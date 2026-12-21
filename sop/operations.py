@@ -1,9 +1,10 @@
 """Read the existing business ledgers as one chronological activity feed."""
 
 import json
+from collections import defaultdict
 from functools import lru_cache
 
-from .store import ValidationError
+from .store import ValidationError, version_name_key
 
 PAGE_SIZE = 50
 EVENT_NAMES = {"plan": "SOP计划", "demand": "要货计划", "receipt": "入库实绩"}
@@ -100,19 +101,51 @@ def _event(row, catalog_at):
     return row["owner"], action, subject, row["month"], "；".join(changes), row["reason"]
 
 
+def _catalog_changes(before, after):
+    # Older refreshes could retain the missing ID and add its replacement alongside it.
+    def by_name(products):
+        names = defaultdict(list)
+        for product in products.values():
+            if product.get("source_present"):
+                names[version_name_key(product)].append(product["id"])
+        return names
+
+    previous, current = by_name(before), by_name(after)
+    replacements = {}
+    for name, ids in current.items():
+        old = previous.get(name, [])
+        if len(ids) == len(old) == 1 and ids[0] not in before:
+            replacements[ids[0]] = old[0]
+
+    def business_fields(product):
+        return (version_name_key(product), product.get("active", True), product.get("start_month") or "1900-01",
+                product.get("end_month"), product.get("plan_level") or "version", product.get("summary_generation"))
+
+    added, changed = [], []
+    replaced = set(replacements.values())
+    for pid, product in after.items():
+        if pid in replaced:
+            continue
+        prior = before.get(replacements.get(pid, pid))
+        if prior is None:
+            added.append(product)
+        elif business_fields(product) != business_fields(prior):
+            changed.append(product)
+    removed = [p for pid, p in before.items() if pid not in after and pid not in replaced]
+    return added, changed, removed
+
+
 def _catalog(db, entry, snapshot):
     row = db.execute("SELECT owner, reason FROM catalog_versions WHERE id=?", (entry,)).fetchone()
     prior = db.execute("SELECT MAX(id) FROM catalog_versions WHERE id < ?", (entry,)).fetchone()[0]
     before, after = snapshot(prior), snapshot(entry)
-    added = [p for pid, p in after.items() if pid not in before]
-    changed = [p for pid, p in after.items() if pid in before and p != before[pid]]
-    removed = [p for pid, p in before.items() if pid not in after]
+    added, changed, removed = _catalog_changes(before, after)
     parts = []
     for label, items in (("新增", added), ("变更", changed), ("移出", removed)):
         if items:
             names = "、".join(p.get("name") or p["id"] for p in items[:3])
             parts.append(f"{label} {len(items)} 项（{names}{'等' if len(items) > 3 else ''}）")
-    return row["owner"], "更新车型目录", "车型与版本", "", "；".join(parts), row["reason"]
+    return row["owner"], "更新车型目录", "车型与版本", "", "；".join(parts) or "车型与版本无变化", row["reason"]
 
 
 def _committee(db, entry):

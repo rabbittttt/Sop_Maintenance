@@ -128,6 +128,22 @@ def catalog_name_key(product):
                  for key in ("brand", "model", "version"))
 
 
+def version_name_key(product):
+    """Keep the full generation, including year and qualifiers, when matching source versions."""
+    version = product.get("version") or product.get("configuration")
+    brand, model, label = catalog_name_key({**product, "version": version})
+    generation = product.get("generation") or product.get("source_generation")
+    if generation:
+        generation = " ".join(unicodedata.normalize("NFKC", str(generation)).split()).casefold()
+    else:
+        year = re.match(r"^20\d{2}款", str(product.get("source_version") or version or ""))
+        suffix = str(product.get("model_year") or (year.group() if year else ""))
+        generation = f"{brand} {model}"
+        if suffix and not model.endswith(suffix):
+            generation += " " + suffix
+    return brand, model, label, generation
+
+
 def _mark_name_conflicts(products, *, projected=False):
     by_name = defaultdict(list)
     for product in products:
@@ -611,7 +627,7 @@ class SOPStore:
         return changed
 
     def _sync_catalog(self, data):
-        """Discover by source ID, retain absentees, and never overwrite user labels."""
+        """Retain plan identities across source refreshes and preserve user labels."""
         source_products = {}
         for product in data["products"]:
             if not isinstance(product, dict) or not isinstance(product.get("id"), str) or not product["id"]:
@@ -634,8 +650,7 @@ class SOPStore:
             for row in self.db.execute("SELECT product_id FROM plans UNION SELECT product_id FROM receipts"):
                 if row["product_id"] not in candidates and row["product_id"] not in existing:
                     candidates[row["product_id"]] = {"id": row["product_id"], "brand": "历史产品", "model": row["product_id"], "version": "待确认版本"}
-        # A newly observed source may complete a single, previously manual identity.
-        # Multiple generations or already used source identities must remain distinct.
+        # Resolve unique name matches before adding newly observed source IDs.
         auto_bindings = self._auto_source_bindings(data, existing, aliases)
         aliases = {**aliases, **auto_bindings}
         alias_targets = set(aliases.values())
@@ -666,7 +681,7 @@ class SOPStore:
                 changed = True
             for target in alias_targets:
                 source_ids = [sid for sid, tid in aliases.items() if tid == target]
-                primary = source_ids[-1]
+                primary = next((sid for sid in reversed(source_ids) if sid in source_products), source_ids[-1])
                 linked = self.db.execute("SELECT * FROM product_catalog WHERE id=?", (primary,)).fetchone()
                 target_row = self.db.execute("SELECT * FROM product_catalog WHERE id=?", (target,)).fetchone()
                 present = int(target in source_products or any(sid in source_products for sid in source_ids))
@@ -684,6 +699,8 @@ class SOPStore:
 
     def _auto_source_bindings(self, data, existing, aliases):
         incoming = {}
+        source_names = defaultdict(list)
+        present_targets = {aliases.get(p["id"], p["id"]) for p in data["products"]}
         known_summaries = self._known_summary_names()
         def binding_key(product):
             return catalog_name_key({**product, "model": product_display_model(product)})
@@ -699,15 +716,28 @@ class SOPStore:
             if summary_only(product) or is_model_plan(product):
                 continue
             known.setdefault(binding_key(product), []).append(product)
+            if product["source_backed"]:
+                # Compare original source labels even if a planner renamed the displayed version.
+                source = json.loads(existing[product["id"]]["source_json"])
+                source_names[version_name_key(source)].append(product)
         bindings = {}
         for key, sources in incoming.items():
             matches = known.get(key, [])
-            if not all(key) or len(sources) != 1 or len(matches) != 1:
+            if not all(key) or len(sources) != 1:
                 continue
-            source, target = sources[0], matches[0]
+            source = sources[0]
             source_id = source["id"]
-            if (source_id in existing or source_id in aliases or target["source_backed"]
-                    or target.get("source_ids") or not target["id"].startswith("manual_")):
+            if source_id in existing or source_id in aliases:
+                continue
+            previous = source_names.get(version_name_key(source), [])
+            if previous:
+                if len(previous) != 1 or previous[0]["id"] in present_targets:
+                    continue
+                target = previous[0]
+            elif (len(matches) == 1 and not matches[0]["source_backed"]
+                  and not matches[0].get("source_ids") and matches[0]["id"].startswith("manual_")):
+                target = matches[0]
+            else:
                 continue
             used = (self.db.execute("SELECT 1 FROM plans WHERE product_id=? LIMIT 1", (source_id,)).fetchone()
                     or self.db.execute("SELECT 1 FROM receipts WHERE product_id=? LIMIT 1", (source_id,)).fetchone()

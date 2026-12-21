@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from sop.store import ConflictError, SOPStore, TZ, ValidationError
+from sop.operations import list_operations
 
 
 class ProductCatalogTest(unittest.TestCase):
@@ -73,6 +74,50 @@ class ProductCatalogTest(unittest.TestCase):
         self.assertEqual(self.product()["catalog_model"], "新M5")
         self.assertTrue(self.product()["source_present"])
         self.assertEqual({p["id"] for p in products}, {"stable-2026", "stable-2027"})
+
+    def test_source_id_change_preserves_plan_and_custom_label_by_original_name(self):
+        self.plan()
+        self.update(version="内部名称")
+        product = self.source["products"][0]
+        product.update(id="new-id", version="ＭＡＸ")
+        self.source["sales"][0].update(product_id="new-id", value=18)
+        self.write_source()
+        self.store.validate_source_data(self.source)
+        state = self.store.state()
+        self.assertEqual([(p["id"], p["version"]) for p in state["products"]], [("stable-2026", "内部名称")])
+        self.assertEqual(state["plans"][0]["product_id"], "stable-2026")
+        self.assertEqual((state["sales"][0]["product_id"], state["sales"][0]["value"]), ("stable-2026", 18))
+        records = list_operations(self.store, "catalog")["items"]
+        self.assertEqual(records[0]["detail"], "车型与版本无变化")
+        self.assertIn("变更 1 项", records[1]["detail"])
+        self.assertEqual(self.store.source_aliases(), {"new-id": "stable-2026"})
+
+    def test_same_label_other_year_and_ambiguous_sources_remain_separate(self):
+        original = self.source["products"][0]
+        self.source["products"] = [{**original, "id": "a"}, {**original, "id": "b"},
+                                   {**original, "id": "c", "generation": "问界 M5 2027款", "version": "Max"}]
+        self.source["sales"] = []
+        self.write_source()
+        self.assertEqual(len(self.store.record_sales()["products"]), 4)
+        self.assertEqual(self.store.source_aliases(), {})
+        self.assertIn("新增 3 项", list_operations(self.store, "catalog")["items"][0]["detail"])
+
+    def test_historical_refresh_counts_only_business_changes_after_id_rotation(self):
+        def record(products):
+            self.store.db.execute("INSERT INTO catalog_versions(recorded_at,owner,reason,payload) VALUES (?,?,?,?)",
+                                  (self.current.isoformat(timespec="microseconds"), "来源刷新", "刷新", json.dumps(products)))
+
+        old = [{"id": f"old-{n}", "brand": "智界", "model": "R7", "generation": "智界 R7 2026款",
+                "version": f"版本{n}", "name": f"智界 R7 版本{n}", "source_present": True} for n in range(177)]
+        record(old)
+        retained = [{**p, "source_present": False, "revision": 2, "updated_at": "new"} for p in old]
+        incoming = [{**p, "id": f"new-{n}"} for n, p in enumerate(old)]
+        record(retained + incoming)
+        self.assertEqual(list_operations(self.store, "catalog")["items"][0]["detail"], "车型与版本无变化")
+        incoming[0]["active"] = False
+        record(retained + incoming + [{**incoming[1], "id": "new-version", "version": "新版本", "name": "新版本"}])
+        self.assertEqual(list_operations(self.store, "catalog")["items"][0]["detail"],
+                         "新增 1 项（新版本）；变更 1 项（智界 R7 版本0）")
 
     def test_unique_manual_and_new_source_same_label_share_one_identity(self):
         manual = self.store.save_products({"changes": [{"brand": "问界", "model": "M7", "version": "Max"}]})["items"][0]
