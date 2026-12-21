@@ -33,6 +33,39 @@ class MonthEndTest(unittest.TestCase):
         self.addCleanup(self.store.close)
         self.service = Reconciliation(self.store, self.root)
 
+    def test_model_opening_survives_new_version_but_still_checks_frozen_completeness(self):
+        self.now = datetime(2026, 12, 31, 20, tzinfo=TZ)
+        self.store.save_plans({"owner":"测试", "changes":[
+            {"product_id":"a", "month":month, "sop":100, "forecast":110, "revision":0}
+            for month in ("2027-01", "2027-02")]})
+        self.now = datetime(2027, 1, 8, 10, tzinfo=TZ)
+        self.store.ensure_daily_snapshots()
+        self.store.save_products({"changes":[{"brand":"A", "model":"M", "version":"Max"}]})
+
+        def model(report, month):
+            return next(g for g in report["result"]["groups"]
+                        if g["period"] == month and g["target_id"].startswith("model:"))
+
+        current = model(self.service.detail("workspace"), "2027-01")
+        self.assertEqual(current["opening"]["values"], {"sop_plan":100, "rep_forecast":110})
+        self.assertEqual(current["plan_difficulty"]["plan"], 100)
+
+        self.sales["model_sales"] = [{"generation":"A M", "brand":"A", "model":"M", "month":"2027-01",
+                                      "metric":"locked_orders", "value":80, "as_of":"2027-01-31"}]
+        self.path.write_text(json.dumps(self.sales), encoding="utf-8")
+        self.now = datetime(2027, 2, 1, 10, tzinfo=TZ)
+        self.store.ensure_daily_snapshots()
+        self.service.ensure_monthly()
+        draft = self.service.monthly("2027-01")
+        closed = model(draft, "2027-01")
+        self.assertEqual(closed["plan_difficulty"]["attainment"], 0.8)
+        self.assertEqual(closed["calculated"]["rep_forecast_bias"], 30)
+        self.assertFalse(any(i["type"] == "scope_mismatch" and i.get("group_key") == closed["key"]
+                             for i in draft["result"]["issues"]))
+        # February already contained the new version when it froze, but only Pro had a plan.
+        february = model(self.service.detail("workspace"), "2027-02")
+        self.assertEqual(february["opening"]["missing"]["sop_plan"], "冻结明细不完整")
+
     def test_monthly_bias_uses_prior_months_without_exporting_them(self):
         months = ["2027-01","2027-02","2027-03"]
         self.now = datetime(2026,12,31,20,tzinfo=TZ)

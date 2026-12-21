@@ -13,7 +13,7 @@ def month_openings(store, targets, current, *, only=None):
     """Automatic snapshots exclude events at 00:00. Never substitute a nearby
     weekly report, a manual snapshot or a subsequently edited plan.
     """
-    target_index = {t["id"]: t for t in targets}
+    known_targets = {t["id"] for t in targets}
     reports = {}
     for snapshot_id, business_day, cutoff in store.db.execute("""
             SELECT id,business_date,cutoff_at FROM snapshots
@@ -34,15 +34,13 @@ def month_openings(store, targets, current, *, only=None):
         for record in frozen["records"]:
             key = record["target_id"]
             before = old[key]
-            after = target_index.get(key)
-            if not after:
+            if key not in known_targets:
                 targets.append(before)
-                target_index[key] = before
+                known_targets.add(key)
             line = report["targets"].setdefault(key, {"model": before["label"], "values": {}, "missing": {}})
             metric = record["metric"]
-            if after and set(after.get("product_ids", [])) != set(before.get("product_ids", [])):
-                line["missing"][metric] = "车型范围已变"
-            elif record.get("partial"):
+            # Model totals belong to the frozen catalog, even if versions change later.
+            if record.get("partial"):
                 line["missing"][metric] = "冻结明细不完整"
             elif (record.get("as_of") or "") >= start.isoformat():
                 line["missing"][metric] = "晚于冻结时点"

@@ -269,7 +269,7 @@ def _quality(group, past):
                                               for key in ("locked_orders", "demand_plan", "rep_forecast")):
         mismatches.setdefault("forecast", []).append("冻结量未分库区，无法与分库区资料比较")
     for metric, reason in opening.get("missing", {}).items():
-        if reason in ("车型范围已变", "冻结明细不完整"):
+        if reason == "冻结明细不完整":
             view = "difficulty" if metric == "sop_plan" else "forecast"
             label = {"sop_plan":"SOP 计划", "demand_plan":"官方预测", "rep_forecast":"代表预测"}[metric]
             mismatches.setdefault(view, []).append(label + " · " + reason)
@@ -333,7 +333,7 @@ def _missing(group, target, current_month, today):
                     continue
                 reason = opening.get("missing", {}).get(k)
                 view = "difficulty" if k == "sop_plan" else "forecast"
-                if reason in ("车型范围已变", "冻结明细不完整"):
+                if reason == "冻结明细不完整":
                     continue
                 missing.setdefault(view, []).append(name + " · " + (reason or "未留存冻结值"))
         if row.get("locked") is None and "locked_orders" not in group["conflicts"]:
