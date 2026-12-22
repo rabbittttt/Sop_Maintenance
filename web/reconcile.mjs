@@ -731,7 +731,7 @@ export function createReconcilePage({
     const picker = '<label class="field inline-field">对账批次<select data-rec-change="report">' +
       option('workspace', '当前资料', selectedReport) + (monthlyOptions ? '<optgroup label="月末对账">' + monthlyOptions + '</optgroup>' : '') +
       (manualOptions ? '<optgroup label="手动对账">' + manualOptions + '</optgroup>' : '') +
-      (weeklyOptions ? '<optgroup label="周一对账">' + weeklyOptions + '</optgroup>' : '') +
+      (weeklyOptions ? '<optgroup label="周度对账">' + weeklyOptions + '</optgroup>' : '') +
       (history ? '<optgroup label="历史记录">' + history + '</optgroup>' : '') + '</select></label>';
     const [tone, kind] = reportKind();
     const monthActions = isMonthly() && detail && detail.status !== 'final'

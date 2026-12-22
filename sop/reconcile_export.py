@@ -144,7 +144,7 @@ def workbook_bytes(detail):
                   detail["baseline_at"], detail["revision"]]
         widths = [32, 50, 32, 24, 32, 16]
     elif monthly:
-        headers = ["名称", "周一日期", "覆盖月份", "基准时间", "资料修订"]
+        headers = ["名称", "周报日期", "覆盖月份", "基准时间", "资料修订"]
         values = [detail["name"], detail.get("week_of"), "、".join(detail["months"]), detail["baseline_at"], detail["revision"]]
         widths = [28, 16, 50, 30, 16]
     else:

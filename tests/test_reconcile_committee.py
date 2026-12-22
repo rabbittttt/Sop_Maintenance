@@ -158,6 +158,7 @@ class CommitteeReconciliationTest(unittest.TestCase):
         self.assertEqual(other["previous_month_l1"]["plan"], 0)
         model = next(g for g in groups.values() if g["target_id"].startswith("model:") and g["current_sop_plan"] == 52)
         self.assertEqual(model["plan_change"]["previous_month_l1"]["plan"], 43)
+        self.now = datetime(2026, 12, 11, 15, tzinfo=TZ)
         self.service.ensure_weekly()
         frozen = self.service.weekly("latest")
         self.edit(a=63)

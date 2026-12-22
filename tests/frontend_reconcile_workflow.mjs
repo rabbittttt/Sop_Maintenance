@@ -109,7 +109,7 @@ const page = createReconcilePage({host, api:async (url, body) => {
   assert.equal(url, '/api/reconcile');
   if (batchUnavailable) throw new Error('批次读取失败');
   if (emptyWorkspace) return {rounds:[],current_date:'2026-12-02'};
-  return {rounds:[], weekly_results:[{week_of:'2026-11-16'}], monthly_results:[{month:month.month_of,status:month.status}],
+  return {rounds:[], weekly_results:[{week_of:'2026-11-20'},{week_of:'2026-11-16'}], monthly_results:[{month:month.month_of,status:month.status}],
     manual_results:manualSnapshot ? [{id:'example',name:storedName,created_at:'2026-12-02 09:01:05'},...earlierSaves] : [],
     current_month:'2026-12',current_date:'2026-12-02'};
 }, serviceFetch:async()=>{throw new Error('Unexpected download');},
@@ -147,7 +147,7 @@ emptyWorkspace = false;
 await page.load({showResults:true});
 assert.doesNotMatch(markup, /class="rec-stats"|最近资料日期|对账车型/);
 assert.doesNotMatch(markup, /data-rec-change="month"/);
-assert.match(markup, /2026-11-16 周报/);
+assert.match(markup, /<optgroup label="周度对账">.*2026-11-20 周报.*2026-11-16 周报/);
 assert.match(markup, /data-rec="export"/,'Export is available before entering results.');
 assert.doesNotMatch(markup, /rec-tab-issues|异常核对/);
 await change('result-target','model');

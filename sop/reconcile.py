@@ -236,20 +236,22 @@ class Reconciliation:
             return live_baseline(self, self._records("workspace"), stamp(self.store.clock())[:7])
 
     def ensure_weekly(self):
-        """Publish once per local week, including after a service restart."""
+        """Publish from Friday 15:00 Beijing time, catching up through Sunday."""
         with self.store.lock:
             now = stamp(self.store.clock())
             today = date.fromisoformat(now[:10])
-            week = (today - timedelta(days=today.weekday())).isoformat()
-            if self.db.execute("SELECT 1 FROM reconcile_weekly_results WHERE week_of=?", (week,)).fetchone():
+            friday = (today + timedelta(days=4 - today.weekday())).isoformat()
+            if now < f"{friday}T15:00":
+                return
+            if self.db.execute("SELECT 1 FROM reconcile_weekly_results WHERE week_of=?", (friday,)).fetchone():
                 return
             detail = self.detail("workspace", include_baseline=True, first_month=now[:7])
             sources = {r["source_id"] for r in detail["records"]}
-            frozen = {**detail, "id": week, "week_of": week, "created_at": now,
-                      "name": week + " 周对账",
+            frozen = {**detail, "id": friday, "week_of": friday, "created_at": now,
+                      "name": friday + " 周对账",
                       "sources": [s for s in detail["sources"] if s["id"] in sources]}
             self.db.execute("INSERT OR IGNORE INTO reconcile_weekly_results VALUES (?,?,?,?)",
-                            (week, now, _encode(frozen["months"]), _encode(frozen)))
+                            (friday, now, _encode(frozen["months"]), _encode(frozen)))
 
     def weekly(self, key):
         with self.store.lock:

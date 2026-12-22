@@ -93,6 +93,7 @@ class MonthEndTest(unittest.TestCase):
 
     def test_frozen_baseline_versions_enrich_history_without_affecting_current_or_freezes(self):
         period = "2026-12"
+        self.now = datetime(2026, 12, 4, 15, tzinfo=TZ)
         self.service.ensure_weekly()
 
         def freeze(name):
@@ -103,7 +104,7 @@ class MonthEndTest(unittest.TestCase):
         freeze("同日修订")
         history = self.service.observation_history("a", "", period, "locked_orders")["observations"]
         self.assertEqual([(r["as_of"],r["quantity"],r["date_basis"],r["conflict"]) for r in history], [
-            ("2026-12-01",75,"snapshot",True), ("2026-12-01",50,"snapshot",True)])
+            ("2026-12-04",75,"snapshot",True), ("2026-12-04",50,"snapshot",True)])
         self.assertTrue(all(r["report_id"] and r["source_ref"] for r in history))
         current = self.service.detail("workspace")
         group = next(g for g in current["result"]["groups"] if g["target_id"] == "a" and g["period"] == period)
@@ -115,7 +116,7 @@ class MonthEndTest(unittest.TestCase):
             result = self.service.manual(report_id)["result"]
             self.assertFalse(any("observations" in series for g in result["groups"]
                                  for series in g.get("time_slices", {}).values()))
-        self.now = datetime(2026,12,2,9,tzinfo=TZ)
+        self.now = datetime(2026,12,5,9,tzinfo=TZ)
         today_report = freeze("次日观察")
         statements = []
         self.store.db.set_trace_callback(statements.append)
@@ -123,7 +124,7 @@ class MonthEndTest(unittest.TestCase):
             revised = self.service.observation_history("a","",period,"locked_orders")["observations"]
             self.assertEqual(revised[0]["report_id"],"manual/" + today_report)
             self.assertEqual((revised[0]["as_of"],revised[0]["quantity"],revised[0]["conflict"]),
-                             ("2026-12-02",75,False))
+                             ("2026-12-05",75,False))
             self.assertEqual(revised[1:],history)
             statements.clear()
             self.service.observation_history("a","",period,"locked_orders")
@@ -227,9 +228,9 @@ class MonthEndTest(unittest.TestCase):
         self.assertEqual(winners, [self.service.monthly("2026-11")["finalized_by"]])
 
     def test_workspace_retains_completed_forecast_month_but_weekly_excludes_it(self):
-        self.now = datetime(2026, 10, 26, 10, tzinfo=TZ)
+        self.now = datetime(2026, 10, 30, 15, tzinfo=TZ)
         self.service.ensure_weekly()
-        self.now = datetime(2026, 12, 7, 10, tzinfo=TZ)
+        self.now = datetime(2026, 12, 11, 15, tzinfo=TZ)
         history = self.service.detail("workspace")
         self.assertIn("2026-11", history["months"])
         self.assertTrue(any(g["period"] == "2026-11" and g["values"]["locked_orders"] == 12

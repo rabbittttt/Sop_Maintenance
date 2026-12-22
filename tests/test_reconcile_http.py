@@ -1,6 +1,6 @@
 """Exercise reconciliation over the same gateway used by the workbench."""
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
@@ -209,6 +209,7 @@ class ReconcileHTTPTest(unittest.TestCase):
 
     def test_alert_thresholds_freeze_with_weekly_monthly_and_manual_results(self):
         from sop.reconcile import Reconciliation
+        self.clock = lambda: datetime(2026, 11, 13, 15, tzinfo=TZ)
         with self.running() as (http, store):
             service = Reconciliation(store, self.root)
             pool = self.api(http, "/workspace")
@@ -382,6 +383,7 @@ class ReconcileHTTPTest(unittest.TestCase):
     def test_workspace_accepts_multiple_months_and_freezes_once_per_week(self):
         from sop.reconcile import Reconciliation
 
+        self.clock = lambda: datetime(2026, 11, 13, 15, tzinfo=TZ)
         with self.running() as (http, store):
             service = Reconciliation(store, self.root)
             pool = self.api(http, "/workspace")
@@ -401,25 +403,46 @@ class ReconcileHTTPTest(unittest.TestCase):
             self.assertEqual(len(pool["records"]), 3)
             service.ensure_weekly()
             frozen = self.api(http, "/weekly/latest")
-            self.assertEqual(frozen["week_of"], "2026-11-09")
+            self.assertEqual(frozen["week_of"], "2026-11-13")
             self.assertEqual(frozen["months"], ["2026-11", "2027-03"])
             self.assertNotIn("2026-10", [r["period"] for r in frozen["records"]])
-            source_path = "/weekly/2026-11-09/sources/" + pool["sources"][0]["id"]
+            source_path = "/weekly/2026-11-13/sources/" + pool["sources"][0]["id"]
             self.assertEqual(self.api(http, source_path)["raw_text"], source["raw_text"])
             self.api(http, source_path + "x", expected=404)
             self.api(http, "/workspace/records", {"revision": pool["revision"], "changes":[
                 {"id": pool["records"][-1]["id"], "status": "excluded"}]})
             service.ensure_weekly()
-            self.assertEqual(self.api(http, "/weekly/2026-11-09"), frozen)
-            with patch.object(store, "clock", return_value=datetime(2026, 11, 16, 0, 1, tzinfo=TZ)):
+            self.assertEqual(self.api(http, "/weekly/2026-11-13"), frozen)
+            for before in (datetime(2026, 11, 16, 9, tzinfo=TZ), datetime(2026, 11, 20, 14, 59, 59, tzinfo=TZ)):
+                with patch.object(store, "clock", return_value=before):
+                    service.ensure_weekly()
+                    self.assertEqual(self.api(http, "/weekly/latest")["week_of"], "2026-11-13")
+            with patch.object(store, "clock", return_value=datetime(2026, 11, 20, 7, tzinfo=timezone.utc)):
                 service.ensure_weekly()
                 new = self.api(http, "/weekly/latest")
-            self.assertEqual(new["week_of"], "2026-11-16")
+            self.assertEqual(new["week_of"], "2026-11-20")
+            self.assertEqual(new["created_at"], "2026-11-20T15:00:00.000000+08:00")
             self.assertEqual(new["months"], ["2026-11"])
             self.assertEqual(len(self.api(http)["weekly_results"]), 2)
-            self.assertEqual(request(http, "/sop/api/reconcile/weekly/2026-11-16/export")[0], 200)
-        with self.running() as (http, _):
-            self.assertEqual(self.api(http, "/weekly/2026-11-09"), frozen)
+            status, _, blob = request(http, "/sop/api/reconcile/weekly/2026-11-20/export")
+            self.assertEqual(status, 200)
+            book = openpyxl.load_workbook(BytesIO(blob), read_only=True)
+            try:
+                headers, values = book["对账基准"].values
+                self.assertEqual(values[headers.index("周报日期")], "2026-11-20")
+            finally:
+                book.close()
+        self.clock = lambda: datetime(2026, 11, 28, 0, 5, tzinfo=TZ)
+        with self.running() as (http, store):
+            self.assertEqual(self.api(http, "/weekly/2026-11-13"), frozen)
+            service = Reconciliation(store, self.root)
+            service.ensure_weekly()
+            recovered = self.api(http, "/weekly/latest")
+            self.assertEqual(recovered["week_of"], "2026-11-27")
+            self.assertEqual(recovered["created_at"], "2026-11-28T00:05:00.000000+08:00")
+            with patch.object(store, "clock", return_value=datetime(2026, 11, 29, 20, tzinfo=TZ)):
+                service.ensure_weekly()
+                self.assertEqual(self.api(http, "/weekly/latest"), recovered)
 
     def test_save_manual_batch_from_workspace_and_reopen_exports(self):
         from sop.reconcile import Reconciliation
@@ -476,7 +499,7 @@ class ReconcileHTTPTest(unittest.TestCase):
                 store.save_plans({"owner": "计划代表", "changes": [{"product_id": "max", "month": "2026-11",
                                   "sop": 1400, "forecast": forecast, "revision": revision}]})
 
-            with patch.object(store, "clock", return_value=datetime(2026, 10, 26, 9, tzinfo=TZ)):
+            with patch.object(store, "clock", return_value=datetime(2026, 10, 30, 15, tzinfo=TZ)):
                 plan(1550, 0)
                 model = next(p["model"] for p in store.read_sales()["products"] if p["id"] == "max")
                 service.ensure_weekly()
@@ -488,7 +511,7 @@ class ReconcileHTTPTest(unittest.TestCase):
             with patch.object(store, "clock", return_value=datetime(2026, 11, 1, 0, tzinfo=TZ)):
                 plan(1800, 2)
                 store.db.execute("UPDATE demand_plans SET quantity=2000")
-            with patch.object(store, "clock", return_value=datetime(2026, 11, 10, 9, tzinfo=TZ)):
+            with patch.object(store, "clock", return_value=datetime(2026, 11, 13, 15, tzinfo=TZ)):
                 group = next(g for g in service.detail("workspace")["result"]["groups"] if g["values"]["demand_plan"] == 2000)
                 self.assertEqual(group["opening"]["values"], {"sop_plan":1400, "demand_plan":1680, "rep_forecast":1560})
                 self.assertIsNone(group["calculated"]["official_forecast_bias"])
@@ -607,6 +630,7 @@ class ReconcileHTTPTest(unittest.TestCase):
 
     def test_frozen_inventory_report_keeps_original_results_and_export(self):
         from sop.reconcile import Reconciliation
+        self.clock = lambda: datetime(2026, 11, 13, 15, tzinfo=TZ)
         with self.running() as (http, store):
             service = Reconciliation(store, self.root)
             service.ensure_weekly()
