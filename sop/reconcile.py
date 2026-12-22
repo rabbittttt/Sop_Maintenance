@@ -185,6 +185,9 @@ class Reconciliation:
                 CREATE TABLE IF NOT EXISTS reconcile_weekly_results (
                     week_of TEXT PRIMARY KEY, created_at TEXT NOT NULL, months TEXT NOT NULL, payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS reconcile_weekly_archive (
+                    id INTEGER PRIMARY KEY, week_of TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS reconcile_monthly_results (
                     month TEXT PRIMARY KEY, status TEXT NOT NULL CHECK(status IN ('pending','final')),
                     created_at TEXT NOT NULL, finalized_at TEXT, finalized_by TEXT, payload TEXT
@@ -264,22 +267,67 @@ class Reconciliation:
             return live_baseline(self, self._records("workspace"), stamp(self.store.clock())[:7])
 
     def ensure_weekly(self):
-        """Publish from Friday 15:00 Beijing time, catching up through Sunday."""
+        """Freeze Friday's result; re-run it after an affected brand signs off or edits."""
+        from . import weekly_maintenance as maintenance
         with self.store.lock:
-            now = stamp(self.store.clock())
-            today = date.fromisoformat(now[:10])
-            friday = (today + timedelta(days=4 - today.weekday())).isoformat()
-            if now < f"{friday}T15:00":
+            clock = self.store.clock()
+            current = maintenance.status(self.store, clock)
+            if not current["due"]:
                 return
-            if self.db.execute("SELECT 1 FROM reconcile_weekly_results WHERE week_of=?", (friday,)).fetchone():
+            now, friday = stamp(clock), current["friday"]
+            if getattr(self, "_checked_week", None) == current:
                 return
-            detail = self.detail("workspace", include_baseline=True, first_month=now[:7])
+            existing = self.db.execute("SELECT created_at,payload FROM reconcile_weekly_results WHERE week_of=?",
+                                       (friday,)).fetchone()
+            if existing and json.loads(existing["payload"]).get("weekly_maintenance") == current:
+                self._checked_week = current
+                return
+            detail = self.detail("workspace", include_baseline=True, first_month=friday[:7])
             sources = {r["source_id"] for r in detail["records"]}
+            result = detail["result"]
+            result["issues"][:0] = maintenance.issues(current)
+            result["stats"]["issue_count"] = len(result["issues"])
             frozen = {**detail, "id": friday, "week_of": friday, "created_at": now,
-                      "name": friday + " 周对账",
+                      "name": friday + " 周对账", "weekly_maintenance": current,
                       "sources": [s for s in detail["sources"] if s["id"] in sources]}
-            self.db.execute("INSERT OR IGNORE INTO reconcile_weekly_results VALUES (?,?,?,?)",
-                            (friday, now, _encode(frozen["months"]), _encode(frozen)))
+            with self._transaction():
+                if existing:
+                    self.db.execute("""INSERT INTO reconcile_weekly_archive(week_of,created_at,payload)
+                                       VALUES (?,?,?)""", (friday, existing["created_at"], existing["payload"]))
+                self.db.execute("""INSERT INTO reconcile_weekly_results VALUES (?,?,?,?)
+                    ON CONFLICT(week_of) DO UPDATE SET created_at=excluded.created_at,
+                        months=excluded.months,payload=excluded.payload""",
+                    (friday, now, _encode(frozen["months"]), _encode(frozen)))
+
+            self._checked_week = current
+
+    def weekly_home(self):
+        """Publish only the panel fields. A past week's outstanding reminders stay in its archive."""
+        from . import weekly_maintenance as maintenance
+        with self.store.lock:
+            self.ensure_weekly()
+            current = maintenance.status(self.store)
+            latest = self.db.execute("""SELECT week_of,created_at FROM reconcile_weekly_results
+                                        ORDER BY week_of DESC LIMIT 1""").fetchone()
+            if not latest:
+                return None
+            key = (tuple(latest), current)
+            if getattr(self, "_home_key", None) == key:
+                return self._home_report
+            report = self.weekly("latest")
+            if not report:
+                return None
+            result = report["result"]
+            issues = [issue for issue in result["issues"] if issue.get("type") != maintenance.ISSUE_TYPE]
+            issues = maintenance.issues(current) + issues
+            keys = {i.get("group_key") for i in issues}
+            groups = [{k:g.get(k) for k in ("key", "model", "period")} for g in result["groups"] if g["key"] in keys]
+            items = [{k:i[k] for k in ("type","category","title","severity","detail","group_key") if k in i}
+                     for i in issues]
+            self._home_report = {"week_of": report["week_of"], "months": report["months"],
+                                 "result": {"issues": items, "groups": groups}}
+            self._home_key = key
+            return self._home_report
 
     def weekly(self, key):
         with self.store.lock:

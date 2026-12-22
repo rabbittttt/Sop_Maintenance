@@ -56,6 +56,8 @@ def _page_keys(db, entity, cursor, catalog_details):
     if not entity or entity == "plan":
         sources.append("""SELECT created_at AS recorded_at, 'plan' AS entity, id AS entry, 'backfill' AS batch,
                 NULL AS operation_id, '' AS owner, 'backfill:' || id AS group_key FROM snapshots WHERE kind='backfill'""")
+        sources.append("""SELECT recorded_at, 'plan' AS entity, id AS entry, 'weekly_keep' AS batch,
+                NULL AS operation_id, owner, 'weekly_keep:' || id AS group_key FROM sop_weekly_keeps""")
     # Reconciliation creates its tables only when first used.
     if (not entity or entity == "reconcile") and db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_audit'").fetchone():
@@ -209,6 +211,11 @@ def _reconcile(db, batch, revision):
 
 def _operation(db, key, entity_filter, catalog_at, catalog_details):
     kind, entry = key["entity"], key["entry"]
+    if kind == "plan" and key["batch"] == "weekly_keep":
+        row = db.execute("SELECT brand,week_start FROM sop_weekly_keeps WHERE id=?", (entry,)).fetchone()
+        return {"entity": kind, "recorded_at": key["recorded_at"], "owner": key["owner"],
+                "action": "维持上周", "subject": row["brand"], "month": "", "reason": "",
+                "detail": f"{row['week_start']} 当周 SOP计划量不变"}
     if kind == "plan" and key["batch"] == "backfill":
         row = db.execute("""SELECT label,business_date,plan_count,json_extract(payload,'$.meta.owner') AS owner
                             FROM snapshots WHERE id=?""", (entry,)).fetchone()

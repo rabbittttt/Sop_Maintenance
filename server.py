@@ -35,7 +35,7 @@ from sop.source_rules import MergeRuleError
 from sop.gateway import GatewayConfig, GatewayError, attributed_body, canonical_origin, frame_identity
 from sop.order_source import SourceError
 from sop.option_mix import OptionMixError, read_option_mix
-from sop import user_views
+from sop import user_views, weekly_maintenance
 
 ROOT = Path(__file__).resolve().parent
 LOGGER = logging.getLogger("sop")
@@ -183,6 +183,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             parts = path.removeprefix("/api/reconcile").strip("/").split("/") if path != "/api/reconcile" else []
             if not parts:
                 self._json(service.index())
+            elif parts == ["weekly", "latest"] and query.get("home") == "1":
+                self._json(service.weekly_home())
             elif parts == ["workspace", "observations"]:
                 self._json(service.observation_history(query.get("target", ""), query.get("location", ""),
                                                        query.get("period", ""), query.get("metric", "")))
@@ -416,6 +418,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     with store.lock:
                         state = store.state()
                         state["data_revision"] = store.data_revision()
+                        state["weekly_maintenance"] = weekly_maintenance.status(store)
                         state["database_directory"] = str(store.db_path.parent)
                     state["source_refresh"] = source_refresh.status()
                     self._json(state)
@@ -439,6 +442,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     except (ValidationError, MergeRuleError) as error:
                         generation_view = {"error": str(error)}
                     self._json({"data_revision": store.data_revision(), "source_refresh": source_refresh.status(),
+                                "weekly_maintenance": weekly_maintenance.status(store),
                                 "generation_view": generation_view, "demand_revision": demand.revision(store)})
                 elif path == "/api/operations/committee":
                     from sop.committee_backfill import preview
@@ -629,6 +633,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 elif path == "/api/operations/committee":
                     from sop.committee_backfill import confirm
                     result = confirm(store, body, actor or body.get("owner"))
+                elif path == "/api/weekly-maintenance/keep":
+                    result = weekly_maintenance.keep(store, body, actor or body.get("owner"))
                 elif path == "/api/history-entries":
                     from sop.history_entry import save
                     result = save(store, body, actor or body.get("owner"))
@@ -657,6 +663,15 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 else:
                     self._json({"error": "接口不存在。"}, 404)
                     return
+                if reconcile_service_instance is not None and path in {
+                        "/api/weekly-maintenance/keep", "/api/plans", "/api/plans/batch-edit",
+                        "/api/plans/import-xlsx"}:
+                    # The plan is already committed. Reporting failures must not replay a user's save.
+                    try:
+                        reconcile_service_instance.ensure_weekly()
+                    except Exception:
+                        LOGGER.exception("Weekly reconciliation update pending; the worker will retry")
+                        result["weekly_pending"] = True
                 self._json(result)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
@@ -740,12 +755,13 @@ def main():
 
         def reconciliation_worker():
             while not stop.is_set():
+                started = store.clock()
                 for ensure in (reconciliation.ensure_weekly, reconciliation.ensure_monthly):
                     try:
                         ensure()
                     except Exception:
                         LOGGER.exception("Reconciliation task %s failed; will retry", ensure.__name__)
-                stop.wait(60)
+                stop.wait(weekly_maintenance.next_check(started, store.clock()))
 
         def daily_worker():
             while not stop.wait(8):
