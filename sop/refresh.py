@@ -15,6 +15,7 @@ import time
 import uuid
 
 from .paths import PROJECT_ROOT, order_workbook, source_directory, runtime_data_directory
+from .order_source import Report
 from .store import ValidationError
 
 LOGGER = logging.getLogger("sop")
@@ -25,7 +26,8 @@ SOURCE_FILES = ("鸿蒙智行锁单选配比例分析.xlsx",)
 
 def calculation_revision(root):
     digest = hashlib.sha256()
-    for name in ("sop/data.py", "sop/order_source.py", "sop/option_mix.py", "sop/paths.py", "sop/source_rules.py", "requirements.txt"):
+    for name in ("sop/data.py", "sop/order_source.py", "sop/order_reports.py", "sop/report_lock.py",
+                 "sop/option_mix.py", "sop/paths.py", "sop/source_rules.py", "requirements.txt"):
         digest.update(hashlib.sha256((root / name).read_bytes()).digest())
     return digest.hexdigest()
 
@@ -60,6 +62,9 @@ class SalesRefresh:
         paths.append(runtime_data_directory(self.root) / "source_settings.json")
         result = []
         for path in paths:
+            if isinstance(path, Report):
+                result.append((str(path.db), path.name, path.report_id, path.revision))
+                continue
             try:
                 stat = path.stat()
                 result.append((str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))

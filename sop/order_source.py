@@ -1,11 +1,13 @@
 """Read order-preprocess workbooks without changing the shared input directory.
 
 The five applications ship independently. This module has no sibling-project
-dependencies. The cell table (not the lossy block subset) is authoritative.
+dependencies. Published reports use op2_current. Legacy files use the cell table.
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import contextmanager
+from dataclasses import dataclass
+from .order_reports import catalog, open_source
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -28,6 +30,37 @@ _NAMES.update({key.removeprefix("鸿蒙智行"): value for key, value in _NAMES.
 
 class SourceError(RuntimeError):
     """No usable snapshot. The caller must not replace published data."""
+
+
+@dataclass(frozen=True)
+class Report:
+    """A catalog pin. This source never resolves to an intermediate workbook."""
+    db: Path
+    name: str
+    report_id: int
+    revision: str
+    data_as_of: str
+    saved_at: str
+
+    @classmethod
+    def from_record(cls, db, record):
+        return cls(db, record["file_name"], record["report_id"], record["revision"],
+                   record["data_as_of"], record["saved_at"])
+
+
+@contextmanager
+def report_snapshot(reports):
+    """Read all selected reports inside one transaction, rejecting a stale selection."""
+    try:
+        with open_source(reports[0].db) as conn:
+            current = catalog(conn) or {}
+            for ref in reports:
+                if (ref.name not in current or ref.db != reports[0].db
+                        or Report.from_record(ref.db, current[ref.name]) != ref):
+                    raise SourceError(f"{ref.name} 在读取期间已更新，请重试")
+            yield conn, current
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError) as exc:
+        raise SourceError(f"订单报表读取失败，请检查已发布版本（{type(exc).__name__}）") from exc
 
 
 def mode():
@@ -194,9 +227,20 @@ def resolve_files(directory, *, required=(), cache_dir=None, only=None):
                     base = db.parent.parent if db.parent.name == "order-preprocess" else db.parent
                     data = os.getenv("PLANHUB_APP_DATA_DIR") or base / APP_ID
                     cache_dir = Path(data) / ".order-source"
-                with closing(sqlite3.connect(db.as_uri()+"?mode=ro", uri=True, timeout=1)) as conn:
-                    conn.execute("PRAGMA query_only=ON")
-                    conn.execute("BEGIN")
+                with open_source(db) as conn:
+                    current = catalog(conn)
+                    if current is not None:
+                        if selected == "sqlite":
+                            missing = missing_names(current, required)
+                            if missing:
+                                raise SourceError("缺数据：" + "、".join(missing))
+                        # A published report already covers all its periods. Do not
+                        # combine an older Excel archive or an alias with it.
+                        covered = set(current) & families
+                        files = {k: p for k, p in files.items() if family(p.name) not in covered}
+                        for name in covered:
+                            files[name.casefold()] = Report.from_record(db, current[name])
+                        return sorted(files.values(), key=lambda p: p.name)
                     records = _latest(conn, families)
                     if exact is not None:
                         records = {key: row for key, row in records.items() if key in exact}

@@ -22,6 +22,8 @@ def lock_window(meta, recorded, first_seen=None):
     files = meta.get("source_files") or []
     updated = None
     for source in files:
+        if source.get("data_as_of"):
+            observed = min(observed, _beijing(source["data_as_of"]).date())
         modified = source.get("modified_at")
         if modified:
             moment = _beijing(modified)
@@ -62,7 +64,7 @@ def _observations(table, today):
     # published sheet, before matching contributors or replaying a vintage.
     # An explicit invalid cell remains unknown and an old feed stays stale.
     observed = [day for day, count in values.items() if count is not None]
-    if observed:
+    if observed and "subject_key" not in table:
         first, last = min(observed), max(observed)
         for offset in range(1, (last - first).days):
             values.setdefault(first + timedelta(days=offset), 0)

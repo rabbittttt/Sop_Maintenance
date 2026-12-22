@@ -15,7 +15,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from .lock_progress import LockProgress
-from .order_source import resolve_files
+from .order_source import Report, resolve_files
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
 from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts, forecast_gap
 from .reconcile_baseline import capture_baseline
@@ -758,8 +758,12 @@ class Reconciliation:
             if root == orders:
                 entries = [path for path in entries if path.suffix.lower() != ".xlsx"]
                 entries.extend(resolve_files(root))
-            for path in sorted(entries):
+            for path in sorted(entries, key=lambda entry: entry.name):
                 name = path.name
+                if isinstance(path, Report):
+                    key = _digest([str(path.db), name, path.report_id, path.revision])
+                    result[key] = (path, None)
+                    continue
                 if (name.startswith(("~$", ".")) or name.casefold() in EXCLUDED_SHARED_WORKBOOKS
                         or name.lower().endswith(".pending.xlsx") or path.suffix.lower() not in SHEET_TYPES
                         or path.is_symlink() or not path.is_file() or path.resolve().parent != path.parent):
@@ -781,6 +785,12 @@ class Reconciliation:
         if not entry:
             raise ValidationError("共享文件不存在或已更新，请重新选择。")
         path, signature = entry
+        if isinstance(path, Report):
+            from .report_export import export_report
+            content = export_report(path)
+            if len(content) > MAX_FILE_BYTES:
+                raise ValidationError("已发布报表超过对账资料大小限制。")
+            return path.name, SHEET_TYPES[".xlsx"], content
         try:
             with path.open("rb") as stream:
                 content = stream.read(MAX_FILE_BYTES + 1)

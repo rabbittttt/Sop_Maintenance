@@ -12,6 +12,7 @@ from zipfile import BadZipFile
 
 import openpyxl
 
+from .order_source import Report
 from .paths import PROJECT_ROOT, order_workbook, source_directory
 from .source_rules import load_merge_rules, normalize_generation
 
@@ -180,11 +181,12 @@ def _selected_table(table, basis, label):
                      f"{label}占比必须是 0%—100% 的有限数值。")
         counts.setdefault(item["dimension"], []).append(count)
         result["rows"].append({"dimension": item["dimension"], "option": item["option"], "share": share,
+                               **({"sample_count": item["bases"][offset]} if "bases" in item else {}),
                                "share_display": display or None, "count": count, "source_error": error,
                                "source_cell": f"{letter}{item['share_row']}"})
     totals = {key: sum(values) if None not in values else None for key, values in counts.items()}
     for row in result["rows"]:
-        row["sample_count"] = totals[row["dimension"]]
+        row.setdefault("sample_count", totals[row["dimension"]])
     if not result["rows"]:
         result["error"] = f"“{label}”列缺少选配项的占比行。"
     return result
@@ -220,6 +222,19 @@ def _range_table(table, grain, start, end):
         number = item.get("count_row")
         values = [item["counts"][offset] for offset, _ in columns] if number else []
         complete = bool(values) and all(v is not None and v >= 0 and int(v) == v for v in values)
+        # A multi-select dimension may have overlapping counts. Only the
+        # published denominator can identify its sample size.
+        if "bases" in item:
+            bases = [item["bases"][offset] for offset, _ in columns]
+            total = sum(bases) if all(v is not None for v in bases) else None
+            count = sum(values) if complete else None
+            share = count / total if total and count is not None and count <= total else None
+            result["rows"].append({"dimension": item["dimension"], "option": item["option"],
+                                   "count": count, "sample_count": total, "share": share,
+                                   "share_display": _share_display(share, "0.00%"),
+                                   "source_error": None if share is not None else "区间数量或来源分母不足。",
+                                   "source_cell": "、".join(f"{letter}{number}" for _, letter in columns)})
+            continue
         group.append({"dimension": item["dimension"], "option": item["option"],
                       "count": sum(values) if complete else None,
                       "source_cell": "、".join(f"{letter}{number}" for _, letter in columns) if number else None})
@@ -261,6 +276,9 @@ def _read_cached(path_string, size, modified_ns, changed_ns):
 
 
 def _source_rows(path):
+    if isinstance(path, Report):
+        from .report_lock import option_tables
+        return option_tables(path), "ready", None
     identity = str(path.resolve())
     with _CACHE_LOCK:
         try:

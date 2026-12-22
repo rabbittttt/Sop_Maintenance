@@ -14,6 +14,7 @@ import sys
 
 import openpyxl
 
+from .order_source import Report
 from .paths import PROJECT_ROOT, order_workbook, sales_source_files, source_directory, runtime_data_directory
 
 
@@ -101,6 +102,20 @@ def _source_file(path):
 def _option_consistency(source_dir):
     """Review monthly controls without importing conflicting option dimensions."""
     path = order_workbook(source_dir, "鸿蒙智行大定选配比例分析.xlsx")
+    if isinstance(path, Report):
+        from .order_source import report_snapshot
+        controls = {}
+        with report_snapshot([path]) as (conn, _):
+            for name, month, value in conn.execute("""
+                    SELECT s.name,p.period_key,m.quantity FROM op2_series s
+                    JOIN op2_mix_item i USING(series_id)
+                    JOIN op2_mix m USING(series_id,item_no)
+                    JOIN op2_period p USING(series_id,period_no)
+                    WHERE s.report_id=? AND s.grain='month' AND s.scope IN ('generation','brand')
+                      AND i.role='kpi' AND i.dimension IN ('留存大定','净大定')
+                      AND p.status='observed' AND p.period_key<>'total'""", (path.report_id,)):
+                controls.setdefault(name, {})[month[2:]] = value
+        return _compare_controls(controls)
     if not path.exists():
         return []
     workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -120,21 +135,25 @@ def _option_consistency(source_dir):
                         for c in range(3, min(len(values), len(header)))
                         if re.fullmatch(r"\d{2}-\d{2}", _text(header[c]))
                     }
-        diffs = []
-        for name, control in controls.items():
-            if " " not in name:
-                children = [data for child, data in controls.items() if child.startswith(name + " ")]
-                if not children:
-                    continue
-                for month, value in control.items():
-                    values = [data.get(month) for data in children]
-                    if value is not None and all(v is not None for v in values):
-                        detail = sum(values)
-                        if value != detail:
-                            diffs.append({"brand": name, "month": "20" + month, "brand_value": value, "model_sum": detail})
-        return diffs
+        return _compare_controls(controls)
     finally:
         workbook.close()
+
+
+def _compare_controls(controls):
+    diffs = []
+    for name, control in controls.items():
+        if " " not in name:
+            children = [data for child, data in controls.items() if child.startswith(name + " ")]
+            if not children:
+                continue
+            for month, value in control.items():
+                values = [data.get(month) for data in children]
+                if value is not None and all(v is not None for v in values):
+                    detail = sum(values)
+                    if value != detail:
+                        diffs.append({"brand": name, "month": "20" + month, "brand_value": value, "model_sum": detail})
+    return diffs
 
 
 def _extract_generation_reference(source_dir=None, *, as_of=None):
@@ -614,7 +633,7 @@ def _build_lock_data(version_data, model_sales, basis):
                            "description": "按确认仅读取交车锁单/数量行，版本原数量不用于锁单；版本计划汇总后与车型锁单对照。" if model_only else
                            "版本锁单读取版本/数量明细行，车型锁单独立读取交车锁单/数量总行；差异保留，不分摊。" if confirmed else
                            "车型锁单读取交车锁单/数量行；配置数量仅在用户确认口径后作为版本锁单，未进行分摊。"})
-            if model_only:
+            if model_only and "revision" not in source:
                 cells = [r["source_cell"] for r in model_sales if r["source_id"] == source["id"]]
                 if cells:
                     ordered = sorted(cells, key=lambda cell: openpyxl.utils.cell.coordinate_to_tuple(cell)[1])
@@ -633,9 +652,16 @@ def extract(source_dir=None, *, as_of=None, version_lock_basis=None, _workbook=N
     source_dir = Path(source_dir) if source_dir is not None else source_directory(ROOT)
     basis = _resolve_lock_basis(version_lock_basis)
     workbook = _workbook or order_workbook(source_dir)
-    version_data = _extract_version_reference(workbook.parent, as_of=as_of)
-    models = _model_monthly_locks(workbook.parent, as_of=as_of)
-    result = _build_lock_data(version_data, models, basis)
+    if isinstance(workbook, Report):
+        from .report_lock import lock_data, option_tables
+        observation = _date(as_of) if as_of else datetime.now(SHANGHAI).date()
+        if observation is None:
+            raise ValueError("as_of 必须是 YYYY-MM-DD 日期")
+        result = lock_data(workbook, option_tables(workbook), observation, basis)
+    else:
+        version_data = _extract_version_reference(workbook.parent, as_of=as_of)
+        models = _model_monthly_locks(workbook.parent, as_of=as_of)
+        result = _build_lock_data(version_data, models, basis)
     result["meta"]["source_directory"] = str(source_dir.resolve())
     result["meta"]["source_schema_version"] = 2
     return result
@@ -647,7 +673,8 @@ def refresh(source_dir=None, output_path=None, *, as_of=None, version_lock_basis
     workbook = order_workbook(source_dir)
     result = extract(source_dir, as_of=as_of, version_lock_basis=version_lock_basis, _workbook=workbook)
     from .option_mix import source_sheets
-    result["option_mix_sheets"] = source_sheets(source_dir, workbook=workbook)
+    if "option_mix_sheets" not in result:
+        result["option_mix_sheets"] = source_sheets(source_dir, workbook=workbook)
     output_path = Path(output_path) if output_path is not None else runtime_data_directory(ROOT) / "sales.json"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_path.with_suffix(output_path.suffix + ".tmp")
