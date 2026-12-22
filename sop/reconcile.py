@@ -501,7 +501,7 @@ class Reconciliation:
             groups = reconcile(locks, rules["metrics"], rules["formulas"], as_of=today, openings=openings)["groups"]
             for group in groups:
                 group["opening"] = opening_for(openings, period, group["target_id"], group["location"])
-            self.lock_progress.attach(groups, today, openings)
+            self.lock_progress.attach(groups, today, {})
             history.extend(groups)
         return history
 
@@ -560,7 +560,8 @@ class Reconciliation:
                                  committee_targets, baseline["records"],
                                  baseline["captured_at"], today)
         if round_id == "workspace":
-            self.lock_progress.attach(result["groups"], today, openings)
+            result["attainment_basis"] = "latest_sop"
+            self.lock_progress.attach(result["groups"], today, baseline["attainment"])
             history = []
             if reporting_month and any(g.get("calculated", {}).get(k) is not None for g in result["groups"]
                                        for k in ("official_forecast_bias", "rep_forecast_bias")):

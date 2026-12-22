@@ -437,7 +437,7 @@ assert.match(dialog, /<legend>业务预警阈值<\/legend>/);
 assert.match(dialog, /name="min_percent".*value="10".*零基准有差异.*供应缺口大于 0 台/);
 assert.doesNotMatch(dialog, /min_units|large_units|大额差值|最小差值/);
 assert.match(dialog, /<legend>计算指标[^<]*(?:<[^>]+>)*5/);
-assert.match(dialog, /value="计划量达成" readonly.*剩余日均所需/);
+assert.match(dialog, /value="计划量达成" readonly.*剩余日均所需.*取数时最新正式 SOP 计划量/);
 assert.doesNotMatch(dialog, /代表要货与SOP差额/);
 for (const rule of Object.values(detail.formulas)) assert.ok(dialog.includes('value="' + rule.label + '"'));
 assert.match(dialog, /月前周报的要货计划 - 交车锁单量" readonly/);
@@ -577,8 +577,7 @@ await page.load();
 assert.equal(controls.get('save-batch').disabled,true);
 await click('save-batch');
 assert.equal(dialog,'');
-// New reports freeze all three targets at the same boundary, independent of
-// the later values visible in the plan and supply views.
+// Previously archived reports retain their original month-opening basis.
 for (const key of ['official_forecast_bias','rep_forecast_bias']) detail.formulas[key].basis = 'pre_month_snapshot';
 const historic = detail.result.groups[0];
 historic.opening = {cutoff:'2026-10-31 24:00',snapshot_id:10,values:{sop_plan:3000,demand_plan:2100,rep_forecast:2000}};
@@ -655,4 +654,27 @@ await click('cell','0:supply_gap');
 assert.match(dialog, /SOP计划量.*冻结于 2026-10-31 24:00.*供应计划.*2026-11-16/);
 await click('result-filter','change');
 assert.match(markup, /入库修正月取上月末冻结值/);
+// Only attainment takes the latest formal plan. A later receipt and a missing
+// forecast snapshot must not change the plan shown for this tab.
+detail.result.attainment_basis = 'latest_sop';
+another.plan_difficulty = {...difficulty, plan_as_of:'2026-11-07'};
+historic.plan_difficulty = {...difficulty, plan:2400, plan_as_of:'2026-11-18', before_receipt:true,
+  gap:600, attainment:.75, required_daily:60};
+historic.time_slices.sop_plan.slices.push({as_of:'2026-11-18', quantity:2400});
+const older = detail.result.groups.find(group => group.key === 'older');
+older.plan_difficulty = {...difficulty, plan:2700, plan_as_of:'2024-03-10'};
+await page.load();
+await click('result-filter','difficulty');
+assert.match(markup, /累计锁单 ÷ 取数时最新正式 SOP 计划量/);
+assert.match(markup, />2400<.*>2700</);
+assert.doesNotMatch(markup, /计划冻结|应冻结|缺少月初快照|上月末 24:00 冻结计划量/);
+await click('cell','0:sop_plan');
+assert.match(dialog, /2400.*入库修正前最后一版 · 版本日期 2026-11-18/);
+assert.match(dialog, /其他资料版本.*2026-10-31 · 3000/);
+assert.doesNotMatch(dialog, /2026-11-18 · 2400/);
+assert.doesNotMatch(dialog, /冻结时点|自动快照/);
+await click('cell','0:plan_difficulty');
+assert.match(dialog, /入库修正前最后一版.*2026-11-18.*2,400.*75.0%/);
+await click('result-filter','forecast');
+assert.match(markup, /上月末 24:00 冻结预测.*预测冻结 2026-10-31 24:00.*缺少月初快照/);
 console.log('PASS: reconciliation navigation, filters, forecast formulas, monthly finalization and saving current batches from history.');

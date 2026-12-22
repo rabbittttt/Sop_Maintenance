@@ -142,7 +142,8 @@ def _progress(group, rules, current):
                      [f"锁单数据截至 {end}，较昨日滞后 {row['lag_days']} 天"], view="difficulty", category="missing")
     if not plan or locked is None:
         return
-    detail = [f"冻结 SOP 计划 {plan} 辆，{row.get('cutoff') or group['period']} 交车锁单 {locked} 辆"]
+    label = "入库修正前的最后一版 SOP 计划" if row.get("before_receipt") else "取数时最新 SOP 计划"
+    detail = [f"{label} {plan} 辆，{row.get('cutoff') or group['period']} 交车锁单 {locked} 辆"]
     if locked > plan and _material(locked - plan, plan, rules):
         yield _issue(group, "locks_over_plan", "锁单超计划较多",
                      [*detail, "超出 " + _magnitude(locked - plan, plan)], view="difficulty")
@@ -229,7 +230,7 @@ def _zero_references(group, past):
         note("forecast" if past else "change", f"官方预测为 0，代表预测 {rep} 辆")
     row = group.get("plan_difficulty") or {}
     if row.get("plan") == 0 and row.get("locked"):
-        note("difficulty", f"冻结计划为 0，累计交车锁单 {row['locked']} 辆")
+        note("difficulty", f"SOP 计划为 0，累计交车锁单 {row['locked']} 辆")
     if past:
         for key, _, label in FORECASTS:
             ref = group.get("forecast_basis", {}).get(key) or {}
@@ -269,10 +270,9 @@ def _quality(group, past):
                                               for key in ("locked_orders", "demand_plan", "rep_forecast")):
         mismatches.setdefault("forecast", []).append("冻结量未分库区，无法与分库区资料比较")
     for metric, reason in opening.get("missing", {}).items():
-        if reason == "冻结明细不完整":
-            view = "difficulty" if metric == "sop_plan" else "forecast"
-            label = {"sop_plan":"SOP 计划", "demand_plan":"官方预测", "rep_forecast":"代表预测"}[metric]
-            mismatches.setdefault(view, []).append(label + " · " + reason)
+        if metric in ("demand_plan", "rep_forecast") and reason == "冻结明细不完整":
+            label = "官方预测" if metric == "demand_plan" else "代表预测"
+            mismatches.setdefault("forecast", []).append(label + " · " + reason)
     for view, details in mismatches.items():
         yield _issue(group, "scope_mismatch", "统计范围不匹配", details, view=view, category="quality")
     for view, details in dates.items():
@@ -314,7 +314,8 @@ def _missing(group, target, current_month, today):
     if target["level"] != "version":
         keys["demand_plan"] = "官方预测"
     # Avoid alerts for retired models, empty months and all-zero placeholders.
-    active = any(values.get(k) for k in (*keys, "locked_orders") for values in (live, frozen)) or row.get("locked")
+    active = (any(values.get(k) for k in (*keys, "locked_orders") for values in (live, frozen))
+              or row.get("locked") or row.get("plan"))
     if active or any(live.get(k) for k in ("supply_plan", "supply_actual", "inbound_actual")):
         yield from _missing_supply(group, period < current_month)
     if not active or group["location"]:
@@ -325,17 +326,18 @@ def _missing(group, target, current_month, today):
         if absent:
             missing["change"] = ["对账时缺少" + "、".join(absent)]
     if period <= current_month and opening:
+        if row and row.get("plan") is None:
+            missing["difficulty"] = [row.get("plan_reason") or "缺少正式 SOP 计划"]
         if opening.get("reason"):
-            missing["difficulty"] = [opening["reason"]]
+            missing["forecast"] = [opening["reason"]]
         else:
             for k, name in keys.items():
-                if frozen.get(k) is not None:
+                if k == "sop_plan" or frozen.get(k) is not None:
                     continue
                 reason = opening.get("missing", {}).get(k)
-                view = "difficulty" if k == "sop_plan" else "forecast"
                 if reason == "冻结明细不完整":
                     continue
-                missing.setdefault(view, []).append(name + " · " + (reason or "未留存冻结值"))
+                missing.setdefault("forecast", []).append(name + " · " + (reason or "未留存冻结值"))
         if row.get("locked") is None and "locked_orders" not in group["conflicts"]:
             if period < current_month:
                 missing.setdefault("difficulty", []).append("月结锁单未确认")

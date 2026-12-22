@@ -80,7 +80,7 @@ class ProgressHTTPTest(unittest.TestCase):
         }
         self.fx.source.write_text(json.dumps(self.source), encoding="utf-8")
 
-    def test_batch_uses_month_opening_even_after_plan_and_receipt_changes(self):
+    def test_attainment_uses_latest_formal_plan_and_excludes_receipt_changes(self):
         self.now = datetime(2026, 5, 31, 23, 59, tzinfo=TZ)
         self.publish({}, "initial")
         with self.fx.running() as (http, store):
@@ -99,8 +99,9 @@ class ProgressHTTPTest(unittest.TestCase):
             store.record_sales()
             group = model()
             row = group["plan_difficulty"]
-            self.assertEqual((row["plan_cutoff"], row["plan"], row["locked"], row["required_daily"]),
-                             ("2026-05-31 24:00", 3000, 1800, 120))
+            self.assertEqual((row["plan_as_of"], row["plan"], row["locked"], row["required_daily"]),
+                             ("2026-06-01", 2300, 1800, 50))
+            self.assertEqual((row["gap"], row["attainment"]), (500, 1800/2300))
             self.assertEqual(group["values"]["sop_plan"], 2300)
             self.assertIsNone(group["calculated"]["rep_forecast_bias"])
 
@@ -108,13 +109,20 @@ class ProgressHTTPTest(unittest.TestCase):
             self.publish(series(date(2026, 6, 21), 10, 90), "settled")
             store.record_sales()
             view = store.state()["generation_view"]
-            store.save_grid_batch({"owner":"测试", "request_id":"be449865-7c75-4741-a907-c44a65d967f3",
-                                   "generation_mode":view["mode"], "generation_rule_signature":view["rule_signature"],
-                                   "historical_receipt_correction":"2026-09", "changes":[
-                                       {"product_id":"max", "month":"2026-06", "sop":2555, "revision":2}]})
+            for revision, amount in [(2, 2500), (3, 2555)]:
+                store.save_grid_batch({"owner":"测试", "request_id":f"be449865-7c75-4741-a907-c44a65d967f{revision}",
+                                       "generation_mode":view["mode"], "generation_rule_signature":view["rule_signature"],
+                                       "historical_receipt_correction":"2026-09", "changes":[
+                                           {"product_id":"max", "month":"2026-06", "sop":amount, "revision":revision}]})
             group = model()
             row = group["plan_difficulty"]
-            self.assertEqual((row["plan"], row["locked"], row["gap"], row["attainment"]), (3000, 2700, 300, .9))
+            self.assertEqual((row["plan"], row["locked"], row["gap"], row["attainment"]), (2300, 2700, -400, 2700/2300))
+            self.assertTrue(row["before_receipt"])
+            self.assertEqual(row["plan_as_of"], "2026-06-01")
+            alerts = [i for i in self.fx.api(http, "/workspace")["result"]["issues"]
+                      if i.get("group_key") == group["key"] and i.get("view") == "difficulty"]
+            self.assertEqual([i["type"] for i in alerts], ["locks_over_plan"])
+            self.assertIn("2300", alerts[0]["detail"])
             self.assertEqual(group["calculated"]["rep_forecast_bias"], 500)
             self.assertEqual(group["opening"]["values"]["sop_plan"], 3000)
             self.assertEqual(store.db.execute("SELECT actual_receipt FROM plans WHERE month='2026-06'").fetchone()[0], 2555)
@@ -143,11 +151,10 @@ class ProgressHTTPTest(unittest.TestCase):
                 return next(g["plan_difficulty"] for g in groups
                             if g["period"] == "2026-06" and g["target_id"] == row["id"])
 
-            missing = difficulty("/workspace")
-            self.assertIsNone(missing["plan"])
-            self.assertIsNone(missing["attainment"])
-            self.assertEqual(missing["plan_cutoff"], "2026-05-31 24:00")
-            self.assertEqual(missing["locked"], row["locked"])
+            live = difficulty("/workspace")
+            self.assertEqual((live["plan"], live["attainment"], live["required_daily"]), (3000, .6, 120))
+            self.assertEqual(live["plan_as_of"], "2026-06-11")
+            self.assertEqual(live["locked"], row["locked"])
             batch = self.fx.api(http, "/manual", {"name": "日量留档", "request_id": "023a786a-5131-4b98-b1bf-45aed345bbcc"})
             self.now = datetime(2026, 6, 23, 8, tzinfo=TZ)
             self.publish(update, "second")
@@ -161,6 +168,40 @@ class ProgressHTTPTest(unittest.TestCase):
             store.record_sales()
             final, = self.fx.api(http, self.path + "?month=2026-06")["rows"]
             self.assertEqual((final["plan"], final["locked"], final["gap"], final["remaining_days"]), (3000, 2700, 300, 0))
+
+    def test_zero_and_cleared_plans_do_not_fall_back_to_opening_or_rewrite_archive(self):
+        self.now = datetime(2026, 5, 31, 10, tzinfo=TZ)
+        self.publish({}, "initial")
+        with self.fx.running() as (http, store):
+            def save(value, revision):
+                store.save_plans({"owner":"测试", "changes":[{"product_id":"max", "month":"2026-06",
+                                  "sop":value, "forecast":3100, "revision":revision}]})
+
+            def read(path="/workspace"):
+                result = self.fx.api(http, path)["result"]
+                self.assertEqual(result["attainment_basis"], "latest_sop")
+                group = next(g for g in result["groups"] if g["period"] == "2026-06" and g["target_id"].startswith("model:"))
+                return group["plan_difficulty"], [i for i in result["issues"]
+                    if i.get("group_key") == group["key"] and i.get("view") == "difficulty"]
+
+            save(3000, 0)
+            self.now = datetime(2026, 6, 21, 8, tzinfo=TZ)
+            self.publish(series(date(2026, 6, 1), 20, 90), "current")
+            store.record_sales()
+            save(2400, 1)
+            saved = self.fx.api(http, "/manual", {"name":"计划调整", "request_id":"123a786a-5131-4b98-b1bf-45aed345bbcc"})
+            save(0, 2)
+            zero, issues = read()
+            self.assertEqual((zero["plan"], zero["attainment"], zero["required_daily"]), (0, None, 0))
+            self.assertEqual([i["type"] for i in issues], ["zero_baseline"])
+            save(None, 3)
+            absent, issues = read()
+            self.assertIsNone(absent["plan"])
+            self.assertIsNone(absent["attainment"])
+            self.assertIsNone(absent["required_daily"])
+            self.assertIn("缺少正式 SOP 计划", issues[0]["detail"])
+            archived, _ = read("/manual/" + saved["id"])
+            self.assertEqual((archived["plan"], archived["attainment"], archived["required_daily"]), (2400, .75, 60))
 
     def test_skipped_date_counts_zero_for_pace_and_workspace_without_extending_stale_tail(self):
         self.now = datetime(2026, 5, 31, 23, 59, tzinfo=TZ)

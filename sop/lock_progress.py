@@ -165,10 +165,20 @@ class LockProgress:
                 _merge(daily, part)
             yield key, (daily, comparable, latest.get("reason"))
 
-    def attach(self, groups, today, openings):
-        """Use the same frozen targets and comparable lock totals for both tabs."""
+    def _evaluate_histories(self, histories, targets):
+        # The target at each replay date must exclude later plan revisions.
+        cutoffs = {day for _, _, _, origins, _ in histories.values() for day in origins}
+        with self.store.lock:
+            thresholds = historical_plans(self.store, cutoffs, targets)
+        for key, (row, daily, cutoff, _, archives) in histories.items():
+            row["history"] = evaluate_history(daily, cutoff, row["plan"],
+                                              archived_plans=thresholds[key], archived_daily=archives)
+
+    def attach(self, groups, today, attainment):
+        """Compare locks with the latest formal SOP and separately with frozen forecasts."""
         eligible = [g for g in groups if "opening" in g and not g["location"] and
-                    (g["opening"]["values"] or any(g["record_ids"].get(k) for k in
+                    (attainment.get((g["target_id"], g["period"]), {}).get("plan") is not None or
+                     g["opening"]["values"] or any(g["record_ids"].get(k) for k in
                      ("sop_plan", "locked_orders", "rep_forecast", "demand_plan")))]
         if not eligible:
             return
@@ -181,11 +191,13 @@ class LockProgress:
             versions = self._load_versions(now)
         day = date.fromisoformat(today)
         series = dict(self._series(versions, targets, day))
+        histories = {}
         for group in eligible:
             key, period, basis = group["target_id"], group["period"], group["opening"]
             start = date.fromisoformat(period + "-01")
             end = _end(start)
-            plan = basis["values"].get("sop_plan")
+            source = attainment.get((key, period), {})
+            plan = source.get("plan")
             daily, comparable, error = series.get(key, ({}, [], "未留存版本级日量"))
             actual = group.get("alert_inputs", {}).get("locked_orders")
             conflict = "locked_orders" in group["conflicts"]
@@ -210,12 +222,10 @@ class LockProgress:
                 if row["cutoff"] and row["remaining_days"]:
                     cutoff = date.fromisoformat(row["cutoff"])
                     origins = _origins(daily, cutoff)
-                    thresholds = {d: openings.get(d.isoformat()[:7], {}).get("targets", {}).get(
-                        key, {}).get("values", {}).get("sop_plan") for d in origins}
-                    row["history"] = evaluate_history(daily, cutoff, plan, archived_plans=thresholds,
-                                                       archived_daily=_vintage_series(comparable, origins, now))
-            reason = basis.get("reason") or basis["missing"].get("sop_plan", "未留存冻结计划")
-            row.update(id=key, label=group["model"], plan_cutoff=basis["cutoff"], plan_reason=reason if plan is None else "")
+                    histories[key] = (row, daily, cutoff, origins, _vintage_series(comparable, origins, now))
+            reason = "入库修正前未留存 SOP 计划" if source.get("before_receipt") else "缺少正式 SOP 计划"
+            row.update(id=key, label=group["model"], plan_as_of=source.get("plan_as_of"),
+                       before_receipt=bool(source.get("before_receipt")), plan_reason=reason if plan is None else "")
             group["plan_difficulty"] = row
             for formula, metric in (("official_forecast_bias", "demand_plan"), ("rep_forecast_bias", "rep_forecast")):
                 forecast = basis["values"].get(metric)
@@ -223,6 +233,7 @@ class LockProgress:
                                                      "locked_orders": row["locked"]}
                 if period < today[:7] and forecast is not None and row["locked"] is not None:
                     group["calculated"][formula] = forecast - row["locked"]
+        self._evaluate_histories(histories, targets)
 
     def report(self, month=""):
         with self.store.lock:
@@ -244,7 +255,6 @@ class LockProgress:
                     target["plan_reason"] = "" if target["plan"] is not None else "缺少月末已录入的完整 SOP 计划"
         rows = []
         histories = {}
-        cutoffs = set()
         for key, (daily, comparable, error) in self._series(versions, targets, today):
             target = targets[key]
             row = progress_row(daily, start, today, target["plan"])
@@ -255,13 +265,8 @@ class LockProgress:
             if row["cutoff"] and row["remaining_days"] and start == current:
                 cutoff = date.fromisoformat(row["cutoff"])
                 origins = _origins(daily, cutoff)
-                cutoffs.update(origins)
-                histories[key] = (row, daily, cutoff, _vintage_series(comparable, origins, now))
-        with self.store.lock:
-            thresholds = historical_plans(self.store, cutoffs, targets)
-        for key, (row, daily, cutoff, archives) in histories.items():
-            row["history"] = evaluate_history(daily, cutoff, row["plan"],
-                                               archived_plans=thresholds[key], archived_daily=archives)
+                histories[key] = (row, daily, cutoff, origins, _vintage_series(comparable, origins, now))
+        self._evaluate_histories(histories, targets)
         rows.sort(key=lambda row: (brand_order_key(targets[row["id"]]["brand"]), row["label"]))
         return {"month": month, "months": choices, "today": today.isoformat(),
                 "through": min(today - DAY, _end(start)).isoformat(), "rows": rows}

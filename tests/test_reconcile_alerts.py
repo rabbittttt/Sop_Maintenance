@@ -53,7 +53,8 @@ class PlanningAlertsTest(unittest.TestCase):
         checks = run()
         self.assertEqual({i["type"] for i in checks}, {"source_date_gap","missing_data"})
         self.assertEqual(len({i["id"] for i in checks}), len(checks))
-        self.assertEqual({i["view"] for i in checks if i["category"] == "missing"}, {"change","difficulty","supply"})
+        self.assertEqual({i["view"] for i in checks if i["category"] == "missing"}, {"change","difficulty","forecast","supply"})
+        self.assertEqual([i["view"] for i in checks if "缺少月初快照" in i["detail"]], ["forecast"])
         target["active_months"] = []
         self.assertEqual([i["type"] for i in run()], ["source_date_gap"])
         g["alert_inputs"]["demand_plan"]["dates"] = ["2026-10-20"]

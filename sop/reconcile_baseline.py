@@ -28,7 +28,25 @@ def _restore_legacy_receipts(store, plans, start, end, cutoff, last_event):
             row["actual_receipt"] = event["amount"]
 
 
-def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=None, opening=False):
+def _before_receipts(store, plans, corrected, start, end, captured):
+    """Restore the last formal cells from the first receipt overwrite, including a prior zero."""
+    original = {}
+    for pid, month, amount, updated_at in store.db.execute("""
+            SELECT product_id,month,json_extract(before_json,'$.sop'),json_extract(before_json,'$.updated_at')
+            FROM business_events
+            WHERE entity='plan' AND month BETWEEN ? AND ? AND recorded_at <= ?
+              AND month < substr(recorded_at,1,7) AND reason='按实际入库量修正'
+            ORDER BY id""", (start, end, captured)):
+        key = (pid, month)
+        if key in corrected and key not in original:
+            original[key] = {"sop": amount, "updated_at": updated_at}
+    # Recompute roll-ups from their members. auto_sop may already include receipts.
+    return {key: original.get(key, {}) if key in corrected else
+            {"sop": row.get("sop"), "updated_at": row.get("updated_at")}
+            for key, row in plans.items()}
+
+
+def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=None, opening=False, attainment=None):
     months = month_range(start, end) if months is None else sorted(set(months))
     if months:
         start, end = months[0], months[-1]
@@ -68,6 +86,7 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
     plan_index = {(row["product_id"], row["month"]): row for row in plans}
     corrected = {(r["product_id"], r["month"]) for r in plans if r.get("actual_receipt") is not None
                  or r.get("reason") == "按实际入库量修正"}
+    original = _before_receipts(store, plan_index, corrected, start, end, captured) if attainment is not None and corrected else {}
 
     def active(p, month):
         return (not p.get("start_month") or p["start_month"] <= month) and (not p.get("end_month") or month <= p["end_month"])
@@ -136,6 +155,21 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                         **({"unknown_cutoff": True} if unknown_cutoff else {}),
                         **({"as_of": as_of[:10]} if as_of else {})})
 
+    def add_sop(target, month, contributors, value, partial, as_of, corrected_plan):
+        add(target, month, "sop_plan", value, f"SOP计划 / {target['label']} / {month}",
+            partial, as_of, corrected_plan=corrected_plan)
+        if attainment is None or month > captured[:7]:
+            return
+        if corrected_plan:
+            selected = effective_products(contributors, month, original)
+            cells = [original[p["id"], month] for p in selected
+                     if original.get((p["id"], month), {}).get("sop") is not None]
+            value = sum(cell["sop"] for cell in cells) if cells else None
+            dates = [cell.get("updated_at") for cell in cells]
+            as_of = max(dates) if dates and all(dates) else None
+        attainment[target["id"], month] = {
+            "plan": value, "plan_as_of": as_of[:10] if as_of else None, "before_receipt": corrected_plan}
+
     def add_lock(target, month, rows, evidence=None):
         rows = [row for row in rows if row.get("value") is not None]
         if not rows:
@@ -201,8 +235,8 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
             value = sum(plan_value(plan_index[p["id"], month]) for p in known) if known else None
             corrected_plan = any((p["id"], month) in corrected for p in known) or (
                 parent_row.get("sop") is None and any((p["id"], month) in corrected for p in linked))
-            add(model_target, month, "sop_plan", value, f"SOP计划 / {base_label} / {month}",
-                partial or len(known) < len(chosen), plan_dates(known, month, "sop"), corrected_plan=corrected_plan)
+            add_sop(model_target, month, contributing, value, partial or len(known) < len(chosen),
+                    plan_dates(known, month, "sop"), corrected_plan)
             forecast_products = effective_products(contributing, month, plan_index, "forecast")
             forecasts = [plan_index.get((p["id"], month), {}).get("forecast") for p in forecast_products
                          if (not p.get("start_month") or p["start_month"] <= month)
@@ -243,8 +277,8 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
             targets.append(target)
             for month in months:
                 row = plan_index.get((product["id"], month), {})
-                add(target, month, "sop_plan", plan_value(row), f"SOP计划 / {target['label']} / {month}",
-                    as_of=plan_dates([product], month, "sop"), corrected_plan=(product["id"], month) in corrected)
+                add_sop(target, month, [product], plan_value(row), False, plan_dates([product], month, "sop"),
+                        (product["id"], month) in corrected)
                 add(target, month, "rep_forecast", row.get("forecast"), f"计划代表预测销量 / {target['label']} / {month}",
                     as_of=plan_dates([product], month, "forecast"))
                 receipt = receipts_by_version.get((product["id"], month))

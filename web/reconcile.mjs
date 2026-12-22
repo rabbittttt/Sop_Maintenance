@@ -1,6 +1,6 @@
 import {
-  difficultyLabel, difficultySummary, difficultyDialog, difficultyMetrics, difficultyValue, lockDate,
-} from './lock-progress.mjs?v=supply-lock-1';
+  difficultyLabel, difficultySummary, difficultyDialog, difficultyMetrics, difficultyValue, lockDate, planVersion,
+} from './lock-progress.mjs?v=latest-sop-1';
 
 const ROOT = '/api/reconcile';
 const PAGE_SIZE = 100;
@@ -23,7 +23,8 @@ const planComparisons = [
   ['previous_month_l1', '上月一级计委'],
   ['current_month_latest', '本月最近一次计委'],
 ];
-const difficultyFormula = '剩余日均所需 = max(上月末 24:00 冻结的 SOP 计划量 − 截至完整日累计交车锁单量, 0) ÷ 剩余天数';
+const difficultyFormula = plan => '剩余日均所需 = max(' + plan + ' − 截至完整日累计交车锁单量, 0) ÷ 剩余天数';
+const latestPlanLabel = '取数时最新正式 SOP 计划量';
 const latestVersion = '截至取数日，同一范围按资料日期取最新确认版。无日期的记录保留核对';
 const basisLabels = {
   sop_plan:latestVersion, demand_plan:latestVersion, rep_forecast:latestVersion,
@@ -339,10 +340,12 @@ export function createReconcilePage({
       return '合计范围不一致';
     }
     const showPlanChange = changes && formulas.plan_change?.basis === 'committee_plans';
-    function sliceItems(group, key, comparison) {
+    function sliceItems(group, key, comparison, latest) {
       const series = group.time_slices?.[key], slices = series?.slices || [];
       const selected = new Set(adoptedSlices(series));
-      return slices.map(item => {
+      const plan = latest && group.plan_difficulty;
+      return slices.filter(item => !plan || item.conflict || item.as_of !== plan.plan_as_of ||
+        item.quantity !== plan.plan).map(item => {
         const lines = new Set();
         const records = item.observations || (item.record_ids || []).flatMap(id => evidence.get(id) || []);
         for (const record of records) {
@@ -379,7 +382,15 @@ export function createReconcilePage({
     };
     const defs = [];
     const frozen = comparesLocks() && detail.result.groups.some(group => group.opening);
+    const latestPlan = showDifficulty && detail.result.attainment_basis === 'latest_sop';
+    const planLabel = latestPlan ? latestPlanLabel : frozen ? '上月末 24:00 冻结计划量' : '正式计划量';
     for (const key of metricKeys) {
+      if (latestPlan && key === 'sop_plan') {
+        defs.push({key, label:labels[key], latest:true, basis:'取 SOP 计划页的最新值。历史月已按入库量修正时，取修正前最后一版计划',
+          value:group => group.plan_difficulty?.plan,
+          note:group => group.plan_difficulty?.plan_reason || ''});
+        continue;
+      }
       if (frozen && key !== 'locked_orders') {
         defs.push({key, label:labels[key], opening:true, basis:'各业务月开始前的自动快照，月内修订不替换冻结值',
           value:group => group.opening?.values?.[key],
@@ -409,7 +420,7 @@ export function createReconcilePage({
     }
     if (showDifficulty) {
       defs.push({key:'plan_difficulty', label:difficultyLabel, derived:true,
-        formula:frozen ? difficultyFormula : difficultyFormula.replace('上月末 24:00 冻结的 ', '正式'),
+        formula:difficultyFormula(planLabel),
         value:group => group.plan_difficulty});
       for (const metric of difficultyMetrics) {
         if (frozen && metric.key === 'locked') continue;
@@ -464,7 +475,7 @@ export function createReconcilePage({
     const columnNotes = new Map();
     if (comparesLocks()) {
       const lock = defs.find(def => def.actual || def.key === 'locked');
-      const opening = defs.filter(def => def.opening);
+      const opening = defs.filter(def => def.opening || def.latest);
       const forecasts = defs.filter(def => forecastResults.includes(def.key));
       for (const period of periods) {
         const column = visibleBlocks.map(block => matched[block.cells.get(period)]?.group).filter(Boolean);
@@ -513,12 +524,13 @@ export function createReconcilePage({
           (inlineNote ? '<small class="rec-lock-date">' + esc(note) + '</small> ' : '') + esc(value ?? '—') +
           (unit ? ' <small>' + unit + '</small>' : '') + '</button></td>';
       }
-      const explicit = def.opening || def.actual || (frozen && forecastResults.includes(def.key));
+      const explicit = def.latest || def.opening || def.actual || (frozen && forecastResults.includes(def.key));
       const text = explicit && value == null && inlineNote ? note : def.signed && value > 0 ? '+' + fmt(value) : fmt(value);
       const tone = def.signed ? (value > 0 ? ' rec-delta-up' : value < 0 ? ' rec-delta-down' : value === 0 ? ' rec-delta-flat' : '') :
         def.tone?.(group) || '';
       const meeting = def.change && group.plan_change?.[def.change]?.meeting_date;
-      const timing = meeting ? '计委决议日 ' + meeting : !explicit && !def.derived && value != null
+      const timing = def.latest && value != null ? planVersion(group.plan_difficulty) :
+        meeting ? '计委决议日 ' + meeting : !explicit && !def.derived && value != null
         ? (def.key === 'inbound_actual' ? '' : '资料日期 ') + versionDate(group, def.key) : '';
       const hint = [timing, note].filter(Boolean).join(' · ');
       const label = [blockLabel, period, def.label, badge ? '冲突' : text, timing, text !== note && note].filter(Boolean).join(' ');
@@ -561,7 +573,7 @@ export function createReconcilePage({
       else if (forecastResults.includes(line.key)) formula = '销量预测偏差 = ' + (frozen ? '上月末 24:00 冻结预测' : '月前周报预测') + ' − 月结锁单量';
       else if (line.key === 'supply_gap') formula = line.label + ' = ' + line.formula;
       else if (line.key === 'attainment' || line.key === 'plan_difficulty') {
-        formula = '达成率 = 截至完整日累计锁单 ÷ ' + (frozen ? '上月末 24:00 冻结计划量' : '正式计划量');
+        formula = '达成率 = 截至完整日累计锁单 ÷ ' + planLabel;
         if (line.key === 'plan_difficulty') basis.set(basisLabels.plan_difficulty, [line.label]);
       } else {
         const source = !hasVersions && basisLabels[line.key] === latestVersion ? '批次留存值，未留存版本日期' : basisLabels[line.key];
@@ -582,7 +594,7 @@ export function createReconcilePage({
       '<span>' + esc(formula) + '</span><span class="rec-capture">' + esc(captureTime()) + '</span></summary><dl>' +
       [...basis].map(([text, names]) => '<dt>' + esc(names.join('、')) + '</dt><dd>' + esc(text) + '</dd>').join('') +
       '</dl></details>';
-    const cutoffs = new Map(groups.filter(g => frozen && g.opening?.cutoff).map(g => [g.period,
+    const cutoffs = new Map(groups.filter(g => frozen && !latestPlan && g.opening?.cutoff).map(g => [g.period,
       (g.opening.reason === '缺少月初快照' ? '应冻结' : showDifficulty ? '计划冻结' : '预测冻结') + ' ' + g.opening.cutoff]));
     const head = '<thead><tr><th scope="col" class="rec-col-model">车型</th><th scope="col" class="rec-col-metric">指标</th>' +
       periods.map(period => '<th scope="col" class="rec-col-period' + (period.slice(0, 7) === currentMonth ? ' is-current' : '') + '">' +
@@ -911,7 +923,7 @@ export function createReconcilePage({
         (key.startsWith('custom_') ? '<button type="button" class="button small" data-remove>移除</button>' : '') + '</div>';
     }
     const difficultyRule = row('plan_difficulty', difficultyLabel,
-      [difficultyFormula, '所需提速 = 剩余日均所需 ÷ 近7天日均（不足时取近28天）− 1'], true);
+      [difficultyFormula(latestPlanLabel), '所需提速 = 剩余日均所需 ÷ 近7天日均（不足时取近28天）− 1'], true);
     const formulaRows = difficultyRule + Object.entries(formulas).map(([key, rule]) => {
       if (rule.basis === 'committee_plans') {
         return row(key, rule.label, planComparisons.map(([,label]) => '本次' + labels.sop_plan + ' − ' + label + '结论计划量'), true);
@@ -1122,8 +1134,11 @@ export function createReconcilePage({
       return;
     }
     const sections = [];
-    const comparison = def.opening || def.actual || (group.opening && forecastResults.includes(key));
-    if (comparison) {
+    const comparison = def.latest || def.opening || def.actual || (group.opening && forecastResults.includes(key));
+    if (def.latest) {
+      const version = group.plan_difficulty && planVersion(group.plan_difficulty);
+      if (version) sections.push('<p>' + esc(version) + '</p>');
+    } else if (comparison) {
       const row = group.plan_difficulty, basis = group.opening;
       const forecast = group.forecast_basis?.[key];
       const lines = [
@@ -1164,7 +1179,7 @@ export function createReconcilePage({
             '</strong><small>本次 ' + esc(fmt(group.current_sop_plan)) + ' − 结论 ' + esc(fmt(item.plan)) + '</small></li>';
         }).join('') + '</ul></section>');
     }
-    const rows = sliceItems(group, key, comparison);
+    const rows = sliceItems(group, key, comparison, def.latest);
     if (rows.length) sections.push('<section class="rec-detail-section"><h3>' +
       (comparison ? '其他资料版本 · 资料日期' : '资料日期与版本') + '</h3><ul class="rec-detail-slices">' +
       rows.join('') + '</ul></section>');

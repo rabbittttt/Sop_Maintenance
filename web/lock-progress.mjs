@@ -41,6 +41,13 @@ export function lockDate(row) {
   return row.cutoff ? '截至 ' + row.cutoff + ' 24:00' : row.latest ? '最新日量 ' + row.latest + ' 24:00' : '';
 }
 
+export function planVersion(row) {
+  if (row.plan_cutoff) return '计划冻结时点 ' + row.plan_cutoff;
+  if (row.plan == null || !Object.hasOwn(row, 'plan_as_of')) return '';
+  return (row.before_receipt ? '入库修正前最后一版' : '最新正式计划') +
+    (row.plan_as_of ? ' · 版本日期 ' + row.plan_as_of : ' · 版本日期未留存');
+}
+
 // Both views use the complete-day figures frozen with the batch. The monthly
 // reconciliation cells can have a different cutoff or a different plan.
 export const difficultyMetrics = [
@@ -78,7 +85,7 @@ export function difficultyDialog(row, period, esc, captured) {
       days && end && row[metric.key] != null ? windowDates(end, days) : '']);
   }
   return '<section class="rec-progress-detail"><h2>' + esc(row.label) + ' · ' + difficultyLabel + '</h2><p>' +
-    esc([period, captured, row.plan_cutoff && ('计划冻结时点 ' + row.plan_cutoff), row.lock_source, date, '需求侧锁单'].filter(Boolean).join(' · ')) +
+    esc([period, captured, planVersion(row), row.lock_source, date, '需求侧锁单'].filter(Boolean).join(' · ')) +
     '</p><strong>' + esc(difficultySummary(row)) + '</strong>' +
     '<ul class="rec-detail-list">' + metrics.map(([label,value,range]) => '<li><span>' + label +
       (range ? '<small>' + esc(range) + '</small>' : '') + '</span><strong>' +
