@@ -106,7 +106,7 @@ assert.deepEqual(plain(vm.runInContext('showCommitteeLevels',legacyVisibility)),
 const newerVisibility=vm.createContext({localStorage:{getItem:key=>key==='sop-show-committee'?'false':key==='sop-show-committee-levels'?'[true,false,true]':null}});
 vm.runInContext(source.split("document.addEventListener('click'")[0],newerVisibility);
 assert.deepEqual(plain(vm.runInContext('showCommitteeLevels',newerVisibility)),[true,false,true],'The three new choices override the old preference.');
-run(`state.committee={previous_period:'2026-09',amounts:[
+run(`state.committee={amounts:[
   {level:1,model_key:parentKey,month:'2026-01',sop:100},
   {level:1,model_key:parentKey,month:'2026-10',sop:0},
   {level:1,model_key:parentKey,month:'2026-12',sop:20},

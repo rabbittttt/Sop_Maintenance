@@ -368,9 +368,9 @@ class CommitteeDecisionsTest(unittest.TestCase):
             self.store.save_grid_batch(self.body(entries=[entry], historical_receipt_correction="2027-01"))
         self.assertEqual(self.store.matching(self.target, model="R7 2026款")["actual"], 45)
 
-    def test_latest_scope_only_replaces_its_models_in_the_same_period_and_level(self):
+    def test_latest_scope_only_replaces_its_models_across_periods_at_the_same_level(self):
         state = self.store.state()["committee"]
-        self.assertEqual((state["current_period"], state["previous_period"]), (self.current, self.previous))
+        self.assertEqual(state["current_period"], self.current)
         self.assertEqual(state["amounts"], [])
         first = self.store.save_grid_batch(self.confirm(scope="brands", brands=["智界"]))
         self.assertEqual(first["saved_count"], 0)
@@ -386,6 +386,8 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual(third["saved_count"], 1)
         self.assertEqual(self.saved_plan("r7-new"), 60)
         self.store.save_grid_batch(self.confirm(scope="models", models=[self.newer_r7], changes=[self.edit("r7-new", 50)]))
+        self.assertEqual(self.amounts()[(1, self.older_r7, self.target)], 100)
+        self.assertNotIn((1, self.s9, self.target), self.amounts())
         self.store.save_grid_batch(self.confirm(period="2026-09", scope="models", models=[self.older_r7],
                                                changes=[self.edit("r7-pro", 480)]))
         self.store.save_grid_batch(self.confirm(period=self.current, scope="brands", brands=["智界", "享界"],
@@ -393,14 +395,14 @@ class CommitteeDecisionsTest(unittest.TestCase):
 
         amounts = self.amounts()
         for level, model, month, value in (
-            (1, self.older_r7, self.target, 100), (1, self.older_r7, self.next_target, 110),
+            (1, self.older_r7, self.target, 700), (1, self.older_r7, self.next_target, 110),
             (1, self.newer_r7, self.target, 50), (1, self.s7, self.target, 0),
             (2, self.older_r7, self.target, 200), (2, self.newer_r7, self.target, 40),
             (2, self.s9, self.target, 75), (3, self.older_r7, self.target, 200), (3, self.s9, self.target, 75),
         ):
             with self.subTest(level=level, model=model, month=month):
                 self.assertEqual(amounts[(level, model, month)], value)
-        self.assertNotIn((1, self.s9, self.target), amounts)
+        self.assertEqual(amounts[(1, self.s9, self.target)], 75)
         self.assertNotIn((3, self.newer_r7, self.target), amounts)
         self.assertEqual(len(self.history()), 6)
         detail = self.store.get_committee_decision(first["committee"]["id"])
@@ -411,6 +413,30 @@ class CommitteeDecisionsTest(unittest.TestCase):
                               if (row["product_id"], row["month"]) == ("r7-pro", self.target)), 80)
         self.assertEqual(next(row["sop"] for row in detail["amounts"]
                               if (row["model_key"], row["month"]) == (self.newer_r7, self.target)), 40)
+
+    def test_each_level_uses_latest_applicable_meeting_even_after_a_gap_or_late_entry(self):
+        from sop.committee import save_meeting_date
+
+        def meeting(level, day, quantity, number=1):
+            body = self.confirm(level=level, period=day[:7], scope="models", models=[self.older_r7],
+                                end_month=self.target, changes=[self.edit("r7-pro", quantity)])
+            body["committee"].update(meeting_date=day, meeting_no=number)
+            return self.store.save_grid_batch(body)["committee"]
+
+        meeting(1, "2026-08-23", 90)
+        meeting(2, "2026-10-18", 100)
+        latest = meeting(3, "2026-11-02", 110, 2)
+        meeting(3, "2026-11-02", 120, 1)
+        meeting(3, "2026-09-11", 130)
+        # The other version contributes 20. A later import of old material must not win.
+        self.assertEqual(self.amounts(), {
+            (1, self.older_r7, self.target): 110,
+            (2, self.older_r7, self.target): 120,
+            (3, self.older_r7, self.target): 130,
+        })
+        save_meeting_date(self.store, {"id": latest["id"], "owner": "更正人",
+                                      "date_revision": latest["date_revision"], "meeting_date": "2026-11-01"})
+        self.assertEqual(self.amounts()[(3, self.older_r7, self.target)], 140)
 
     def test_scoped_blank_masks_a_previous_value_and_zero_total_overrides_versions(self):
         self.store.save_grid_batch(self.confirm(scope="brands", brands=["智界"]))
@@ -480,7 +506,7 @@ class CommitteeDecisionsTest(unittest.TestCase):
                                                    (request["request_id"],)).fetchone())
 
     def test_partial_month_scope_replaces_only_covered_amounts_and_freezes_only_its_plans(self):
-        broad = self.store.save_grid_batch(self.confirm(scope="brands", brands=["智界"]))
+        broad = self.store.save_grid_batch(self.confirm(period="2026-08", scope="brands", brands=["智界"]))
         revised = self.store.save_grid_batch(self.confirm(
             scope="models", models=[self.older_r7, self.s7], end_month=self.target,
             changes=[self.edit("r7-pro", 90), self.edit("r7-pro", 120, self.next_target), self.edit("s7", None)],

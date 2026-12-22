@@ -284,18 +284,20 @@ def matching_total(history, cutoff, month, keys):
 
 
 def state(store, current_period, base_revision, months):
-    previous_period = month_add(current_period, -1)
-    # A scoped blank is an explicit replacement. Resolve latest before returning the amount.
+    # Meetings can skip months and cover only part of a plan. Rank the applicable
+    # decisions independently, including explicit blanks as replacements.
     rows = store.db.execute("""
         SELECT level, model_key, brand, model, month, sop FROM (
           SELECT d.level, a.model_key, a.brand, a.model, a.month, a.sop,
-            ROW_NUMBER() OVER (PARTITION BY d.level, a.model_key, a.month ORDER BY t.effective_day DESC, d.recorded_at DESC, d.id DESC) AS rn
+            ROW_NUMBER() OVER (
+              PARTITION BY d.level, a.model_key, a.month
+              ORDER BY t.effective_day DESC, d.period DESC, d.meeting_no DESC, d.recorded_at DESC, d.id DESC
+            ) AS rn
           FROM committee_decisions AS d JOIN committee_amounts AS a ON a.decision_id=d.id
           JOIN committee_dates AS t ON t.id=d.id
-          WHERE d.period=?
         ) WHERE rn=1 ORDER BY level, model_key, month
-        """, (previous_period,))
-    return {"current_period": current_period, "previous_period": previous_period,
+        """)
+    return {"current_period": current_period,
             "base_revision": base_revision, "plan_months": months, "amounts": [dict(row) for row in rows]}
 
 
