@@ -61,6 +61,8 @@ function matchScoreTable({months,rows}) {
   const scoring = matchMetric === 'scores';
   const body = [...groups.values()].flat().map(index=>{
     const row = rows[index], label = matchRowLabel(row);
+    const editable = !scoring && access.canWrite && row.kind==='model' &&
+      allProducts().some(p=>!p.read_only && p.brand===row.brand && p.model===row.model);
     const heading = row.kind === 'brand'
       ? `<button type="button" class="model-name" data-match-brand="${esc(row.brand)}"><span>${esc(row.brand)}</span></button>`
       : esc(label);
@@ -70,7 +72,8 @@ function matchScoreTable({months,rows}) {
       const actual = row.actuals[i];
       const title = [label,months[i],statusText(status),actual == null ? '' : '实际入库 '+fmt(actual)+' 辆',
         row.scores[i] == null ? '' : '匹配率 '+pct(row.scores[i])].filter(Boolean).join(' · ');
-      return `<td><button type="button" class="match-score${value == null ? ' match-empty' : ''}" data-match-row="${index}" data-month="${months[i]}"
+      const edit = editable ? `data-action="edit-receipts" data-brand="${esc(row.brand)}" data-model="${esc(row.model)}"` : '';
+      return `<td><button type="button" class="match-score${value == null ? ' match-empty' : ''}" data-match-row="${index}" data-month="${months[i]}" ${edit}
         aria-label="${esc(title)}" title="${esc(title)}">${scoring?pct(value):fmt(value)}</button></td>`;
     }).join('');
     const sum = matchSummary(row);
@@ -117,7 +120,7 @@ function bindMatchReport(host,report) {
     } else if (matchBrand != null) {
       if (!collapsed.delete(matchBrand)) collapsed.add(matchBrand);
       syncGroups();
-    } else if (matchRow != null) openMatchDetail(report.rows[matchRow],month);
+    } else if (matchRow != null && !btn.dataset.action) openMatchDetail(report.rows[matchRow],month);
   };
   redraw();
 }

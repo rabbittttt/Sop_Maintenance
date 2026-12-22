@@ -377,18 +377,33 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
 .rec-rule-row .field:has([data-expr]) { flex-basis: 20rem; }
 .rec-rule-row input { width: 100%; box-sizing: border-box; }
 
-#receipt-form [hidden] { display: none; }
-#receipt-form .entry-tabs { display: flex; margin: 12px 0 16px; }
-#receipt-form .entry-tabs button { flex: 1; min-width: 0; padding-inline: 2px; }
-#receipt-form .form-grid { gap: 12px 14px; grid-template-columns: repeat(2, minmax(0,1fr)); }
-#receipt-form :is(input,select) { min-width: 0; width: 100%; }
-#receipt-form .entry-file-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
-#receipt-count { font-size: var(--type-note); }
-#receipt-count:not(:empty) { margin-top: 10px; }
-#receipt-count .table-scroll { max-height: 22vh; }
-#receipt-count :is(th,td) { padding: 5px 8px; }
-@media (max-width: 520px) {
-  #receipt-form .form-grid { gap: 10px 8px; }
-  #receipt-form :is(input,select) { padding-inline: 5px; }
-  #receipt-form .entry-tabs button { min-height: 36px; font-size: 12px; }
+#receipt-form { --match-first: 204px; --match-total: 0px; }
+.entry-fields {
+  display: flex; gap: 10px 14px; align-items: end; flex-wrap: wrap;
+  padding: 12px 14px; border-bottom: 1px solid var(--border);
+}
+.entry-fields .field { flex: 0 1 166px; min-width: 0; }
+.entry-fields :is(input,select) { width: 100%; min-width: 0; }
+#receipt-count { min-height: var(--control-height); margin-left: auto; }
+#receipt-form .inline-error:not(:empty) { margin: 10px 14px; }
+#receipt-preview .panel-head strong { overflow-wrap: anywhere; font-size: var(--type-table); }
+#receipt-preview .table-scroll { max-height: 60dvh; }
+#receipt-preview :is(th,td) { padding: 6px 12px; }
+#receipt-grid { max-height: none; }
+.entry-table tbody .match-first { text-align: left; padding-left: 12px; }
+.entry-table small { display: block; font-weight: 400; color: var(--muted); }
+.entry-table td { padding: 3px; }
+.entry-qty { font-variant-numeric: tabular-nums; }
+.match-score[data-action="edit-receipts"] { cursor: text; }
+@media (max-width: 680px) {
+  #receipt-form { --match-first: 122px; }
+  #receipt-form .entry-tabs, #receipt-form .toolbar { display: flex; width: 100%; }
+  #receipt-form .entry-tabs button, #receipt-form .toolbar button { flex: 1; min-width: 0; padding-inline: 2px; min-height: 40px; }
+  .entry-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; padding: 10px; }
+  .entry-fields :is(input,select) { padding-inline: 6px; }
+  .entry-table tbody .match-first { padding-inline: 6px; }
+  .entry-qty { min-height: 42px; }
+  #receipt-preview .detail-table :is(th,td) { padding: 7px 5px; min-width: 0; font-size: var(--type-note); }
+  #receipt-preview .detail-table td:first-child { overflow-wrap: anywhere; }
+  #receipt-preview .detail-table td:not(:first-child) { white-space: nowrap; }
 }

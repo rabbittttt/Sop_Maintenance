@@ -160,7 +160,7 @@ let committeeIndex = new Map(), currentCommitteeDecision = null;
 let owner = frameAccount ? '' : localStorage.getItem('sop-owner') || '';
 let activeRequest = 0;
 let generationSwitchPending = false, generationViewError = '', generationErrorKind = 'rules';
-let gridDraft=null, viewsRestored=false, viewNameDraft=null;
+let gridDraft=null, entryEditing=false, viewsRestored=false, viewNameDraft=null;
 const modelPlanLabel='车型总量（不分版本）';
 const isModelPlan=p=>p?.plan_level==='model'||p?.version===modelPlanLabel;
 const modelGroupKey=p=>p.parent_generation?JSON.stringify(['member',p.parent_generation,p.brand,p.model]):`${p.brand}|${p.model}`;
@@ -747,10 +747,10 @@ function indexData() {
   ]));
 }
 async function load(render = true) {
-  if(gridDraft)throw new Error('请先保存或取消表内修改，再刷新数据');
+  if(gridDraft||entryEditing)throw new Error('请先保存或取消表内修改，再刷新数据');
   const freshState=await api('/api/state');
   if (!Array.isArray(freshState?.products)) throw new Error('未能读取车型数据，请刷新重试。');
-  if(gridDraft)throw new Error('请先保存或取消表内修改，再刷新数据');state=freshState;optionRequestId++;optionMix=null;optionMixError='';generationViewError=state.generation_view?.error||'';generationErrorKind='rules';indexData();
+  if(gridDraft||entryEditing)throw new Error('请先保存或取消表内修改，再刷新数据');state=freshState;optionRequestId++;optionMix=null;optionMixError='';generationViewError=state.generation_view?.error||'';generationErrorKind='rules';indexData();
   const headerDates = $('#source-dates');
   if (headerDates) headerDates.innerHTML = sourceDates();
   await restoreInitialView();
@@ -1427,19 +1427,38 @@ function exportCSV(name,header,rows) {
   const blob=new Blob(['\uFEFF'+[header,...rows].map(r=>r.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
 }
-async function editReceipts(month, receiptBrand=brand, receiptModel=model) {
+async function editReceipts(month,receiptBrand,receiptModel) {
+  requireWrite();
+  if(entryEditing||page!=='matching')return;
+  const request=++activeRequest;
+  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=entry-grid-1');
+  if(request!==activeRequest||page!=='matching'||!access.canWrite)return;
   const catalog=new Map();
-  for(const p of allProducts().filter(p=>!p.read_only)){
+  for(const p of allProducts()){
+    if(p.read_only || (brand && brand!==p.brand) || (model && model!==p.model))continue;
     const key=modelGroupKey(p);
     if(!catalog.has(key))catalog.set(key,{key,brand:p.brand,model:p.model,parent_generation:p.parent_generation});
   }
-  const models=[...catalog.values()];
+  const models=[...catalog.values()].sort((a,b)=>compareBrands(a.brand,b.brand)||a.model.localeCompare(b.model,'zh-CN',{numeric:true}));
   if(!models.length)return toast('没有可维护的车型',true);
-  const initial=models.find(p=>(!receiptBrand||p.brand===receiptBrand)&&(!receiptModel||p.model===receiptModel))||models[0];
+  const targets=models.filter(p=>p.brand===receiptBrand && p.model===receiptModel);
+  if(receiptModel&&!targets.length)return toast('该车型为只读汇总，请按单代际维护',true);
   const context={base_revision:state.committee?.base_revision,generation_signature:state.generation_view?.signature};
-  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=history-entry-1');
-  openReceiptEditor({models,initial:initial.key,records:state.receipt_actuals||[],month,today:state.now.slice(0,10),
-    owner:access.user||owner,identified:hasTrustedOperator(),esc,opt,openDialog,requestId:gridUUID,canWrite:()=>access.canWrite,
+  const exit=()=>{entryEditing=false;clearPageTools();};
+  if($('#edit-dialog').open) {
+    closeDialog();
+    $('#dialog-content').replaceChildren();
+  }
+  clearPageTools();
+  $('#scope-filters').hidden=true;
+  $('#app').innerHTML=pageHeading('matching')+'<div id="receipt-entry"></div>';
+  document.scrollingElement.scrollTo(0,0);
+  entryEditing=true;
+  openReceiptEditor({host:$('#receipt-entry'),actions:$('#primary-actions'),models,initial:targets.length===1?targets[0]:null,
+    records:state.receipt_actuals||[],month,months:yearMonths(month.slice(0,4)),today:state.now.slice(0,10),
+    kind:matchMetric==='weeks'?'committee':'receipt',icon:planToolIcon,
+    owner:access.user||owner,identified:hasTrustedOperator(),esc,opt,requestId:gridUUID,canWrite:()=>access.canWrite,
+    cancel:()=>{exit();matchingPage();},
     save:async body=>{
       requireWrite();
       const saved=body.kind?await api('/api/history-entries',{...body,...context}):await api('/api/receipts',body);
@@ -1447,10 +1466,10 @@ async function editReceipts(month, receiptBrand=brand, receiptModel=model) {
         owner=body.owner;
         try{localStorage.setItem('sop-owner',owner);}catch{}
       }
-      closeDialog();
+      exit();
       const label=body.kind==='sop'?`SOP计划 · 历史快照 #${saved.snapshot_id}`:body.kind==='committee'?`计委决策 #${saved.decision_id}`:'入库实绩';
       try{await load();toast(`已保存 ${body.changes.length} 条${label}`);}
-      catch(err){toast('已保存，刷新失败。'+err.message,true);}
+      catch(err){await matchingPage();toast('已保存，刷新失败。'+err.message,true);}
     }});
 }
 let reconcilePage;
@@ -1553,7 +1572,7 @@ async function handleAction(action,el) {
 const dashboardFrame=globalThis.window?.frameElement;
 let statusPollBusy=false;
 function canPollDataStatus(){
-  return state&&!document.hidden&&!dashboardFrame?.hidden&&!$('#edit-dialog').open&&!generationSwitchPending&&!gridDraft;
+  return state&&!document.hidden&&!dashboardFrame?.hidden&&!$('#edit-dialog').open&&!generationSwitchPending&&!gridDraft&&!entryEditing;
 }
 async function pollDataStatus() {
   if(statusPollBusy||!canPollDataStatus())return;
@@ -1597,6 +1616,7 @@ document.addEventListener('click',async e=>{
     if(el.dataset.catalogRetire){requireWrite();retireCatalogModel(el.dataset.catalogRetire);return;}
     if(el.dataset.catalogEdit){requireWrite();editProduct(el.dataset.catalogEdit);return;}
     if(el.dataset.page){
+      if(entryEditing)return toast('请先保存或取消数据补录',true);
       const previousPage=page;
       page=el.dataset.page;
       if(page!==previousPage)document.scrollingElement?.scrollTo(0,0);
@@ -1782,11 +1802,11 @@ function startDashboard() {
   return startupRequest;
 }
 $('#refresh-btn')?.addEventListener('click',async()=>{
-  if(gridDraft)return toast('请先保存或取消表内修改，再刷新数据',true);
+  if(gridDraft||entryEditing)return toast('请先保存或取消表内修改，再刷新数据',true);
   try {await startDashboard();toast('已载入最新计划');}
   catch(err){toast(err.message,true);}
 });
-window.addEventListener('beforeunload',e=>{if(gridDraft && (!frameAccount || frameAccount.current)){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{if((gridDraft||entryEditing) && (!frameAccount || frameAccount.current)){e.preventDefault();e.returnValue='';}});
 window.addEventListener('unhandledrejection',e=>toast(e.reason?.message||'加载失败，请重试',true));
 startDashboard().catch(err=>{$('#app').innerHTML=`<div class="empty-state"><h1>暂时无法连接数据服务</h1><p>${esc(err.message)}</p><p>${access.gateway?'请联系应用负责人检查内网业务服务，稍后刷新重试。':'请使用项目中的启动脚本打开看板。'}</p></div>`;});
 

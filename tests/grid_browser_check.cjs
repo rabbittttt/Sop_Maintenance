@@ -330,12 +330,100 @@ async function checkAnnualMatching(page) {
       if(model) {
         if(width===1440)assert.match(await download('[data-action="export-match"]'),/计委结论编号[\s\S]+实际入库量/);
         await page.locator('dialog [data-action="edit-receipts"]').click();
-        assert.equal(await page.locator('#receipt-month').inputValue(),'2026-02');
-        assert.equal(await page.locator('#receipt-product').inputValue(),'享界|S9 2026款');
-      }
-      await page.getByRole('dialog').press('Escape');
+        await page.locator('#receipt-grid input:focus').waitFor();
+        assert.equal(await page.locator('#receipt-grid input:focus').getAttribute('aria-label'),'享界 · S9 2026款 2026-02 实际入库量');
+        assert.equal(await page.getByRole('dialog').count(),0);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        await page.locator('#receipt-cancel').click();
+        await scores.waitFor();
+      } else await page.getByRole('dialog').press('Escape');
     }
   }
+}
+
+async function checkHistoryEntry(page,state) {
+  const posts=[], key='智界|R7 2026款';
+  state.receipt_actuals=[{model_key:key,month:'2026-02',quantity:95,status:'settled',revision:3,source:'IoC',batch:'B1'}];
+  state.committee={base_revision:12,amounts:[]};
+  state.generation_view.signature='test-generation';
+  await page.route(origin+'/api/receipts',route=>{
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({json:{ok:true,saved_count:1}});
+  });
+  await page.route(origin+'/api/history-entries',route=>{
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({json:{ok:true,decision_id:1,snapshot_id:2}});
+  });
+  await page.setViewportSize({width:1440,height:900});
+  await page.reload();
+  await page.locator('[data-page="matching"]').click();
+  await page.locator('[data-match-metric="actuals"]').click();
+  await page.locator('.match-model[data-brand="智界"] [data-month="2026-02"]').click();
+  const input=page.locator('#receipt-grid input:focus');
+  await input.waitFor();
+  assert.equal(await input.inputValue(),'95');
+  assert.equal(await page.locator('#receipt-batch').inputValue(),'B1');
+  await input.fill('0');
+  await page.locator('#receipt-save').click();
+  await page.locator('.match-scores').waitFor();
+  assert.deepEqual(posts[0].changes,[{model_key:key,month:'2026-02',quantity:0,source:'IoC',status:'settled',revision:3,batch:'B1'}]);
+  const open=()=>page.locator('#page-tools [data-action="edit-receipts"]').click();
+  await open();
+  await page.locator('[data-kind="sop"]').click();
+  await page.locator('#receipt-date').fill('2026-01-10');
+  const first=page.locator('#receipt-grid input').first();
+  const paste=text=>first.evaluate((input,value)=>{
+    const clipboardData=new DataTransfer();
+    clipboardData.setData('text/plain',value);
+    input.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+  },text);
+  await paste('10\t-1');
+  assert.equal(await first.inputValue(),'');
+  assert.equal(await page.locator('#receipt-save').isDisabled(),true);
+  await paste('10\t\t0\r\n12\t15\t');
+  assert.equal(await page.locator('#receipt-grid input.changed').count(),4);
+  await page.locator('#receipt-save').click();
+  await page.locator('.match-scores').waitFor();
+  assert.equal(posts[1].kind,'sop');
+  assert.equal(posts[1].business_date,'2026-01-10');
+  assert.deepEqual(posts[1].changes.map(c=>c.quantity),[10,0,12,15]);
+  await open();
+  await page.locator('[data-kind="committee"]').click();
+  await page.locator('#receipt-level').selectOption('2');
+  await page.locator('#receipt-day').fill('2026-01-11');
+  const [template]=await Promise.all([page.waitForEvent('download'),page.locator('#receipt-template').click()]);
+  const bytes=await fs.readFile(await template.path());
+  const filled=await page.evaluate(data=>{
+    const book=XLSX.read(new Uint8Array(data),{type:'array'}), sheet=book.Sheets[book.SheetNames[0]];
+    XLSX.utils.sheet_add_aoa(sheet,[[0,123],[null,45]],{origin:'E2'});
+    return XLSX.write(book,{bookType:'xlsx',type:'base64'});
+  },Array.from(bytes));
+  await page.locator('#receipt-file').setInputFiles({name:'test.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from(filled,'base64')});
+  await page.locator('#receipt-preview tbody tr').first().waitFor();
+  assert.equal(await page.locator('#receipt-preview tbody tr').count(),3);
+  assert.equal(posts.length,2,'Preview must not save');
+  await page.locator('#receipt-save').click();
+  await page.locator('.match-scores').waitFor();
+  assert.equal(posts[2].kind,'committee');
+  assert.equal(posts[2].generation_signature,'test-generation');
+  assert.equal(posts[2].base_revision,12);
+  assert.deepEqual(posts[2].committee,{level:2,meeting_date:'2026-01-11',period:'2026-01',meeting_no:1});
+  assert.deepEqual(posts[2].changes.map(c=>[c.month,c.quantity]),[['2026-01',0],['2026-02',123],['2026-02',45]]);
+  await open();
+  await page.locator('#receipt-batch').fill('CSV批次');
+  const rows=Array.from({length:52},(_,i)=>`智界,R7 2026款,${2022+Math.floor(i/12)}-${String(i%12+1).padStart(2,'0')},${i}`);
+  const csv=Buffer.from(['品牌,车型,月份,实际入库量',...rows].join('\r\n'));
+  await page.locator('#receipt-file').setInputFiles({name:'test.csv',mimeType:'text/csv',buffer:csv});
+  const preview=page.locator('#receipt-preview');
+  await preview.getByRole('button',{name:'下一页'}).click();
+  assert.equal(await preview.locator('tbody tr:last-child td:last-child').textContent(),'51');
+  await preview.getByRole('button',{name:'上一页'}).click();
+  assert.equal(await preview.locator('tbody tr:first-child td:last-child').textContent(),'0');
+  assert.equal(posts.length,3);
+  await page.locator('#receipt-save').click();
+  await page.locator('.match-scores').waitFor();
+  assert.equal(posts[3].changes.length,52);
+  assert.equal(posts[3].changes.at(-1).batch,'CSV批次');
 }
 
 async function checkLegacyMatching(page,state) {
@@ -614,6 +702,7 @@ async function main() {
     }
     if(process.argv.includes('--check-annual-matching')){
       await checkAnnualMatching(page);
+      await checkHistoryEntry(page,state);
       await checkLegacyMatching(page,state);
       assert.deepEqual(errors,[]);
       console.log('PASS: desktop and narrow annual matching, weekly matrix, monthly drill-down, receipt defaults and CSV exports.');
