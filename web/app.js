@@ -11,7 +11,7 @@ const serviceBase = (() => {
 const frameAccount = typeof window === 'undefined' ? null : window.sopFrameAccount;
 const access = {gateway:!!serviceBase,canWrite:!serviceBase && !frameAccount,canManageModels:false,user:'',message:serviceBase?'正在连接业务服务…':''};
 const hasTrustedOperator = () => !!frameAccount || access.gateway || !!access.user;
-const writeActions = new Set(['committee-backfill','grid-save','grid-add','manage-products','new-product','rename-model','edit-first','bulk-plan','export-plan','import-plan','detail-edit','edit-receipts','edit-meeting-date','create-snapshot','view-save','view-delete','view-import-local']);
+const writeActions = new Set(['weekly-keep','weekly-edit','committee-backfill','grid-save','grid-add','manage-products','new-product','rename-model','edit-first','bulk-plan','export-plan','import-plan','detail-edit','edit-receipts','edit-meeting-date','create-snapshot','view-save','view-delete','view-import-local']);
 const readOnlyMessage = '当前服务暂停写入或连接校验未通过，请稍后重试或联系维护人员。';
 function serviceUrl(path) {
   if (typeof path !== 'string' || !path.startsWith('/api/') || /[\\\r\n]/.test(path)) throw new Error('无效的业务接口地址');
@@ -1180,10 +1180,11 @@ function planning() {
   if (tools) tools.innerHTML = `
     <label class="field inline-field year-field">周期<select id="range-filter">${opt('rolling','M+6（滚动12个月）',range)}${opt('annual','全年',range)}</select></label>${rolling?'':`<label class="field inline-field year-field">年份<select id="year-filter">${years.map(y=>opt(y,`${y}年`,planYear)).join('')}</select></label>`}
     <button type="button" class="button" popovertarget="plan-options"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>视图设置</button>
+    ${!gridDraft&&state.weekly_maintenance?weeklyProgress(state.weekly_maintenance):''}
     ${secondary ? `<div class="toolbar plan-actions">${secondary}</div>` : ''}`;
   if (options) options.innerHTML = `${viewControls()}<div class="toolbar display-toggles">${committeeToggles}<span class="plan-toggle-group" role="group" aria-label="显示"><span class="toggle-label">显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开"><span class="toggle-label">展开</span>${expansionButtons.join('')}</span></div>`;
   $('#app').innerHTML=`${pageHeading('planning')}
-    ${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;  if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=import-plan],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand],[data-action=toggle-locks]').forEach(el=>el.disabled=true);}
+    ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;  if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=import-plan],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand],[data-action=toggle-locks]').forEach(el=>el.disabled=true);}
 }
 function openDialog(html) { $('#edit-dialog').classList.toggle('catalog-dialog',html.includes('id="catalog-manager"')); $('#edit-dialog').classList.toggle('export-dialog',html.includes('id="export-plan-form"')||html.includes('id="import-plan-form"')); $('#dialog-content').innerHTML=html; const title=$('h2',$('#dialog-content'));if(title)title.id='dialog-title';applyAccessControls();$('#edit-dialog').showModal(); }
 function closeDialog() { $('#edit-dialog').close(); }
@@ -1504,6 +1505,7 @@ async function renderPage({showResults = false} = {}) {
 }
 async function handleAction(action,el) {
   if(writeActions.has(action))requireWrite();
+  if(['weekly-open','weekly-keep','weekly-edit'].includes(action))return maintainWeek(action,el);
   if(action==='committee-backfill')return openOperationTag(el.dataset.event);
   if(action==='edit-meeting-date')return editMeetingDate();
   if(action==='grid-save')return saveGrid();
@@ -1586,6 +1588,14 @@ async function pollDataStatus() {
       state.generation_view=view;
       showGenerationError(view.error,'rules');
       return;
+    }
+    if(sync.weekly_maintenance&&JSON.stringify(sync.weekly_maintenance)!==JSON.stringify(state.weekly_maintenance)){
+      state.weekly_maintenance=sync.weekly_maintenance;
+      if(page==='planning'){
+        const pane=$('.plan-card .table-scroll'),left=pane?.scrollLeft||0,top=pane?.scrollTop||0;
+        planning();
+        const next=$('.plan-card .table-scroll');if(next){next.scrollLeft=left;next.scrollTop=top;}
+      }
     }
     if(generationViewError||generationStatusChanged(view)||sync.demand_revision!==state.demand_revision||sync.data_revision!==state.data_revision||JSON.stringify(sync.source_refresh||{})!==JSON.stringify(state.source_refresh||{})) {
       const scrolls=$$('.table-scroll').map(el=>({left:el.scrollLeft,top:el.scrollTop}));
