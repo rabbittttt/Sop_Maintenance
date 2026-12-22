@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 from hashlib import sha256
 
-from .reconcile_engine import METRICS
+from .reconcile_engine import FORMULAS, METRICS
 from .store import month_add
 
 DEFAULT_ALERT_THRESHOLDS = {"min_percent": 10}
@@ -26,10 +26,11 @@ def _magnitude(delta, reference):
     return f"{abs(delta)} 辆（{rate}）"
 
 
-def _issue(group, kind, title, sentences, evidence=(), *, view="change", category="risk"):
+def _issue(group, kind, title, sentences, evidence=(), *, view="change", category="risk", related=()):
     digest = sha256(group["key"].encode("utf-8")).hexdigest()
     return {"id": f"{kind}-{view}-{digest}", "type": kind, "title": title, "severity": "warning",
             "view": view, "category": category,
+            **({"related_metrics": list(dict.fromkeys(related))} if related else {}),
             "group_key": group["key"], "detail": "。".join(sentences) + "。",
             "record_ids": list(dict.fromkeys(evidence))}
 
@@ -118,8 +119,8 @@ def _forecast_bias(group, rules):
         actual = locks["quantity"]
     else:
         return None
-    details = []
-    for key, name in (("official_forecast_bias", "官方预测"), ("rep_forecast_bias", "计划代表预测")):
+    details, related = [], []
+    for key, metric, name in FORECASTS:
         ref = group.get("forecast_basis", {}).get(key)
         delta = group.get("calculated", {}).get(key)
         if not ref:
@@ -128,11 +129,13 @@ def _forecast_bias(group, rules):
         if (basis and ref.get("forecast") is not None
                 and ref.get("locked_orders") == actual and _material(delta, actual, rules)):
             direction = "偏高" if delta > 0 else "偏低"
+            related.extend((key, metric))
             details.append(f"{basis} 的{name}为 {ref['forecast']} 辆，{direction} {_magnitude(delta, actual)}")
     if details:
-        ids = locks["record_ids"] if locks and locks["quantity"] == actual else []
+        monthly = not group.get("opening") or group.get("plan_difficulty", {}).get("lock_source") == "月结交车锁单"
+        ids = locks["record_ids"] if monthly and locks and locks["quantity"] == actual else []
         return _issue(group, "forecast_bias_large", "销量预测偏差较大", [f"交车锁单量 {actual} 辆", *details], ids,
-                      view="forecast")
+                      view="forecast", related=[*related, "locked_orders"])
 
 
 def _progress(group, rules, current):
@@ -188,7 +191,7 @@ def _bias_run(group, rules, lookup):
     series = [lookup.get((group["target_id"], group["location"], period)) for period in periods]
     if not all(series):
         return
-    details = []
+    details, related = [], []
     for key, metric, label in FORECASTS:
         direction, amounts = None, []
         for item in series:
@@ -204,16 +207,20 @@ def _bias_run(group, rules, lookup):
             direction = trend
             amounts.append(f"{item['period']} {_magnitude(delta, actual)}")
         else:
+            related.extend((key, metric))
             details.append(f"{label}相对月结锁单连续 3 个月{direction}，" + "、".join(amounts))
     if details:
-        return _issue(group, "forecast_bias_run", "预测连续 3 个月同向偏差", details, view="forecast")
+        return _issue(group, "forecast_bias_run", "预测连续 3 个月同向偏差", details, view="forecast",
+                      related=[*related, "locked_orders"])
 
 
 def _zero_references(group, past):
     notes = {}
+    related = {}
 
-    def note(view, message):
+    def note(view, message, *metrics):
         notes.setdefault(view, []).append(message)
+        related.setdefault(view, []).extend(metrics)
 
     current = group.get("current_sop_plan")
     for key, name in PLAN_WINDOWS:
@@ -229,40 +236,45 @@ def _zero_references(group, past):
                 note("forecast_live", f"SOP 计划为 0，{label} {other['quantity']} 辆")
     official, rep, _ = _forecast_pair(group, past)
     if official == 0 and rep:
-        note("forecast" if past else "forecast_live", f"官方预测为 0，代表预测 {rep} 辆")
+        note("forecast" if past else "forecast_live", f"官方预测为 0，代表预测 {rep} 辆", "demand_plan", "rep_forecast")
     row = group.get("plan_difficulty") or {}
     if row.get("plan") == 0 and row.get("locked"):
         note("difficulty", f"SOP 计划为 0，累计交车锁单 {row['locked']} 辆")
     if past:
-        for key, _, label in FORECASTS:
+        for key, metric, label in FORECASTS:
             ref = group.get("forecast_basis", {}).get(key) or {}
             if ref.get("locked_orders") == 0 and group.get("calculated", {}).get(key):
                 if group.get("opening") or (inputs.get("locked_orders") and _settled(inputs["locked_orders"], group["period"])):
-                    note("forecast", f"交车锁单量 0 辆，{label} {ref['forecast']} 辆")
+                    note("forecast", f"交车锁单量 0 辆，{label} {ref['forecast']} 辆", key, metric, "locked_orders")
     for view, details in notes.items():
-        yield _issue(group, "zero_baseline", "零基准有差异", [*details, "不计算偏差率"], view=view, category="quality")
+        yield _issue(group, "zero_baseline", "零基准有差异", [*details, "不计算偏差率"], view=view, category="quality",
+                     related=related[view])
 
 
-def _quality(group, past):
+def _quality(group, past, gap_keys):
     """Only compare scopes and source dates for quantities actually used together."""
     inputs = group.get("alert_inputs", {})
-    pairs = [("sop_plan", "supply_plan", "SOP 计划与供应计划", "supply")]
+    pairs = []
+    if "sop_plan" in gap_keys and "supply_plan" in gap_keys:
+        pairs.append(("sop_plan", "supply_plan", "SOP 计划与供应计划", "supply"))
     if past:
         pairs.append(("month_end_supply_plan", "supply_actual", "月末供应计划与实际供应", "supply"))
     else:
         pairs += [("sop_plan", "demand_plan", "SOP 计划与官方预测", "forecast_live"),
                   ("sop_plan", "rep_forecast", "SOP 计划与代表预测", "forecast_live"),
                   ("demand_plan", "rep_forecast", "官方与代表预测", "forecast_live")]
-    mismatches, dates = {}, {}
+    mismatches, dates, affected = {}, {}, {}
     for first, second, name, view in pairs:
         left, right = inputs.get(first), inputs.get(second)
         if not left or not right:
             values = group.get("values", {})
             if values.get(first) is not None and values.get(second) is not None:
                 mismatches.setdefault(view, []).append(name + "覆盖不完整")
+                affected.setdefault(view, []).extend((first, second))
             continue
         if left["scope"] != right["scope"]:
             mismatches.setdefault(view, []).append(name + "统计范围不一致")
+            affected.setdefault(view, []).extend((first, second))
         elif not past and left["dates"] and right["dates"] and all(left["dates"] + right["dates"]):
             a, b = max(left["dates"]), max(right["dates"])
             if abs((date.fromisoformat(a) - date.fromisoformat(b)).days) > 31:
@@ -275,8 +287,10 @@ def _quality(group, past):
         if metric in ("demand_plan", "rep_forecast") and reason == "冻结明细不完整":
             label = "官方预测" if metric == "demand_plan" else "代表预测"
             mismatches.setdefault("forecast", []).append(label + " · " + reason)
+            affected.setdefault("forecast", []).append(metric)
     for view, details in mismatches.items():
-        yield _issue(group, "scope_mismatch", "统计范围不匹配", details, view=view, category="quality")
+        yield _issue(group, "scope_mismatch", "统计范围不匹配", details, view=view, category="quality",
+                     related=affected.get(view))
     for view, details in dates.items():
         yield _issue(group, "source_date_gap", "资料日期相差超过 31 天", details, view=view, category="quality")
 
@@ -284,7 +298,7 @@ def _quality(group, past):
 def _missing_issue(group, view, missing, details):
     title = "缺少" + "、".join(missing.values())
     return {**_issue(group, "missing_data", title, details, view=view, category="missing"),
-            "missing_metrics": list(missing)}
+            "missing_metrics": list(missing), **({"missing_labels": missing} if len(missing) > 1 else {})}
 
 
 def saved_alerts(issues, labels):
@@ -350,14 +364,16 @@ def forecast_gap(opening, forecasts, labels):
         return "。".join(parts), f"该月只采用 {cutoff} 快照中的预测，之后的修订不参与偏差计算", missing
 
 
-def _missing_supply(group, past, labels):
+def _missing_supply(group, past, labels, gap_keys):
     """Only regular reconciliation months have a supply side to maintain."""
     if group.get("comparison_only"):
         return
     inputs, values = group.get("alert_inputs", {}), group["values"]
-    missing = {}
-    if "supply_plan" not in group["conflicts"] and values.get("supply_plan") is None:
-        missing["supply_plan"] = labels["supply_plan"]
+    required = list(gap_keys) if any(values.get(k) is not None for k in gap_keys) else []
+    if past and "supply_plan" not in required and values.get("supply_actual") is not None:
+        required.append("supply_plan")
+    missing = {key: labels[key] for key in required if values.get(key) is None and key not in group["conflicts"]
+               and not (key == "sop_plan" and group["location"])}
     if past and "supply_actual" not in group["conflicts"]:
         if values.get("supply_actual") is None:
             missing["supply_actual"] = labels["supply_actual"]
@@ -365,14 +381,15 @@ def _missing_supply(group, past, labels):
             missing["supply_actual"] = "月结" + labels["supply_actual"]
     if missing:
         details = []
-        if "supply_plan" in missing:
-            details.append("截至取数日没有已确认的供应计划")
-        if "supply_actual" in missing:
+        absent = [name for key, name in missing.items() if key != "supply_actual" or not past]
+        if absent:
+            details.append("截至取数日没有已确认的" + "、".join(absent))
+        if past and "supply_actual" in missing:
             details.append("业务月已结束，缺少覆盖至月末的实际供应量")
         yield _missing_issue(group, "supply", missing, details)
 
 
-def _missing(group, target, current_month, today, labels):
+def _missing(group, target, current_month, today, labels, gap_keys):
     period = group["period"]
     if not target or period not in target.get("active_months", [period]):
         return
@@ -384,8 +401,9 @@ def _missing(group, target, current_month, today, labels):
     # Avoid alerts for retired models, empty months and all-zero placeholders.
     active = (any(values.get(k) for k in (*keys, "locked_orders") for values in (live, frozen))
               or row.get("locked") or row.get("plan"))
-    if active or any(live.get(k) for k in ("supply_plan", "supply_actual", "inbound_actual")):
-        yield from _missing_supply(group, period < current_month, labels)
+    supply_keys = (*gap_keys, "supply_plan", "supply_actual")
+    if any(live.get(k) is not None for k in supply_keys) and (active or any(live.get(k) for k in supply_keys)):
+        yield from _missing_supply(group, period < current_month, labels, gap_keys)
     if not active or group["location"]:
         return
     if period >= current_month:
@@ -417,15 +435,20 @@ def _missing(group, target, current_month, today, labels):
     gap = forecast_gap(opening, forecasts, labels)
     if gap:
         title, reason, missing = gap
-        yield {**_issue(group, "missing_data", title, [reason], view="forecast", category="missing"),
-               "missing_metrics": missing}
+        affected = [k for k in forecasts if opening.get("values", {}).get(k) is None
+                    and opening.get("missing", {}).get(k) != "冻结明细不完整"]
+        issue = _issue(group, "missing_data", title, [reason], view="forecast", category="missing", related=affected)
+        if len(affected) > 1 and opening.get("snapshot_id"):
+            issue["forecast_notes"] = {k: list(forecast_gap(opening, [k], labels)[:2]) for k in affected}
+        yield {**issue, "missing_metrics": missing}
 
 
 def add_planning_alerts(result, rules, current_month, reporting_month=None, *, targets=(), today=None, history=(),
-                        labels=METRICS):
+                        labels=METRICS, formulas=FORMULAS):
     """Refresh planning warnings, preserving the reconciliation engine's own checks."""
     existing = [issue for issue in result["issues"] if "view" not in issue]
     target_index = {t["id"]: t for t in targets}
+    gap_keys = tuple(dict.fromkeys(term[1:] for term in formulas["supply_gap"]["terms"]))
     lookup = {(g["target_id"], g["location"], g["period"]): g for g in (*history, *result["groups"])
               if g["granularity"] == "month"}
     changes, deviations = [], []
@@ -452,8 +475,8 @@ def add_planning_alerts(result, rules, current_month, reporting_month=None, *, t
             if trend:
                 deviations.append(trend)
         deviations.extend(_zero_references(group, past))
-        deviations.extend(_quality(group, past))
-        deviations.extend(_missing(group, target_index.get(group["target_id"]), current_month, today, labels))
+        deviations.extend(_quality(group, past, gap_keys))
+        deviations.extend(_missing(group, target_index.get(group["target_id"]), current_month, today, labels, gap_keys))
     if changes:
         errors = [i for i in existing if i.get("severity") != "warning"]
         warnings = [i for i in existing if i.get("severity") == "warning"]

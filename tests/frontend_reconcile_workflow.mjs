@@ -280,6 +280,7 @@ assert.doesNotMatch(markup, /:plan_difficulty|较上月一级计委|官方销量
 assert.match(markup, /title="供应缺口 = SOP计划量 − 供应计划">供应缺口<\/th>/);
 await click('result-filter','forecast');
 assert.match(markup, /data-id="0:rep_forecast_bias"[^>]*title="预测基准 2026-10-26 周报">-12</);
+assert.match(markup, /data-id="0:rep_forecast"[^>]*>300</);
 assert.match(markup, /data-id="0:official_forecast_bias"[^>]*>0</);
 await click('result-filter','change');
 assert.match(markup, /<option value="" selected>全部月份<\/option>/);
@@ -738,4 +739,65 @@ assert.doesNotMatch(markup, /取数时预测异常|live-gap/);
 await change('issue-category','missing');
 await change('result-month','2026-12');
 assert.doesNotMatch(markup, /取数时预测异常|live-gap/);
+// Current imports, frozen forecasts and daily lock totals can all have different source evidence.
+detail.result.groups = [historic];
+detail.metrics.supply_actual = '实际供应量';
+detail.records = ['sop_plan','demand_plan','locked_orders'].map(metric => ({metric,id:metric,target_id:'model',period:historic.period}));
+historic.plan_difficulty = {...historic.plan_difficulty,lock_source:'完整日量汇总'};
+historic.opening.values = {demand_plan:2100};
+historic.forecast_basis.rep_forecast_bias = {forecast:null,locked_orders:1800};
+historic.calculated.rep_forecast_bias = null;
+const alert = fields => ({record_ids:[],group_key:historic.key,detail:'测试',...fields});
+const raw = detail.records.map(r => alert({type:'source_conflict',id:r.id,title:'资料冲突-'+r.id,record_ids:[r.id]}));
+detail.result.issues = [...raw,alert({id:'rep-only',view:'forecast',type:'missing_data',title:'月初快照未记录计划代表预测销量',
+  missing_metrics:['rep_forecast']})];
+await page.load({showResults:true});
+await click('result-filter','difficulty');
+assert.doesNotMatch(markup,/资料冲突|rep-only/);
+await click('result-filter','forecast');
+assert.doesNotMatch(markup,/资料冲突/);
+await click('cell','0:official_forecast_bias');
+assert.doesNotMatch(dialog,/rep-only|代表预测/);
+await click('cell','0:rep_forecast_bias');
+assert.match(dialog,/rep-only/);
+await change('only-issues',true);
+assert.match(markup,/取数时预测异常.*资料冲突-demand_plan/);
+assert.doesNotMatch(markup,/资料冲突-sop_plan/);
+historic.plan_difficulty = {remaining_days:0,plan:null,locked:null};
+detail.result.issues = [alert({id:'both',view:'difficulty',type:'missing_data',category:'missing',
+  title:'缺少SOP计划量、月结交车锁单量',missing_metrics:['sop_plan','locked_orders'],
+  missing_labels:{sop_plan:'SOP计划量',locked_orders:'月结交车锁单量'}})];
+await page.load();
+assert.match(markup,/缺少月结交车锁单量/);
+assert.doesNotMatch(markup,/缺少SOP计划量/);
+await click('issue','both');
+assert.doesNotMatch(dialog,/SOP计划量/);
+await change('only-issues',false);
+detail.targets[0].level='version';
+await page.load();
+assert.doesNotMatch(markup,/官方销量预测偏差|要货计划/);
+detail.targets[0].level='model';
+historic.values.supply_plan=1600;
+historic.values.supply_actual=1600;
+historic.alert_inputs={month_end_supply_plan:{quantity:2000,dates:['2026-11-30'],record_ids:['original']}};
+historic.time_slices.supply_plan={as_of:'2026-12-01',record_ids:['later'],slices:[
+  {quantity:1600,as_of:'2026-12-01',record_ids:['later']},{quantity:2000,as_of:'2026-11-30',record_ids:['original']}]};
+detail.result.issues=[raw[0],alert({id:'delivery',type:'supply_actual_shortfall',view:'supply',title:'供应兑现不足'})];
+await click('result-filter','supply');
+assert.match(markup,/月末供应计划.*>2000</);
+await click('cell','0:month_end_supply_plan');
+assert.match(dialog,/2026-11-30 · 2000.*本次采用.*供应兑现不足/);
+assert.doesNotMatch(dialog,/资料冲突-sop_plan/);
+await click('cell','0:supply_gap');
+assert.match(dialog,/资料冲突-sop_plan/);
+assert.doesNotMatch(dialog,/供应兑现不足/);
+historic.values.supply_plan=2000;
+await page.load();
+assert.doesNotMatch(markup,/month_end_supply_plan/);
+detail.result.issues=[alert({id:'missing-both',view:'supply',type:'missing_data',title:'缺少供应计划、实际供应量',
+  missing_metrics:['supply_plan','supply_actual']})];
+await page.load();
+await click('cell','0:supply_gap');
+assert.match(dialog,/缺少供应计划/);
+assert.doesNotMatch(dialog,/实际供应量/);
 console.log('PASS: reconciliation navigation, filters, forecast formulas, monthly finalization and saving current batches from history.');

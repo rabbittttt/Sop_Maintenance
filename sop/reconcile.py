@@ -668,7 +668,8 @@ class Reconciliation:
                 with self.store.lock:
                     history = self._bias_history(reporting_month, today, committee_targets, all_records, rules)
             add_planning_alerts(result, rules["alert_thresholds"], current, reporting_month=reporting_month,
-                                targets=committee_targets, today=today, history=history, labels=rules["metrics"])
+                                targets=committee_targets, today=today, history=history, labels=rules["metrics"],
+                                formulas=rules["formulas"])
         months = [reporting_month] if reporting_month else sorted({g["period"] for g in result["groups"]} | record_months(records))
         cutoffs = {month: f"{month}-{monthrange(int(month[:4]), int(month[5:]))[1]} 24:00"
                    for month in months if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month)}

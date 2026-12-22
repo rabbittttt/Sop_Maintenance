@@ -3,7 +3,7 @@ from datetime import date, timedelta
 
 from sop.lock_progress import progress_row
 from sop.reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts
-from sop.reconcile_engine import METRICS, reconcile
+from sop.reconcile_engine import FORMULAS, METRICS, reconcile
 from sop.reconcile_export import _threshold_text
 from tests.test_reconcile_engine import record
 
@@ -134,6 +134,8 @@ class PlanningAlertsTest(unittest.TestCase):
         mixed, = alerts()
         self.assertEqual(mixed["title"], "月初快照未记录要货计划。代表预测晚于冻结日")
         self.assertEqual(mixed["missing_metrics"], ["demand_plan"])
+        self.assertEqual(mixed["forecast_notes"]["demand_plan"][0], "月初快照未记录要货计划")
+        self.assertEqual(mixed["forecast_notes"]["rep_forecast"][0], "代表预测晚于冻结日")
         opening["values"]["demand_plan"] = 0
         late, = alerts()
         self.assertEqual(late["title"], "代表预测晚于冻结日")
@@ -170,8 +172,36 @@ class PlanningAlertsTest(unittest.TestCase):
         self.assertFalse(missing(sop, plan, {**actual, "as_of":"2026-11-02"}, period="2026-10"))
         self.assertFalse(missing(sop, period="2026-10", comparison_only=True))
         self.assertFalse(missing({**sop, "quantity":0}))
+        self.assertFalse(missing(record("demand", "demand_plan", 120)))
+        self.assertFalse(missing(record("lock", "locked_orders", 10)))
+        self.assertEqual(missing({**plan, "quantity":100}), ["sop_plan"])
         self.assertFalse(missing(sop, plan, record("other", "supply_plan", 12, source_id="other")))
         self.assertEqual(missing({**plan, "quantity":100, "location":"北库"}, period="2026-10"), ["supply_actual"])
+
+    def test_gap_checks_only_use_configured_inputs(self):
+        formulas = {**FORMULAS, "supply_gap":{"label":"供应缺口", "terms":["+sop_plan", "-monthly_stock"]}}
+        result = reconcile([record("s","sop_plan",100)], formulas=formulas)
+        target = {"id":result["groups"][0]["target_id"], "level":"model"}
+        add_planning_alerts(result, DEFAULT_ALERT_THRESHOLDS, "2026-11", targets=[target], formulas=formulas)
+        missing, = [i for i in result["issues"] if i.get("view") == "supply"]
+        self.assertEqual(missing["missing_metrics"], ["monthly_stock"])
+
+    def test_frozen_forecast_warning_only_uses_affected_forecast_and_adopted_locks(self):
+        result = reconcile([record("locks", "locked_orders", 100)])
+        group, = result["groups"]
+        group.update(opening={"values":{"demand_plan":100, "rep_forecast":150}},
+                     plan_difficulty={"locked":100,"lock_source":"完整日量汇总"})
+        for name, value in (("official_forecast_bias",100),("rep_forecast_bias",150)):
+            group["calculated"][name] = value - 100
+            group["forecast_basis"][name] = {"forecast":value,"locked_orders":100,"cutoff":"2026-10-31 24:00"}
+        add_planning_alerts(result, DEFAULT_ALERT_THRESHOLDS, "2026-12")
+        warning, = [i for i in result["issues"] if i["type"] == "forecast_bias_large"]
+        self.assertEqual(warning["record_ids"], [])
+        self.assertEqual(warning["related_metrics"], ["rep_forecast_bias","rep_forecast","locked_orders"])
+        group["plan_difficulty"]["lock_source"] = "月结交车锁单"
+        add_planning_alerts(result, DEFAULT_ALERT_THRESHOLDS, "2026-12")
+        warning, = [i for i in result["issues"] if i["type"] == "forecast_bias_large"]
+        self.assertEqual(warning["record_ids"], ["locks"])
 
     def test_same_direction_requires_three_consecutive_comparable_months(self):
         months = ["2026-10","2026-11","2026-12"]

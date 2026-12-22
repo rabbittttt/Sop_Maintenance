@@ -65,6 +65,48 @@ function versionDate(group, key, usePlanPage = false) {
   return [...dates].join('、') || (group.values?.[key] == null ? '无可用数值' : '日期未留存');
 }
 
+function closingSupply(group) {
+  const closing = group.alert_inputs?.month_end_supply_plan;
+  return closing && group.values?.supply_actual != null && closing.quantity !== group.values?.supply_plan ? closing : null;
+}
+
+function missingForInputs(issue, inputs, labels) {
+  if (issue.type !== 'missing_data') return issue;
+  const keys = issue.related_metrics || issue.missing_metrics || [];
+  const relevant = keys.filter(k => inputs.has(k));
+  if (!relevant.length || relevant.length === keys.length) return issue;
+  const note = issue.forecast_notes?.[relevant[0]];
+  if (note) return {...issue, title:note[0], detail:note[1] + '。'};
+  if (issue.view === 'forecast') return issue;
+  const names = relevant.map(k => issue.missing_labels?.[k] || labels[k]).join('、');
+  return {...issue, title:'缺少' + names, detail:'截至取数时缺少' + names + '。', missing_metrics:relevant};
+}
+
+// Row warnings cover the whole month. A cell only links to its own inputs.
+function relatedIssues(issues, key, group, {formulas, evidence, labels}) {
+  const inputs = new Set([key, ...(formulas[key]?.terms || []).map(term => term.slice(1))]);
+  if (key === 'supply_plan' && !closingSupply(group)) inputs.add('month_end_supply_plan');
+  return issues.filter(issue => {
+    if (issue.type === 'supply_actual_shortfall') return inputs.has('month_end_supply_plan') || key === 'supply_actual';
+    if (issue.type === 'supply_gap') return key === 'supply_gap' || formulas.supply_gap?.terms.some(t => t.slice(1) === key);
+    if (issue.type === 'lock_lag') return inputs.has('locked_orders');
+    if (issue.type === 'source_date_gap' && issue.view === 'supply') return ['sop_plan','supply_plan','supply_gap'].includes(key);
+    if (issue.type === 'forecast_disagreement') return key === 'demand_plan' || key === 'rep_forecast';
+    const related = issue.related_metrics || issue.missing_metrics;
+    if (related?.length) {
+      if (forecastResults.includes(key) && related.some(metric => forecastResults.includes(metric))) return related.includes(key);
+      return related.some(metric => inputs.has(metric));
+    }
+    if (issue.view === 'forecast' && issue.type === 'missing_data') {
+      return ['demand_plan','rep_forecast'].some(k => inputs.has(k) && group.opening?.values?.[k] == null);
+    }
+    const records = (issue.record_ids || []).flatMap(id => evidence.get(id) || []);
+    if (!issue.view && records.length) return records.some(record => inputs.has(record.metric));
+    if (issue.view === 'supply') return ['sop_plan','supply_plan','supply_actual','supply_gap','month_end_supply_plan'].includes(key);
+    return true;
+  }).map(issue => missingForInputs(issue, inputs, labels));
+}
+
 export function createReconcilePage({
   host, tools, api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
   isActive, getOwner, canWrite:serviceWritable, rememberOwner, isOwnerLocked = () => false,
@@ -301,22 +343,36 @@ export function createReconcilePage({
       group.values?.[key] != null || group.baseline_values?.[key] != null;
     const byGroup = new Map(), unmatched = [], liveByGroup = new Map();
     const inProject = record => scope.has(record.metric);
-    const groupKeys = new Set(detail.result.groups.map(group => group.key));
+    const groupByKey = new Map(detail.result.groups.map(group => [group.key, group]));
     const priority = issue => categoryOf(issue) === 'risk' ? 1 : 0;
     const issues = [...detail.result.issues].sort((a,b) => priority(b) - priority(a));
-    for (const issue of issues) {
+    for (const original of issues) {
+      const group = groupByKey.get(original.group_key);
+      // A missing month-end lock total blocks both results. Link the same issue without the SOP fields.
+      const sharedLock = resultFilter === 'forecast' && original.view === 'difficulty' &&
+        original.missing_metrics?.includes('locked_orders') && group?.plan_difficulty?.remaining_days === 0 &&
+        forecastResults.some(k => group.forecast_basis?.[k]?.forecast != null);
+      const issue = sharedLock ? missingForInputs(original, new Set(['locked_orders']), labels) : original;
       if (onlyIssues && issueCategory && categoryOf(issue) !== issueCategory) continue;
       const issueView = issueViewFor(issue);
-      if (issueView && resultFilter !== issueView) continue;
-      if (issue.view === 'forecast_live') {
+      if (!sharedLock && issueView && resultFilter !== issueView) continue;
+      const records = [...new Set(issue.record_ids || [])].flatMap(id => evidence.get(id) || []);
+      const rawMetric = !issueView && records.length && records.every(r => r.metric === records[0].metric) && records[0].metric;
+      // Imported totals cannot invalidate a plan-page value, a frozen forecast or a complete daily count.
+      const daily = rawMetric === 'locked_orders' && group?.plan_difficulty?.locked != null &&
+        ['月初至完整截至日累计', '完整日量汇总'].includes(group.plan_difficulty.lock_source);
+      if (showDifficulty && (daily || (rawMetric === 'sop_plan' &&
+          (detail.result.attainment_basis === 'latest_sop' || group?.opening)))) continue;
+      const rawForecast = ['rep_forecast', 'demand_plan'].includes(rawMetric) &&
+        (group?.opening || group?.forecast_basis || formulas.official_forecast_bias?.basis === 'pre_month_snapshot');
+      if (issue.view === 'forecast_live' || (resultFilter === 'forecast' && group && (daily || rawForecast))) {
         if (onlyIssues) {
           if (!liveByGroup.has(issue.group_key)) liveByGroup.set(issue.group_key, []);
           liveByGroup.get(issue.group_key).push(issue);
         }
         continue;
       }
-      const records = [...new Set(issue.record_ids || [])].flatMap(id => evidence.get(id) || []);
-      if (issue.group_key && groupKeys.has(issue.group_key)) {
+      if (issue.group_key && group) {
         if (!issueView && records.length && !records.some(inProject)) continue;
         if (!byGroup.has(issue.group_key)) byGroup.set(issue.group_key, []);
         byGroup.get(issue.group_key).push(issue);
@@ -341,10 +397,11 @@ export function createReconcilePage({
     const byTarget = new Map((detail?.targets || []).map(target => [target.id, target.label]));
     const sourceNamesById = new Map(detail.sources.map(source => [source.id, source.name]));
     function gapNote(group) {
-      if (resultFilter !== 'supply' || group.supply_gap != null || !hasMetric(group, 'supply_plan')) return '';
+      if (resultFilter !== 'supply' || group.supply_gap != null) return '';
       const fields = (detail.formulas?.supply_gap?.terms || ['+sop_plan', '-supply_plan']).map(term => term.slice(1));
+      if (!fields.some(key => hasMetric(group, key))) return '';
       if (fields.some(key => group.conflicts?.includes(key))) return '数值待核对';
-      const missing = fields.filter(key => !hasMetric(group, key));
+      const missing = fields.filter(key => group.values?.[key] == null);
       if (missing.length) return '缺少同口径 ' + missing.map(key => labels[key]).join('、');
       if (fields.some(key => group.partial_baseline_metrics?.includes(key))) return '基准部分覆盖';
       return '合计范围不一致';
@@ -352,8 +409,9 @@ export function createReconcilePage({
     const showPlanChange = changes && formulas.plan_change?.basis === 'committee_plans';
     const committeeSource = group => showPlanChange && !group.location && Object.hasOwn(group, 'current_sop_plan');
     function sliceItems(group, key, comparison, latest) {
-      const series = group.time_slices?.[key], slices = series?.slices || [];
-      const selected = new Set(adoptedSlices(series));
+      const closing = key === 'month_end_supply_plan' && closingSupply(group);
+      const series = group.time_slices?.[closing ? 'supply_plan' : key], slices = series?.slices || [];
+      const selected = new Set(adoptedSlices(closing ? {...series, record_ids:closing.record_ids} : series));
       const plan = latest && group.plan_difficulty;
       return slices.filter(item => !plan || item.conflict || item.as_of !== plan.plan_as_of ||
         item.quantity !== plan.plan).map(item => {
@@ -410,6 +468,15 @@ export function createReconcilePage({
           note:group => group.opening?.values?.[key] != null ? '' : openingNote(group, key)});
         continue;
       }
+      if (resultFilter === 'forecast' && key !== 'locked_orders') {
+        const formula = key === 'demand_plan' ? 'official_forecast_bias' : 'rep_forecast_bias';
+        if (formulas[formula]?.basis === 'pre_month_weekly') {
+          defs.push({key, label:labels[key], weekly:true, basis:'各业务月开始前最后一份周报',
+            value:group => group.forecast_basis?.[formula]?.forecast,
+            note:group => group.forecast_basis?.[formula]?.week_of ? '基准周报 ' + group.forecast_basis[formula].week_of : '未留存周报预测'});
+          continue;
+        }
+      }
       if (frozen && key === 'locked_orders') {
         defs.push({key, label:labels[key], actual:true, basis:'当天锁单以次日或之后更新的订单为准。日表覆盖区间内跳过的日期按 0 台计。历史月取次月更新后的月表总量或完整日量合计',
           value:group => group.plan_difficulty?.locked,
@@ -425,6 +492,12 @@ export function createReconcilePage({
         badge:group => group.conflicts?.includes(key) ? '<span class="badge warn">冲突</span>' : '',
         note:group => group.partial_baseline_metrics?.includes(key) ? '基准部分覆盖' :
           group.values?.[key] == null && group.baseline_values?.[key] != null ? '基准 ' + fmt(group.baseline_values[key]) : ''});
+      if (supply && key === 'supply_plan' && groups.some(closingSupply)) {
+        defs.push({key:'month_end_supply_plan',label:'月末供应计划',
+          basis:'供应兑现按业务月末 24:00 前最后一版有日期的供应计划核对',
+          value:group => closingSupply(group)?.quantity,
+          note:group => closingSupply(group) ? '计划资料日期 ' + closingSupply(group).dates.join('、') : ''});
+      }
       if (planChange) {
         for (const [id, label] of planComparisons) {
           defs.push({key:'sop_plan', change:id, label:'较' + label, derived:true, formula:expression('plan_change'), signed:true,
@@ -451,12 +524,13 @@ export function createReconcilePage({
       {key:'stock_difference', label:'库存差额', derived:true, formula:'实际期末库存 − ' + legacyStock.label,
         value:group => group.balance?.difference});
     for (const key of extra) defs.push({key, label:formulas[key].label, derived:true, formula:expression(key),
-      value:group => group.calculated?.[key], note:group => forecastNote(group, key)});
+      value:group => group.calculated?.[key], note:group => forecastResults.includes(key) ? forecastNote(group, key) : ''});
 
     const matched = entries.filter(entry => !entry.unmatched);
     const orphans = entries.filter(entry => entry.unmatched);
     cellEntries = matched;
-    cellContext = {defs:new Map(defs.filter(def => !def.change).map(def => [def.key, def])), sliceItems, showPlanChange, formulas, byTarget};
+    cellContext = {defs:new Map(defs.filter(def => !def.change).map(def => [def.key, def])), sliceItems, showPlanChange,
+      formulas, byTarget, evidence, labels};
     const chips = issues => issues.map(issue => action('issue', issue.title,
       {id:issue.id, title:issue.detail, cls:'rec-chip ' + severity(issue)})).join('');
     // Live warnings can include future months. Keep them outside the frozen comparison columns.
@@ -552,7 +626,8 @@ export function createReconcilePage({
       const tone = def.signed ? (value > 0 ? ' rec-delta-up' : value < 0 ? ' rec-delta-down' : value === 0 ? ' rec-delta-flat' : '') :
         def.tone?.(group) || '';
       const meeting = def.change && group.plan_change?.[def.change]?.meeting_date;
-      const timing = def.actual ? lockFileTime(group.plan_difficulty) : def.latest && value != null ? planVersion(group.plan_difficulty) :
+      const timing = def.weekly || def.key === 'month_end_supply_plan' ? '' :
+        def.actual ? lockFileTime(group.plan_difficulty) : def.latest && value != null ? planVersion(group.plan_difficulty) :
         meeting ? '计委决议日 ' + meeting : !explicit && !def.derived && value != null
         ? (def.key === 'inbound_actual' ? '' : '资料日期 ') + versionDate(group, def.key, committeeSource(group)) : '';
       const hint = [timing, note].filter(Boolean).join(' · ');
@@ -563,11 +638,14 @@ export function createReconcilePage({
         (def.actual && inlineNote && value != null ? '<small class="rec-lock-date">' + esc(note) + '</small> ' : '') + (badge || esc(text)) + '</button></td>';
     }
     const visibleMetrics = new Set();
+    const versions = new Set(detail.targets.filter(t => t.level === 'version').map(t => t.id));
     const body = visibleBlocks.map(block => {
       const indexes = periods.map(period => block.cells.get(period));
       const hasIssues = indexes.some(index => index !== undefined && matched[index].issues.length);
       const hasProgress = showDifficulty && indexes.some(index => index !== undefined && matched[index].group.plan_difficulty);
+      const versionForecast = resultFilter === 'forecast' && indexes.some(i => versions.has(matched[i]?.group.target_id));
       let rows = defs.filter(def => (!def.progress || hasProgress) &&
+        !(versionForecast && ['demand_plan','official_forecast_bias'].includes(def.key)) &&
         (def.formula || showEmpty || indexes.some(index => index !== undefined && filled(def, matched[index].group))));
       if (!rows.length) rows = defs.slice(0, 1);
       for (const row of rows) visibleMetrics.add(row);
@@ -1111,8 +1189,8 @@ export function createReconcilePage({
     }
   }
 
-  function issueDialog(id) {
-    const issue = detail.result.issues.find(item => item.id === id);
+  function issueDialog(id, scopedIssues) {
+    const issue = scopedIssues?.find(item => item.id === id) || detail.result.issues.find(item => item.id === id);
     if (!issue) return;
     const ids = new Set(issue.record_ids || []);
     const group = detail.result.groups.find(item => item.key && item.key === issue.group_key);
@@ -1144,13 +1222,14 @@ export function createReconcilePage({
   function cellDialog(index, key) {
     const entry = cellEntries[Number(index)], def = cellContext?.defs.get(key);
     if (!entry || !def) return;
-    const {group, issues} = entry;
+    const {group} = entry;
+    const issues = relatedIssues(entry.issues, key, group, cellContext);
     if (key === 'plan_difficulty' || def.progress) {
       if (group.plan_difficulty) openDialog(difficultyDialog(group.plan_difficulty, group.period, esc, captureTime()));
       return;
     }
     const sections = [];
-    const comparison = def.latest || def.opening || def.actual || (group.opening && forecastResults.includes(key));
+    const comparison = def.latest || def.opening || def.actual || def.weekly || (group.opening && forecastResults.includes(key));
     if (def.latest) {
       const version = group.plan_difficulty && planVersion(group.plan_difficulty);
       if (version) sections.push('<p>' + esc(version) + '</p>');
@@ -1217,7 +1296,7 @@ export function createReconcilePage({
       const target = event.target.closest('button');
       if (target?.dataset.recCellIssue) {
         closeDialog();
-        issueDialog(target.dataset.recCellIssue);
+        issueDialog(target.dataset.recCellIssue, issues);
       } else if (target?.dataset.rec === 'retry-observations') {
         loadObservations(target.closest('[data-observe-metric]'));
       }
@@ -1350,7 +1429,7 @@ export function createReconcilePage({
       else if (rec === 'source-pending') openSourceRecords(id, 'pending');
       else if (rec === 'cell') cellDialog(...id.split(':'));
       else if (rec === 'record') recordDialog(detail.records.find(record => record.id === id));
-      else if (rec === 'issue') issueDialog(id);
+      else if (rec === 'issue') issueDialog(id, cellEntries.flatMap(entry => entry.issues));
       else if (rec === 'export') await download(roundPath() + '/export', 'SOP资料对账.xlsx', button);
       else if (rec === 'summary') await summaryDialog(button);
       else if (rec === 'confirm-selected') bulk('confirmed');
