@@ -6,7 +6,7 @@ const sheet = (metric, ...rows) => ({name:'补录', rows:[['品牌','车型','�
 const a = ['智界','R 2026款','2026-01-01',0,'—'];
 const b = ['智界','M 2026款','2026-02',40,'X'];
 const expected = [{model_key:'r',month:'2026-01',quantity:0},{model_key:'m',month:'2026-02',quantity:40}];
-for (const [kind,metric] of Object.entries({receipt:'实际入库量',sop:'SOP计划量',committee:'计委决策量'})) {
+for (const [kind,metric] of Object.entries({receipt:'实际入库量',committee:'计委决策量'})) {
   const source=sheet(metric,a,b,['','','','']);
   assert.deepEqual(importRows([source],models,kind),expected);
   assert.throws(()=>importRows([source,sheet(metric,a)],models,kind),/重复/);
@@ -26,7 +26,11 @@ for (const [kind,metric] of Object.entries({receipt:'实际入库量',sop:'SOP�
   assert.throws(()=>importRows([wide('2026-01','2026-13')],models,kind),/月份表头/);
   assert.deepEqual(importRows([wide('1月','2月')],models,kind,'2026'),[expected[0],{model_key:'r',month:'2026-02',quantity:25}]);
 }
-assert.equal(importRows([sheet('SOP计划量',[...a.slice(0,3),74.99999999999996])],models,'sop')[0].quantity,75);
+assert.equal(importRows([sheet('计委决策量',[...a.slice(0,3),74.99999999999996])],models,'committee')[0].quantity,75);
+assert.throws(()=>importRows([sheet('SOP计划量',a)],models,'sop'),/仅支持补录/);
+assert.throws(()=>importRows([sheet('SOP计划量',a)],models,'committee'),/表头/);
+const oldPlan={name:'SOP计划量',rows:[['品牌','车型','补录类型','2026-01'],['智界','R 2026款','SOP计划量',10]]};
+assert.throws(()=>importRows([oldPlan],models,'committee'),/补录类型/);
 assert.throws(()=>importRows([sheet('SOP计划量',a)],models,'receipt'),/表头/);
 assert.deepEqual(importRows([sheet('实际发货量',a,b)],models),expected);
 console.log('PASS: history import metrics, model identity, empty vs zero, duplicate, formula and quantity checks');

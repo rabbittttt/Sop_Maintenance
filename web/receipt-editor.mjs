@@ -1,6 +1,6 @@
 import {checkFileSize,loadWorkbookParser,readWorkbook} from './reconcile_ingest/index.mjs?v=history-entry-1';
 
-const metrics = {sop:'SOP计划量',committee:'计委决策量',receipt:'实际入库量'};
+const metrics = {committee:'计委决策量',receipt:'实际入库量'};
 const statuses = {待结算:'pending',已结算:'settled',已更正:'corrected'};
 const sources = ['SP','IoC'];
 const clean = value => String(value ?? '').trim();
@@ -24,6 +24,7 @@ function quantity(raw) {
 }
 
 export function importRows(sheets,models,kind='receipt',year) {
+  if (!Object.hasOwn(metrics,kind)) throw new Error('仅支持补录计委决策量和实际入库量');
   const result = [], seen = new Set(), metric = metrics[kind];
   for (const sheet of sheets) {
     if (!sheet.rows.length || sheet.rows.every(row=>row.every(v=>!clean(v)))) continue;
@@ -117,8 +118,6 @@ export function openReceiptEditor({host,actions,models,records,initial,month,mon
       </div>
     </div>
     <div class="entry-fields">
-      <label class="field" data-for="sop">版本日期<input id="receipt-date" type="date" required max="${esc(today)}"></label>
-      <label class="field" data-for="sop">版本名称<input id="receipt-label" maxlength="100"></label>
       <label class="field" data-for="committee">计委级别<select id="receipt-level" required><option value="">选择级别</option>
         ${['一级计委','二级计委','三级计委'].map((l,i)=>opt(String(i+1),l)).join('')}</select></label>
       <label class="field" data-for="committee">实际决议日期<input type="date" id="receipt-day" required max="${esc(today)}"></label>
@@ -298,9 +297,8 @@ export function openReceiptEditor({host,actions,models,records,initial,month,mon
       body.changes=rows.map(r=>({...r,revision:record(r.model_key,r.month)?.revision||0,
         source:el('source').value,status:el('status').value,batch:el('batch').value.trim()}));
     }else{
-      body.kind=kind;
-      if(kind==='sop')Object.assign(body,{business_date:el('date').value,label:el('label').value.trim()});
-      else body.committee={level:Number(el('level').value),meeting_date:el('day').value,
+      body.kind='committee';
+      body.committee={level:Number(el('level').value),meeting_date:el('day').value,
         period:el('period').value,meeting_no:Number(el('number').value)};
       const fingerprint=JSON.stringify(body);
       if(lastRequest!==fingerprint){token=requestId();lastRequest=fingerprint;}

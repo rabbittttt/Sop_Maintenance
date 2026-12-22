@@ -1431,8 +1431,10 @@ function exportCSV(name,header,rows) {
 async function editReceipts(month,receiptBrand,receiptModel) {
   requireWrite();
   if(entryEditing||page!=='matching')return;
+  const initialKind=(month || matchMetric==='actuals')?'receipt':'committee';
+  month ||= defaultReceiptMonth();
   const request=++activeRequest;
-  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=entry-grid-1');
+  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=committee-entry-1');
   if(request!==activeRequest||page!=='matching'||!access.canWrite)return;
   const catalog=new Map();
   for(const p of allProducts()){
@@ -1457,18 +1459,18 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   entryEditing=true;
   openReceiptEditor({host:$('#receipt-entry'),actions:$('#primary-actions'),models,initial:targets.length===1?targets[0]:null,
     records:state.receipt_actuals||[],month,months:yearMonths(month.slice(0,4)),today:state.now.slice(0,10),
-    kind:matchMetric==='weeks'?'committee':'receipt',icon:planToolIcon,
+    kind:initialKind,icon:planToolIcon,
     owner:access.user||owner,identified:hasTrustedOperator(),esc,opt,requestId:gridUUID,canWrite:()=>access.canWrite,
     cancel:()=>{exit();matchingPage();},
     save:async body=>{
       requireWrite();
-      const saved=body.kind?await api('/api/history-entries',{...body,...context}):await api('/api/receipts',body);
+      const saved=body.kind==='committee'?await api('/api/history-entries',{...body,...context}):await api('/api/receipts',body);
       if(!hasTrustedOperator()){
         owner=body.owner;
         try{localStorage.setItem('sop-owner',owner);}catch{}
       }
       exit();
-      const label=body.kind==='sop'?`SOP计划 · 历史快照 #${saved.snapshot_id}`:body.kind==='committee'?`计委决策 #${saved.decision_id}`:'入库实绩';
+      const label=body.kind==='committee'?`计委决策 #${saved.decision_id}`:'入库实绩';
       try{await load();toast(`已保存 ${body.changes.length} 条${label}`);}
       catch(err){await matchingPage();toast('已保存，刷新失败。'+err.message,true);}
     }});
@@ -1555,7 +1557,7 @@ async function handleAction(action,el) {
   }
   if(action==='import-plan')return importPlans();
   if(action==='detail-edit'){closeDialog();return editInGrid(el.dataset.product);}
-  if(action==='edit-receipts')return editReceipts(el.dataset.month || defaultReceiptMonth(),el.dataset.brand,el.dataset.model);
+  if(action==='edit-receipts')return editReceipts(el.dataset.month,el.dataset.brand,el.dataset.model);
   if(action==='refresh-backups')return historyPage();
   if(action==='create-snapshot')return openSnapshotForm();
   if(action==='compare-snapshots')return compareSnapshots();

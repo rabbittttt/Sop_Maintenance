@@ -1,15 +1,14 @@
-"""Explicitly dated, model-level history. No writes to current SOP or its event ledger."""
-from datetime import date
+"""Backfill dated committee decisions without modifying the live SOP plan."""
 import hashlib
 import json
 import uuid
 
 from . import committee
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan
-from .store import TZ, ValidationError, cutoff_for, quantity, stamp, text_field, validate_month
+from .store import TZ, ValidationError, quantity, stamp, text_field, validate_month
 
 
-def _freeze(sales, changes, owner, now, reason):
+def _freeze(sales, changes, owner, now):
     groups = committee._model_groups(sales)
     products = [dict(p) for group in groups.values() for p in group]
     anchors = {}
@@ -41,37 +40,13 @@ def _freeze(sales, changes, owner, now, reason):
                 anchors[key] = anchor
         plans.append({"product_id": anchors[key], "month": month, "sop": quantity(change["quantity"], False),
                       "forecast": None, "actual_receipt": None, "owner": owner, "updated_at": now,
-                      "reason": reason, "notes": "", "revision": 1})
+                      "reason": "补录计委决策", "notes": "", "revision": 1})
     # Retain the association when a member only had version rows in the live catalog.
     for product in products:
         if product.get("summary_generation"):
             product["summary_member_product_ids"] = [p["id"] for p in products
                 if p.get("parent_generation") == product["summary_generation"]]
     return products, plans, cells
-
-
-def _snapshot(store, body, products, plans, owner, now, rules):
-    day = body.get("business_date")
-    try:
-        business = date.fromisoformat(day)
-    except (TypeError, ValueError):
-        raise ValidationError("请填写有效的版本日期。") from None
-    if day != business.isoformat() or day > now[:10] or business.year < 1900:
-        raise ValidationError("版本日期无效或晚于今天。")
-    cutoff = stamp(cutoff_for(business)) if day < now[:10] else now
-    for plan in plans:
-        plan["recorded_at"] = now
-        plan["updated_at"] = day
-    label = text_field(body.get("label"), "版本名称", 100)
-    label = day + " · " + (label or "SOP计划")
-    payload = {"plans": plans, "products": products, "sales": [], "receipts": [], "demand_plans": [],
-               "generation_rules": rules, "meta": {"snapshot_cutoff_at": cutoff, "owner": owner,
-                   "sales_available_at_cutoff": False, "months": sorted({p["month"] for p in plans})}}
-    row = store.db.execute("""INSERT INTO snapshots
-        (business_date,cutoff_at,created_at,kind,label,plan_count,payload)
-        VALUES (?,?,?,'backfill',?,?,?)""",
-        (day, cutoff, now, label, len(plans), json.dumps(payload, ensure_ascii=False)))
-    return {"snapshot_id": row.lastrowid}
 
 
 def _decision(store, body, products, plans, cells, owner, now, request_id):
@@ -101,12 +76,12 @@ def _decision(store, body, products, plans, cells, owner, now, request_id):
 
 def save(store, body, actor):
     owner = text_field(actor, "维护人", 100)
-    kind = body.get("kind")
     changes = body.get("changes")
-    if not owner or kind not in ("sop", "committee"):
-        raise ValidationError("请核对补录类型和维护人。")
-    allowed = {"owner", "kind", "request_id", "changes", "base_revision", "generation_signature"}
-    allowed.update({"business_date", "label"} if kind == "sop" else {"committee"})
+    if body.get("kind") != "committee":
+        raise ValidationError("计划量仅支持补录计委决策量。")
+    if not owner:
+        raise ValidationError("请填写维护人。")
+    allowed = {"owner", "kind", "request_id", "changes", "base_revision", "generation_signature", "committee"}
     if set(body) - allowed or not isinstance(changes, list) or not 1 <= len(changes) <= 20000:
         raise ValidationError("请核对补录字段并提供 1 至 20000 条数量。")
     try:
@@ -129,19 +104,8 @@ def save(store, body, actor):
             if body.get("base_revision") != committee.revision(store) or body.get("generation_signature") != signature:
                 raise ValidationError("车型、规则或计划已更新，请刷新后核对补录数据。")
             now = stamp(store.clock().astimezone(TZ))
-            reason = "补录SOP计划" if kind == "sop" else "补录计委决策"
-            products, plans, cells = _freeze(sales, changes, owner, now, reason)
-            if kind == "sop":
-                view = sales["generation_view"]
-                groups = {}
-                if view["hierarchy"]:
-                    row = store.db.execute("""SELECT payload FROM generation_rules_versions
-                        WHERE signature=? ORDER BY id DESC LIMIT 1""", (view["rule_signature"],)).fetchone()
-                    groups = json.loads(row[0])
-                result = _snapshot(store, body, products, plans, owner, now,
-                                   {"signature": view["rule_signature"], "groups": groups})
-            else:
-                result = _decision(store, body, products, plans, cells, owner, now, request_id)
+            products, plans, cells = _freeze(sales, changes, owner, now)
+            result = _decision(store, body, products, plans, cells, owner, now, request_id)
             result.update(ok=True, saved_count=len(plans))
             store.db.execute("INSERT INTO grid_batch_requests(request_id,digest,result,created_at) VALUES (?,?,?,?)",
                              (request_id, digest, json.dumps(result), now))

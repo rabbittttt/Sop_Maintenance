@@ -1,5 +1,6 @@
 """Backdated entries are separate from live plan edits and actual receipt corrections."""
 from datetime import timedelta
+import json
 import unittest
 import uuid
 
@@ -8,7 +9,7 @@ from sop.committee_adjustments import adjustment_report
 from sop.history_entry import save
 from sop.operations import list_operations
 from sop.reconcile_baseline import capture_baseline
-from sop.store import ValidationError
+from sop.store import ValidationError, stamp
 from tests import test_committee_decisions as fixtures
 
 
@@ -20,31 +21,46 @@ class HistoricalEntriesTest(unittest.TestCase):
         self.store = self.f.store
         self.model = self.f.older_r7
 
-    def body(self, kind="sop", **overrides):
+    def body(self, **overrides):
         state = self.store.state()
-        body = dict(request_id=str(uuid.uuid4()), kind=kind, owner="client",
+        body = dict(request_id=str(uuid.uuid4()), kind="committee", owner="client",
                     base_revision=state["committee"]["base_revision"],
                     generation_signature=state["generation_view"]["signature"],
+                    committee=dict(period="2026-09", meeting_date="2026-09-05", meeting_no=1, level=3),
                     changes=[dict(model_key=self.model, month="2026-10", quantity=110)])
-        if kind == "sop":
-            body.update(business_date="2026-08-01", label="八月版")
-        else:
-            body.update(committee=dict(period="2026-09", meeting_date="2026-09-05", meeting_no=1, level=3))
         return {**body, **overrides}
 
     def submit(self, body):
         return save(self.store, body, "tester")
 
-    def test_sop_version_is_audited_replay_safe_and_not_live(self):
+    def legacy_snapshot(self, day, model_key, month, value):
+        """Seed a snapshot from the retired standalone SOP entry form."""
+        brand, model = model_key.split("|")
+        cutoff = day + "T23:59:59+08:00"
+        payload = dict(products=[dict(id="old", brand=brand, model=model, generation=f"{brand} {model}",
+                                     plan_level="model", version="车型总量")],
+                       plans=[dict(product_id="old", month=month, sop=value, forecast=None,
+                                   actual_receipt=None, owner="tester", updated_at=day)],
+                       sales=[], demand_plans=[], receipts=[],
+                       meta=dict(owner="tester", months=[month], snapshot_cutoff_at=cutoff))
+        with self.store.db as db:
+            return db.execute("""INSERT INTO snapshots
+                (business_date, cutoff_at, created_at, kind, label, plan_count, payload)
+                VALUES (?,?,?,'backfill','历史计划',1,?)""",
+                (day, cutoff, stamp(self.f.now), json.dumps(payload))).lastrowid
+
+    def test_reject_ordinary_plan_and_preserve_old_snapshot(self):
         db = self.store.db
         def live():
             return [tuple(row) for row in db.execute("SELECT * FROM plans ORDER BY product_id,month")]
         before = live()
-        body = self.body(changes=[dict(model_key=self.model, month=self.f.target, quantity=0)])
-        saved = self.submit(body)
-        self.assertEqual(saved, self.submit(body))
+        snapshot_id = self.legacy_snapshot("2026-08-01", self.model, self.f.target, 0)
+        body = self.body(kind="sop", business_date="2026-08-01", label="八月版")
+        del body["committee"]
+        with self.assertRaisesRegex(ValidationError, "仅支持补录计委决策量"):
+            self.submit(body)
         self.assertEqual(len(self.store.snapshots()["items"]), 1)
-        snapshot = self.store.get_snapshot(saved["snapshot_id"])
+        snapshot = self.store.get_snapshot(snapshot_id)
         self.assertEqual(snapshot["snapshot"]["kind"], "backfill")
         self.assertEqual(snapshot["snapshot"]["business_date"], "2026-08-01")
         self.assertEqual(snapshot["snapshot"]["created_at"][:10], "2026-11-09")
@@ -59,20 +75,16 @@ class HistoricalEntriesTest(unittest.TestCase):
         self.assertNotIn("plan_event", item)
         self.assertEqual(item["owner"], "tester")
         self.assertEqual(SnapshotBackup(self.store).path_for(snapshot["snapshot"]).suffix, ".xlsx")
-        baseline = capture_baseline(self.store, self.f.target, self.f.target, saved["snapshot_id"])
+        baseline = capture_baseline(self.store, self.f.target, self.f.target, snapshot_id)
         sop = [r for r in baseline["records"] if r["metric"] == "sop_plan" and r.get("quantity") is not None]
         self.assertEqual([(r["quantity"], r["as_of"]) for r in sop], [(0, "2026-08-01")])
-        with self.assertRaises(ValidationError):
-            self.submit(dict(body, label="其他"))
 
     def test_backfill_matching_receipts_and_pre_meeting_reference(self):
-        self.submit(self.body())
-        self.submit(self.body(business_date="2026-09-05", changes=[
-            dict(model_key=self.model, month="2026-10", quantity=999)]))
-        self.submit(self.body(business_date="2026-09-04", changes=[
-            dict(model_key=self.f.s7, month="2026-10", quantity=130)]))
+        self.legacy_snapshot("2026-08-01", self.model, "2026-10", 110)
+        self.legacy_snapshot("2026-09-05", self.model, "2026-10", 999)
+        self.legacy_snapshot("2026-09-04", self.f.s7, "2026-10", 130)
         self.assertFalse(self.store.matching("2026-10", "智界", "R7 2026款")["complete_weeks"])
-        record = self.submit(self.body("committee", changes=[
+        record = self.submit(self.body(changes=[
             dict(model_key=self.model, month="2026-10", quantity=100)]))
         self.store.save_receipts({"scope":"model", "owner":"tester", "changes":[
             dict(model_key=self.model, month="2026-10", quantity=90, status="settled", revision=0)]})
@@ -91,24 +103,28 @@ class HistoricalEntriesTest(unittest.TestCase):
     def test_sparse_committee_import_only_fills_explicit_cells(self):
         changes = [dict(model_key=self.model, month="2026-10", quantity=0),
                    dict(model_key=self.f.parent_model, month="2026-12", quantity=220)]
-        body = self.body("committee", changes=changes)
+        body = self.body(changes=changes)
+        before = self.store.state()["plans"]
         result = self.submit(body)
         self.assertEqual(result, self.submit(body))
+        self.assertEqual(before, self.store.state()["plans"])
+        self.assertFalse(self.store.snapshots()["items"])
+        with self.assertRaisesRegex(ValidationError, "该请求已保存"):
+            self.submit(dict(body, changes=changes[:1]))
         detail = self.store.get_committee_decision(result["decision_id"])
         self.assertEqual(detail["decision"]["owner"], "tester")
         self.assertEqual({(a["model_key"],a["month"],a["sop"]) for a in detail["amounts"]},
                          {(self.model,"2026-10",0),(self.f.parent_model,"2026-12",220)})
         with self.assertRaisesRegex(ValidationError, "同次计委"):
-            self.submit(self.body("committee", changes=changes))
-        self.submit(self.body("committee", changes=[dict(model_key=self.model, month="2026-12", quantity=75)]))
+            self.submit(self.body(changes=changes))
+        self.submit(self.body(changes=[dict(model_key=self.model, month="2026-12", quantity=75)]))
         self.assertEqual(len(self.store.committee_decisions()["items"]), 2)
 
     def test_original_snapshot_wins_over_later_backfill(self):
         self.store.manual_snapshot("原留档")
         self.f.now += timedelta(days=2)
-        self.submit(self.body(business_date="2026-11-09", changes=[
-            dict(model_key=self.model, month=self.f.target, quantity=222)]))
-        self.submit(self.body("committee",committee=dict(period="2026-11", meeting_date="2026-11-10", meeting_no=1, level=2),
+        self.legacy_snapshot("2026-11-09", self.model, self.f.target, 222)
+        self.submit(self.body(committee=dict(period="2026-11", meeting_date="2026-11-10", meeting_no=1, level=2),
                               changes=[dict(model_key=self.model, month=self.f.target, quantity=170)]))
         row = adjustment_report(self.store)["series"][0]
         self.assertEqual(row["initial"],100)
@@ -116,11 +132,12 @@ class HistoricalEntriesTest(unittest.TestCase):
 
     def test_invalid_mixed_rows_and_stale_catalog_are_atomic(self):
         one = self.body()["changes"][0]
-        for body in (self.body(business_date="2027-09-01"), self.body(generation_signature="stale"),
-                     self.body("committee", base_revision="stale"), self.body("committee",changes=[one,one]),
+        for body in (self.body(business_date="2026-09-01"), self.body(generation_signature="stale"),
+                     self.body(committee=None), self.body(kind="sop"),
+                     self.body(base_revision="stale"), self.body(changes=[one,one]),
                      self.body(changes=[one,dict(one,month="2026-11",quantity=2.2)]),
-                     self.body("committee",changes=[one,dict(one,model_key="unknown")]),
-                     self.body("committee",committee=dict(level=2,period="2026-09",meeting_date="2026-12-09",meeting_no=1))):
+                     self.body(changes=[one,dict(one,model_key="unknown")]),
+                     self.body(committee=dict(level=2,period="2026-09",meeting_date="2026-12-09",meeting_no=1))):
             with self.subTest(body=body),self.assertRaises(ValidationError):
                 self.submit(body)
         self.assertFalse(self.store.snapshots()["items"])

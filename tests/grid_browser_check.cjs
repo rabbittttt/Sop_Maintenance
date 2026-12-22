@@ -352,7 +352,7 @@ async function checkHistoryEntry(page,state) {
   });
   await page.route(origin+'/api/history-entries',route=>{
     posts.push(route.request().postDataJSON());
-    return route.fulfill({json:{ok:true,decision_id:1,snapshot_id:2}});
+    return route.fulfill({json:{ok:true,decision_id:1}});
   });
   await page.setViewportSize({width:1440,height:900});
   await page.reload();
@@ -368,9 +368,12 @@ async function checkHistoryEntry(page,state) {
   await page.locator('.match-scores').waitFor();
   assert.deepEqual(posts[0].changes,[{model_key:key,month:'2026-02',quantity:0,source:'IoC',status:'settled',revision:3,batch:'B1'}]);
   const open=()=>page.locator('#page-tools [data-action="edit-receipts"]').click();
+  await page.locator('[data-match-metric="scores"]').click();
   await open();
-  await page.locator('[data-kind="sop"]').click();
-  await page.locator('#receipt-date').fill('2026-01-10');
+  await page.locator('#receipt-level').waitFor();
+  assert.deepEqual(await page.locator('#receipt-form [data-kind]').allTextContents(),['计委决策量','实际入库量']);
+  assert.equal(await page.locator('#receipt-date,#receipt-label').count(),0);
+  assert.equal(await page.locator('#receipt-level').inputValue(),'');
   const first=page.locator('#receipt-grid input').first();
   const paste=text=>first.evaluate((input,value)=>{
     const clipboardData=new DataTransfer();
@@ -383,15 +386,23 @@ async function checkHistoryEntry(page,state) {
   await paste('10\t\t0\r\n12\t15\t');
   assert.equal(await page.locator('#receipt-grid input.changed').count(),4);
   await page.locator('#receipt-save').click();
+  assert.equal(posts.length,1,'Missing meeting details must block saving');
+  await page.locator('#receipt-level').selectOption('1');
+  await page.locator('#receipt-day').fill('2026-01-10');
+  await page.locator('#receipt-save').click();
   await page.locator('.match-scores').waitFor();
-  assert.equal(posts[1].kind,'sop');
-  assert.equal(posts[1].business_date,'2026-01-10');
+  assert.equal(posts[1].kind,'committee');
+  assert.deepEqual(posts[1].committee,{level:1,meeting_date:'2026-01-10',period:'2026-01',meeting_no:1});
+  assert.ok(!('business_date' in posts[1]) && !('label' in posts[1]));
   assert.deepEqual(posts[1].changes.map(c=>c.quantity),[10,0,12,15]);
+  await page.locator('[data-match-metric="actuals"]').click();
   await open();
+  await page.locator('#receipt-batch').waitFor();
   await page.locator('[data-kind="committee"]').click();
   await page.locator('#receipt-level').selectOption('2');
   await page.locator('#receipt-day').fill('2026-01-11');
   const [template]=await Promise.all([page.waitForEvent('download'),page.locator('#receipt-template').click()]);
+  assert.equal(template.suggestedFilename(),'计委决策量补录模板_2026.xlsx');
   const bytes=await fs.readFile(await template.path());
   const filled=await page.evaluate(data=>{
     const book=XLSX.read(new Uint8Array(data),{type:'array'}), sheet=book.Sheets[book.SheetNames[0]];
