@@ -53,10 +53,11 @@ class PlanningAlertsTest(unittest.TestCase):
         checks = run()
         self.assertEqual({i["type"] for i in checks}, {"source_date_gap","missing_data"})
         self.assertEqual(len({i["id"] for i in checks}), len(checks))
-        self.assertEqual({i["view"] for i in checks if i["category"] == "missing"}, {"change","difficulty","forecast","supply"})
+        self.assertEqual({i["view"] for i in checks if i["category"] == "missing"}, {"forecast_live","difficulty","forecast","supply"})
+        self.assertFalse(any(i["view"] == "change" for i in checks))
         self.assertEqual([i["view"] for i in checks if i["title"] == "缺少月初快照"], ["forecast"])
         missing = {i["view"]: i for i in checks if i["type"] == "missing_data"}
-        self.assertEqual(missing["change"]["title"], "缺少计划代表预测销量")
+        self.assertEqual(missing["forecast_live"]["title"], "缺少计划代表预测销量")
         self.assertIn("2026-10-31 24:00", missing["forecast"]["detail"])
         self.assertIn("无法核对当时的要货计划、计划代表预测销量", missing["forecast"]["detail"])
         self.assertEqual(missing["forecast"]["missing_metrics"], [])
@@ -78,7 +79,8 @@ class PlanningAlertsTest(unittest.TestCase):
             issues = [i for i in result["issues"] if i["type"] == "missing_data"]
             self.assertEqual(len(issues), len({i["view"] for i in issues}))
             return {i["view"]:i for i in issues}
-        self.assertEqual(warnings()["change"]["title"], "缺少代表预估量")
+        self.assertNotIn("change", warnings())
+        self.assertEqual(warnings()["forecast_live"]["title"], "缺少代表预估量")
         self.assertEqual(warnings()["forecast"]["title"], "月初快照未记录代表预估量")
         self.assertNotIn("difficulty", warnings())
         group["conflicts"].append("rep_forecast")
@@ -96,6 +98,28 @@ class PlanningAlertsTest(unittest.TestCase):
         self.assertEqual(past["difficulty"]["title"], "缺少SOP计划量、月结交车锁单量")
         self.assertEqual(past["difficulty"]["missing_metrics"], ["sop_plan", "locked_orders"])
         self.assertIn("月结锁单未确认", past["difficulty"]["detail"])
+
+    def test_plan_change_only_checks_the_plan_used_for_committee_comparison(self):
+        result = reconcile([record("locks", "locked_orders", 50)])
+        group, = result["groups"]
+        def checks():
+            add_planning_alerts(result, DEFAULT_ALERT_THRESHOLDS, "2026-11",
+                                targets=[{"id":group["target_id"], "level":"model"}])
+            return {i["view"]:i for i in result["issues"] if i["type"] == "missing_data"}
+        alerts = checks()
+        self.assertEqual(alerts["change"]["missing_metrics"], ["sop_plan"])
+        self.assertEqual(alerts["change"]["title"], "缺少SOP计划量")
+        self.assertNotIn("预测", alerts["change"]["detail"])
+        self.assertEqual(alerts["forecast_live"]["missing_metrics"], ["demand_plan", "rep_forecast"])
+        group["values"]["sop_plan"] = 400
+        group["current_sop_plan"] = None
+        self.assertIn("change", checks())
+        for plan in (0, 300):
+            group["current_sop_plan"] = plan
+            self.assertNotIn("change", checks())
+        group["current_sop_plan"] = None
+        group["conflicts"] = ["sop_plan"]
+        self.assertNotIn("change", checks())
 
     def test_forecast_alert_distinguishes_late_values_from_missing_snapshot_entries(self):
         result = reconcile([record("d", "demand_plan", 100), record("r", "rep_forecast", 80)])
@@ -181,6 +205,7 @@ class PlanningAlertsTest(unittest.TestCase):
             record("official", "demand_plan", 1320, as_of="2026-11-08"),
             record("rep", "rep_forecast", 1000), record("supply", "supply_plan", 1100)])
         self.assertEqual([i["type"] for i in result["issues"]], ["supply_gap", "demand_plan_deviation", "forecast_disagreement"])
+        self.assertEqual([i["view"] for i in result["issues"][1:]], ["forecast_live", "forecast_live"])
         self.assertEqual(result["issues"][-1]["record_ids"], ["official", "rep"])
         alert = result["issues"][1]
         self.assertEqual(alert["record_ids"], ["s","official","rep"])
@@ -208,6 +233,7 @@ class PlanningAlertsTest(unittest.TestCase):
         for delta in (1, 10000):
             alert, = self.evaluate([record("s","sop_plan",0),record("d","demand_plan",delta)])["issues"]
             self.assertEqual(alert["type"], "zero_baseline")
+            self.assertEqual(alert["view"], "forecast_live")
             self.assertNotIn("%", alert["detail"])
         self.assertFalse(self.evaluate([record("s","sop_plan",0),record("d","demand_plan",0)])["issues"])
         gap, = self.evaluate([record("s","sop_plan",10000), record("p","supply_plan",9999)])["issues"]

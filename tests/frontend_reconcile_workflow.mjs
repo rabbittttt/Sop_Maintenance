@@ -227,7 +227,7 @@ assert.doesNotMatch(markup, /较两个月前一级计委|官方销量预测偏�
 assert.match(markup, />计划量达成<\/th>/);
 assert.doesNotMatch(markup, /2027-01|2027-02|计划量达成难度/);
 assert.match(markup, /需 120 台.天 · 较近 7 天需提速 33.3% · 滞后 3 天/);
-assert.match(markup, /正式计划 3000 台/);
+assert.match(markup, /SOP 计划量 3000 台/);
 const progressCells = () => Object.fromEntries(
   [...markup.matchAll(/rec-progress-value"[^>]*data-id="0:([^"]+)"[^>]*>(.*?)<\/button>/g)]
     .map(([,key,html]) => [key, html.replace(/<[^>]*>/g, '')]));
@@ -344,7 +344,7 @@ await tick();
 assert.equal(observationPanel.innerHTML.match(/<li>915/g).length,1);
 assert.doesNotMatch(observationPanel.innerHTML,/<strong>快照观测/);
 assert.match(observationPanel.innerHTML,/同日数值不同，待核对/);
-assert.match(observationPanel.innerHTML,/正式计划变更日 2026-11-16 · 周一快照 · 快照观测日 2026-11-18/);
+assert.match(observationPanel.innerHTML,/计划变更日 2026-11-16 · 周一快照 · 快照观测日 2026-11-18/);
 await click('cell', '0:sop_plan');
 await tick();
 assert.equal(observationCalls,2, 'Loaded observations are not requested again for the same panel.');
@@ -437,7 +437,7 @@ assert.match(dialog, /<legend>业务预警阈值<\/legend>/);
 assert.match(dialog, /name="min_percent".*value="10".*零基准有差异.*供应缺口大于 0 台/);
 assert.doesNotMatch(dialog, /min_units|large_units|大额差值|最小差值/);
 assert.match(dialog, /<legend>计算指标[^<]*(?:<[^>]+>)*5/);
-assert.match(dialog, /value="计划量达成" readonly.*剩余日均所需.*取数时最新正式 SOP 计划量/);
+assert.match(dialog, /value="计划量达成" readonly.*剩余日均所需.*取数时的 SOP 计划量/);
 assert.doesNotMatch(dialog, /代表要货与SOP差额/);
 for (const rule of Object.values(detail.formulas)) assert.ok(dialog.includes('value="' + rule.label + '"'));
 assert.match(dialog, /月前周报的要货计划 - 交车锁单量" readonly/);
@@ -596,7 +596,7 @@ await change('report','workspace');
 await click('result-filter','difficulty');
 assert.match(markup, /2026-12<small>计划冻结 2026-11-30 24:00.*2026-11<small>计划冻结 2026-10-31 24:00.*2024-03<small>应冻结 2024-02-29 24:00/);
 assert.match(markup, /上月末 24:00 冻结计划量.*缺少月初快照.*>0<.*>3000</);
-assert.doesNotMatch(markup, /2027-01|>912<|正式计划 3000/);
+assert.doesNotMatch(markup, /2027-01|>912<|SOP 计划量 3000/);
 await click('cell','0:sop_plan');
 assert.match(dialog,/2026-10-31 24:00.*自动快照 #10/);
 await click('result-filter','forecast');
@@ -617,7 +617,9 @@ detail.result.groups.push(another, {...december, key:'another-dec', target_id:'o
 await page.load();
 const occurrences = text => markup.replace(/<[^>]+>/g, '').split(text).length - 1;
 assert.equal(occurrences('取数口径'), 1);
-assert.equal(occurrences('取数时正式 SOP − 计委结论'), 1);
+assert.equal(occurrences('SOP 计划量 − 计委结论计划量'), 1);
+assert.match(markup, /取数时 SOP 计划页的最新值/);
+assert.doesNotMatch(markup, /正式/);
 assert.doesNotMatch(markup, /rec-tag|<small class="rec-basis"/);
 await click('result-filter','forecast');
 assert.match(markup, /<dt>要货计划、计划代表预测销量<\/dt><dd>各业务月开始前的自动快照/);
@@ -657,7 +659,7 @@ await click('result-filter','supply');
 await click('cell','0:supply_gap');
 assert.match(dialog, /SOP计划量.*冻结于 2026-10-31 24:00.*供应计划.*2026-11-16/);
 await click('result-filter','change');
-assert.match(markup, /入库修正月取上月末冻结值/);
+assert.match(markup, /入库修正月取上月末 24:00 冻结值/);
 // Only attainment takes the latest formal plan. A later receipt and a missing
 // forecast snapshot must not change the plan shown for this tab.
 detail.result.attainment_basis = 'latest_sop';
@@ -669,7 +671,7 @@ const older = detail.result.groups.find(group => group.key === 'older');
 older.plan_difficulty = {...difficulty, plan:2700, plan_as_of:'2024-03-10'};
 await page.load();
 await click('result-filter','difficulty');
-assert.match(markup, /累计锁单 ÷ 取数时最新正式 SOP 计划量/);
+assert.match(markup, /累计锁单 ÷ 取数时的 SOP 计划量/);
 assert.match(markup, />2400<.*>2700</);
 assert.doesNotMatch(markup, /计划冻结|应冻结|缺少月初快照|上月末 24:00 冻结计划量/);
 await click('cell','0:sop_plan');
@@ -699,4 +701,41 @@ assert.match(markup, /计划代表预测销量的资料日期晚于 2024-02-29 2
 assert.match(markup, />快照未记录</);
 assert.match(markup, />晚于冻结时点</);
 assert.doesNotMatch(markup, /缺少月初快照|缺少冻结预测|未留存冻结值/);
+// Imported SOP values remain visible in the source history, not as the committee comparison operand.
+historic.values.sop_plan = 1100;
+historic.current_sop_plan = 912;
+historic.current_sop_record_id = 'plan-page';
+historic.restored_plan = false;
+december.current_sop_plan = null;
+december.values = {locked_orders:1800};
+december.plan_change = {};
+december.time_slices = {};
+historic.time_slices.sop_plan = {as_of:'2026-11-20',record_ids:['import'],slices:[
+  {as_of:'2026-11-20',quantity:1100,record_ids:['import']},
+  {as_of:'2026-11-16',quantity:912,record_ids:['plan-page']},
+]};
+detail.result.issues = [
+  {id:'sop-gap',group_key:december.key,view:'change',category:'missing',type:'missing_data',
+    title:'缺少SOP计划量',missing_metrics:['sop_plan'],record_ids:[]},
+  {id:'live-gap',group_key:historic.key,view:'forecast_live',category:'missing',type:'missing_data',
+    title:'缺少要货计划、计划代表预测销量',missing_metrics:['demand_plan','rep_forecast'],record_ids:[]},
+];
+await page.load({showResults:true});
+await change('result-target','model');
+assert.match(markup, /title="资料日期 2026-11-16">912</);
+assert.doesNotMatch(markup, />1100<|要货计划|计划代表预测销量|正式/);
+await click('cell','0:sop_plan');
+assert.match(dialog, /本次 912 − 结论 900.*2026-11-20 · 1100<\/li>.*2026-11-16 · 912.*本次采用/);
+assert.doesNotMatch(dialog, /预测|正式/);
+await change('only-issues',true);
+assert.match(markup, /缺少SOP计划量/);
+assert.doesNotMatch(markup, /live-gap|要货计划|计划代表预测销量|>912</);
+await click('result-filter','forecast');
+assert.match(markup, /取数时预测异常.*缺少要货计划、计划代表预测销量/);
+assert.doesNotMatch(markup, /sop-gap|查看实时预测与计划偏差/);
+await change('issue-category','risk');
+assert.doesNotMatch(markup, /取数时预测异常|live-gap/);
+await change('issue-category','missing');
+await change('result-month','2026-12');
+assert.doesNotMatch(markup, /取数时预测异常|live-gap/);
 console.log('PASS: reconciliation navigation, filters, forecast formulas, monthly finalization and saving current batches from history.');

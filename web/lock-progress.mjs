@@ -48,7 +48,7 @@ export function lockFileTime(row) {
 export function planVersion(row) {
   if (row.plan_cutoff) return '计划冻结时点 ' + row.plan_cutoff;
   if (row.plan == null || !Object.hasOwn(row, 'plan_as_of')) return '';
-  return (row.before_receipt ? '入库修正前最后一版' : '最新正式计划') +
+  return (row.before_receipt ? '入库修正前最后一版' : '取数时的 SOP 计划量') +
     (row.plan_as_of ? ' · 版本日期 ' + row.plan_as_of : ' · 版本日期未留存');
 }
 
@@ -80,7 +80,7 @@ function windowDates(end, length) {
 
 export function difficultyDialog(row, period, esc, captured) {
   const date = lockDate(row) || '暂无完整日量';
-  const metrics = [[row.plan_cutoff ? '冻结 SOP 计划（台）' : '正式 SOP 计划（台）', number(row.plan)]];
+  const metrics = [[row.plan_cutoff ? '冻结 SOP 计划量（台）' : 'SOP 计划量（台）', number(row.plan)]];
   for (const metric of difficultyMetrics) {
     const missing = metric.key === 'avg7' || metric.key === 'avg28' ? '连续日量不足' : '—';
     const days = metric.key === 'avg7' ? 7 : metric.key === 'avg28' ? 28 : 0;

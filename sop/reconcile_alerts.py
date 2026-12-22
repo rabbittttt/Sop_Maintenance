@@ -58,7 +58,7 @@ def _plan_change(group, rules):
             triggers.append(f"{name}（{ref['meeting_date']}，结论 #{ref['decision_id']}）为 {plan} 辆，"
                             f"本次{movement} {_magnitude(delta, plan)}")
     if triggers:
-        label = "冻结 SOP 计划" if group.get("restored_plan") else "本次正式 SOP 计划"
+        label = "冻结 SOP 计划量" if group.get("restored_plan") else "取数时 SOP 计划量"
         return _issue(group, "plan_change_large", "计划量改动较大", [f"{label} {current} 辆", *triggers], [evidence])
 
 
@@ -90,7 +90,8 @@ def _demand_deviation(group, rules):
                 details.append(f"{label} {projected['quantity']} 辆，{direction} SOP 计划 {_magnitude(delta, plan)}")
                 evidence.extend(projected["record_ids"])
     if details:
-        return _issue(group, "demand_plan_deviation", "销量预测与 SOP 计划偏离", [f"对账时 SOP 计划 {plan} 辆", *details], evidence)
+        return _issue(group, "demand_plan_deviation", "销量预测与 SOP 计划偏离",
+                      [f"对账时 SOP 计划 {plan} 辆", *details], evidence, view="forecast_live")
 
 
 def _supply_shortfall(group, rules):
@@ -178,7 +179,7 @@ def _disagreement(group, rules, past):
         return _issue(group, "forecast_disagreement", "官方与代表预测分歧较大",
                       [f"{when}官方预测 {official} 辆，代表预测 {rep} 辆",
                        "相对官方预测相差 " + _magnitude(rep - official, official)], ids,
-                      view="forecast" if past else "change")
+                      view="forecast" if past else "forecast_live")
 
 
 def _bias_run(group, rules, lookup):
@@ -225,10 +226,10 @@ def _zero_references(group, past):
         for _, metric, label in FORECASTS:
             other = inputs.get(metric)
             if other and other["scope"] == sop["scope"] and other["quantity"]:
-                note("change", f"SOP 计划为 0，{label} {other['quantity']} 辆")
+                note("forecast_live", f"SOP 计划为 0，{label} {other['quantity']} 辆")
     official, rep, _ = _forecast_pair(group, past)
     if official == 0 and rep:
-        note("forecast" if past else "change", f"官方预测为 0，代表预测 {rep} 辆")
+        note("forecast" if past else "forecast_live", f"官方预测为 0，代表预测 {rep} 辆")
     row = group.get("plan_difficulty") or {}
     if row.get("plan") == 0 and row.get("locked"):
         note("difficulty", f"SOP 计划为 0，累计交车锁单 {row['locked']} 辆")
@@ -249,9 +250,9 @@ def _quality(group, past):
     if past:
         pairs.append(("month_end_supply_plan", "supply_actual", "月末供应计划与实际供应", "supply"))
     else:
-        pairs += [("sop_plan", "demand_plan", "SOP 计划与官方预测", "change"),
-                  ("sop_plan", "rep_forecast", "SOP 计划与代表预测", "change"),
-                  ("demand_plan", "rep_forecast", "官方与代表预测", "change")]
+        pairs += [("sop_plan", "demand_plan", "SOP 计划与官方预测", "forecast_live"),
+                  ("sop_plan", "rep_forecast", "SOP 计划与代表预测", "forecast_live"),
+                  ("demand_plan", "rep_forecast", "官方与代表预测", "forecast_live")]
     mismatches, dates = {}, {}
     for first, second, name, view in pairs:
         left, right = inputs.get(first), inputs.get(second)
@@ -284,6 +285,42 @@ def _missing_issue(group, view, missing, details):
     title = "缺少" + "、".join(missing.values())
     return {**_issue(group, "missing_data", title, details, view=view, category="missing"),
             "missing_metrics": list(missing)}
+
+
+def saved_alerts(issues, labels):
+    """Separate the old combined plan/forecast warnings using only saved evidence."""
+    for issue in issues:
+        if issue.get("view") != "change":
+            yield issue
+            continue
+        kind = issue["type"]
+        if kind in ("demand_plan_deviation", "forecast_disagreement", "source_date_gap", "scope_mismatch"):
+            yield {**issue, "view": "forecast_live"}
+        elif kind == "missing_data":
+            keys = issue.get("missing_metrics")
+            if not keys:
+                text = issue.get("detail", "")
+                keys = [k for k, alias in (("sop_plan", "SOP"), ("demand_plan", "要货计划"), ("rep_forecast", "代表预测"))
+                        if labels[k] in text or alias in text]
+            forecasts = [k for k in keys if k in ("demand_plan", "rep_forecast")]
+            if not forecasts:
+                yield issue
+                continue
+            if "sop_plan" in keys:
+                yield {**issue, "title": "缺少" + labels["sop_plan"], "missing_metrics": ["sop_plan"],
+                       "detail": "取数时缺少" + labels["sop_plan"] + "。"}
+            names = "、".join(labels[k] for k in forecasts)
+            yield {**issue, "id": issue["id"] + "-forecast", "view": "forecast_live", "missing_metrics": forecasts,
+                   "title": "缺少" + names, "detail": "截至取数日没有已确认的" + names + "。"}
+        elif kind == "zero_baseline" and "预测" in issue.get("detail", ""):
+            notes = [s for s in issue["detail"].split("。") if s and s != "不计算偏差率"]
+            for view in ("change", "forecast_live"):
+                parts = [s for s in notes if ("预测" in s) == (view == "forecast_live")]
+                if parts:
+                    yield {**issue, "view": view, "id": issue["id"] + "-" + view,
+                           "detail": "。".join([*parts, "不计算偏差率。"])}
+        else:
+            yield issue
 
 
 def forecast_gap(opening, forecasts, labels):
@@ -352,16 +389,21 @@ def _missing(group, target, current_month, today, labels):
     if not active or group["location"]:
         return
     if period >= current_month:
-        absent = {k: labels[k] for k in keys if live.get(k) is None and k not in group["conflicts"]}
+        # The committee comparison uses the SOP page, never a later imported total.
+        if (group.get("current_sop_plan", live.get("sop_plan")) is None
+                and group.get("baseline_values", {}).get("sop_plan") is None and "sop_plan" not in group["conflicts"]):
+            yield _missing_issue(group, "change", {"sop_plan": labels["sop_plan"]},
+                                 ["取数时 SOP 计划页未记录" + labels["sop_plan"]])
+        absent = {k: labels[k] for k in forecasts if live.get(k) is None and k not in group["conflicts"]}
         if absent:
-            yield _missing_issue(group, "change", absent, ["截至取数日没有已确认的" + "、".join(absent.values())])
+            yield _missing_issue(group, "forecast_live", absent, ["截至取数日没有已确认的" + "、".join(absent.values())])
     if period > current_month or not opening:
         return
 
     progress, details = {}, []
     if row and row.get("plan") is None:
         progress["sop_plan"] = labels["sop_plan"]
-        details.append(row.get("plan_reason") or "缺少正式 SOP 计划")
+        details.append(row.get("plan_reason") or "缺少 SOP 计划量")
     if row.get("locked") is None and "locked_orders" not in group["conflicts"]:
         if period < current_month:
             progress["locked_orders"] = "月结" + labels["locked_orders"]

@@ -89,7 +89,11 @@ class ManualReportTest(unittest.TestCase):
         db.execute("UPDATE reconcile_manual_results SET payload=? WHERE id=?", (payload,key))
         saved = self.service.manual(key)
         self.assertEqual([i["title"] for i in saved["result"]["issues"]],
-                         ["缺少月初快照", "缺少SOP 计划、代表预测"])
+                         ["缺少月初快照", "缺少SOP计划量", "缺少计划代表预测销量"])
+        self.assertEqual([i["view"] for i in saved["result"]["issues"]], ["forecast", "change", "forecast_live"])
+        self.assertEqual(saved["result"]["stats"]["issue_count"], 3)
+        self.assertEqual(saved["result"]["issues"][1]["missing_metrics"], ["sop_plan"])
+        self.assertNotIn("预测", saved["result"]["issues"][1]["detail"])
         self.assertIn("计划代表预测销量", saved["result"]["issues"][0]["detail"])
         self.assertNotIn("要货计划", saved["result"]["issues"][0]["detail"])
         self.assertEqual(saved["result"]["groups"], report["result"]["groups"])
@@ -115,6 +119,30 @@ class ManualReportTest(unittest.TestCase):
         saved = self.service.manual(key)["result"]["issues"][0]
         self.assertEqual(saved["title"], "月初快照未记录要货计划。代表预测晚于冻结日")
         self.assertEqual(saved["missing_metrics"], ["demand_plan"])
+        self.assertEqual(db.execute("SELECT payload FROM reconcile_manual_results WHERE id=?", (key,)).fetchone()[0], payload)
+
+    def test_saved_plan_and_forecast_checks_keep_separate_evidence(self):
+        key = self.service.create_manual(self.body)["id"]
+        report = self.service.manual(key)
+        group = report["result"]["groups"][0]
+        common = {"view":"change", "group_key":group["key"]}
+        report["result"]["issues"] = [
+            {**common, "id":"m", "type":"missing_data", "title":"缺少SOP计划量、要货计划、计划代表预测销量",
+             "missing_metrics":["sop_plan","demand_plan","rep_forecast"], "detail":"截至取数日没有已确认的SOP计划量、要货计划、计划代表预测销量。"},
+            {**common, "id":"z", "type":"zero_baseline", "title":"零基准有差异",
+             "detail":"上月一级计委结论为 0，SOP 计划 10 辆。官方预测为 0，代表预测 5 辆。不计算偏差率。"},
+            {**common, "id":"d", "type":"demand_plan_deviation", "title":"销量预测与 SOP 计划偏离"}]
+        payload = json.dumps(report)
+        db = self.service.db
+        db.execute("UPDATE reconcile_manual_results SET payload=? WHERE id=?", (payload,key))
+        saved = self.service.manual(key)["result"]["issues"]
+        self.assertEqual(len({i["id"] for i in saved}), 5)
+        self.assertEqual([i["title"] for i in saved if i["view"] == "change"], ["缺少SOP计划量", "零基准有差异"])
+        self.assertEqual([i["title"] for i in saved if i["view"] == "forecast_live"],
+                         ["缺少要货计划、计划代表预测销量", "零基准有差异", "销量预测与 SOP 计划偏离"])
+        self.assertIn("计委", saved[2]["detail"])
+        self.assertNotIn("预测", saved[2]["detail"])
+        self.assertNotIn("计委", saved[3]["detail"])
         self.assertEqual(db.execute("SELECT payload FROM reconcile_manual_results WHERE id=?", (key,)).fetchone()[0], payload)
 
     def test_duplicate_concurrent_requests_across_connections(self):

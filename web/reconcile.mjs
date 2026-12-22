@@ -1,6 +1,6 @@
 import {
   difficultyLabel, difficultySummary, difficultyDialog, difficultyMetrics, difficultyValue, lockDate, lockFileTime, planVersion,
-} from './lock-progress.mjs?v=complete-lock-day-1';
+} from './lock-progress.mjs?v=sop-plan-source-1';
 
 const ROOT = '/api/reconcile';
 const PAGE_SIZE = 100;
@@ -24,7 +24,7 @@ const planComparisons = [
   ['current_month_latest', '本月最近一次计委'],
 ];
 const difficultyFormula = plan => '剩余日均所需 = max(' + plan + ' − 截至完整日累计交车锁单量, 0) ÷ 剩余天数';
-const latestPlanLabel = '取数时最新正式 SOP 计划量';
+const latestPlanLabel = '取数时的 SOP 计划量';
 const latestVersion = '截至取数日，同一范围按资料日期取最新确认版。无日期的记录保留核对';
 const basisLabels = {
   sop_plan:latestVersion, demand_plan:latestVersion, rep_forecast:latestVersion,
@@ -52,10 +52,14 @@ function adoptedSlices(series) {
     ? item.record_ids?.some(id => used.has(id)) : series.as_of && series.as_of === item.as_of);
 }
 
-function versionDate(group, key) {
+function versionDate(group, key, usePlanPage = false) {
   if (key === 'inbound_actual') return '取数时已确认的实绩，不按资料日期选版';
   if (key === 'sop_plan' && group.restored_plan && group.opening?.cutoff) return '冻结于 ' + group.opening.cutoff;
   const series = group.time_slices?.[key];
+  if (usePlanPage && key === 'sop_plan' && group.current_sop_record_id) {
+    const source = series?.slices?.find(item => item.record_ids?.includes(group.current_sop_record_id));
+    return source?.as_of || '日期未注明';
+  }
   if (series?.as_of) return series.as_of;
   const dates = new Set(adoptedSlices(series).map(item => item.as_of || '日期未注明'));
   return [...dates].join('、') || (group.values?.[key] == null ? '无可用数值' : '日期未留存');
@@ -104,11 +108,9 @@ export function createReconcilePage({
   function inPeriod(row) {
     return comparesLocks() ? /^\d{4}-\d{2}$/.test(row.period) && row.period <= comparisonMonth() : !row.comparison_only;
   }
-  // Live plan-vs-demand warnings also cover future months. Keep them reachable
-  // in the view that shows the live plan rather than the frozen forecast.
   function issueViewFor(issue) {
+    if (issue.view === 'forecast_live') return 'forecast';
     if (issue.view && Object.hasOwn(resultViews, issue.view)) return issue.view;
-    if (issue.type === 'demand_plan_deviation' && detail.formulas?.official_forecast_bias?.basis === 'pre_month_snapshot') return 'change';
     return issueViews[issue.type];
   }
   const canFinalize = () => isMonthly() && detail?.status === 'pending' && !!detail.review_token && serviceWritable();
@@ -297,16 +299,23 @@ export function createReconcilePage({
     const metricKeys = [...scope].filter(key => key in labels);
     const hasMetric = (group, key) => group.record_ids?.[key]?.length || group.time_slices?.[key]?.slices?.length ||
       group.values?.[key] != null || group.baseline_values?.[key] != null;
-    const byGroup = new Map(), unmatched = [];
+    const byGroup = new Map(), unmatched = [], liveByGroup = new Map();
     const inProject = record => scope.has(record.metric);
     const groupKeys = new Set(detail.result.groups.map(group => group.key));
     const priority = issue => categoryOf(issue) === 'risk' ? 1 : 0;
     const issues = [...detail.result.issues].sort((a,b) => priority(b) - priority(a));
     for (const issue of issues) {
       if (onlyIssues && issueCategory && categoryOf(issue) !== issueCategory) continue;
-      const records = [...new Set(issue.record_ids || [])].flatMap(id => evidence.get(id) || []);
       const issueView = issueViewFor(issue);
       if (issueView && resultFilter !== issueView) continue;
+      if (issue.view === 'forecast_live') {
+        if (onlyIssues) {
+          if (!liveByGroup.has(issue.group_key)) liveByGroup.set(issue.group_key, []);
+          liveByGroup.get(issue.group_key).push(issue);
+        }
+        continue;
+      }
+      const records = [...new Set(issue.record_ids || [])].flatMap(id => evidence.get(id) || []);
       if (issue.group_key && groupKeys.has(issue.group_key)) {
         if (!issueView && records.length && !records.some(inProject)) continue;
         if (!byGroup.has(issue.group_key)) byGroup.set(issue.group_key, []);
@@ -320,9 +329,10 @@ export function createReconcilePage({
           period:record.period || '—', location:record.location || '—'}, issues:[issue], unmatched:true});
       }
     }
-    const groups = detail.result.groups.filter(group => inPeriod(group) && matchesBrand(group) &&
-      (!resultMonth || group.period?.slice(0, 7) === resultMonth) &&
-      (!resultTarget || group.target_id === resultTarget) && (metricKeys.some(key => hasMetric(group, key)) ||
+    const matchesScope = group => matchesBrand(group) && (!resultMonth || group.period?.slice(0, 7) === resultMonth) &&
+      (!resultTarget || group.target_id === resultTarget);
+    const groups = detail.result.groups.filter(group => inPeriod(group) && matchesScope(group) &&
+      (metricKeys.some(key => hasMetric(group, key)) ||
         byGroup.has(group.key) || (comparesLocks() && (group.plan_difficulty || metricKeys.some(k => group.opening?.values?.[k] != null))) ||
         extra.some(key => group.calculated?.[key] != null)));
     const entries = [...unmatched, ...groups.filter(group => !onlyIssues || byGroup.has(group.key))
@@ -340,6 +350,7 @@ export function createReconcilePage({
       return '合计范围不一致';
     }
     const showPlanChange = changes && formulas.plan_change?.basis === 'committee_plans';
+    const committeeSource = group => showPlanChange && !group.location && Object.hasOwn(group, 'current_sop_plan');
     function sliceItems(group, key, comparison, latest) {
       const series = group.time_slices?.[key], slices = series?.slices || [];
       const selected = new Set(adoptedSlices(series));
@@ -354,10 +365,10 @@ export function createReconcilePage({
           if (origin) lines.add(origin + ' · ' + fmt(record.quantity));
         }
         const label = (item.as_of || '日期未注明') + ' · ' + fmt(item.quantity);
-        const formal = showPlanChange && key === 'sop_plan' && group.current_sop_record_id &&
-          item.record_ids?.includes(group.current_sop_record_id);
-        const use = !comparison && !group.conflicts?.includes(key) && selected.has(item);
-        const mark = formal ? (use ? '本次采用 · 计委对比用' : '计委对比用') : use ? '本次采用' : '';
+        const fromPlan = key === 'sop_plan' && committeeSource(group);
+        const adopted = fromPlan && group.current_sop_record_id ? item.record_ids?.includes(group.current_sop_record_id) :
+          selected.has(item) && (!fromPlan || (item.quantity != null && item.quantity === group.current_sop_plan));
+        const mark = adopted && !comparison && !group.conflicts?.includes(key) ? '本次采用' : '';
         return '<li>' + esc(label) + (mark ? ' <span class="badge blue">' + mark + '</span>' : '') +
           (item.conflict ? ' <span class="badge warn">待核对</span>' : '') +
           [...lines].map(line => '<small>' + esc(line) + '</small>').join('') + '</li>';
@@ -385,7 +396,7 @@ export function createReconcilePage({
     const defs = [];
     const frozen = comparesLocks() && detail.result.groups.some(group => group.opening);
     const latestPlan = showDifficulty && detail.result.attainment_basis === 'latest_sop';
-    const planLabel = latestPlan ? latestPlanLabel : frozen ? '上月末 24:00 冻结计划量' : '正式计划量';
+    const planLabel = latestPlan ? latestPlanLabel : frozen ? '上月末 24:00 冻结计划量' : 'SOP 计划量';
     for (const key of metricKeys) {
       if (latestPlan && key === 'sop_plan') {
         defs.push({key, label:labels[key], latest:true, basis:'取 SOP 计划页的最新值。历史月已按入库量修正时，取修正前最后一版计划',
@@ -408,11 +419,13 @@ export function createReconcilePage({
             group.opening?.reason === '冻结量未分库区' ? '库区范围不一致' : '暂无完整锁单'});
         continue;
       }
-      defs.push({key, label:labels[key], value:group => group.values?.[key],
+      const planChange = key === 'sop_plan' && showPlanChange;
+      defs.push({key, label:labels[key], value:group => planChange && committeeSource(group) ? group.current_sop_plan : group.values?.[key],
+        basis:planChange ? '取数时 SOP 计划页的最新值' : '',
         badge:group => group.conflicts?.includes(key) ? '<span class="badge warn">冲突</span>' : '',
         note:group => group.partial_baseline_metrics?.includes(key) ? '基准部分覆盖' :
           group.values?.[key] == null && group.baseline_values?.[key] != null ? '基准 ' + fmt(group.baseline_values[key]) : ''});
-      if (key === 'sop_plan' && showPlanChange) {
+      if (planChange) {
         for (const [id, label] of planComparisons) {
           defs.push({key:'sop_plan', change:id, label:'较' + label, derived:true, formula:expression('plan_change'), signed:true,
             value:group => group.plan_change?.[id]?.delta});
@@ -444,8 +457,17 @@ export function createReconcilePage({
     const orphans = entries.filter(entry => entry.unmatched);
     cellEntries = matched;
     cellContext = {defs:new Map(defs.filter(def => !def.change).map(def => [def.key, def])), sliceItems, showPlanChange, formulas, byTarget};
+    const chips = issues => issues.map(issue => action('issue', issue.title,
+      {id:issue.id, title:issue.detail, cls:'rec-chip ' + severity(issue)})).join('');
+    // Live warnings can include future months. Keep them outside the frozen comparison columns.
+    const liveGroups = liveByGroup.size ? detail.result.groups.filter(g => liveByGroup.has(g.key) && matchesScope(g)) : [];
+    const liveList = liveGroups.length ? '<details class="rec-basis"' + (entries.length ? '' : ' open') +
+      '><summary><span class="rec-basis-label">取数时预测异常</span><span>' +
+      liveGroups.reduce((n, g) => n + liveByGroup.get(g.key).length, 0) + ' 项</span></summary><dl>' +
+      liveGroups.map(g => '<dt>' + esc([byTarget.get(g.target_id) || g.model, g.period, g.location].filter(Boolean).join(' · ')) +
+        '</dt><dd>' + chips(liveByGroup.get(g.key)) + '</dd>').join('') + '</dl></details>' : '';
     if (!matched.length && !orphans.length) {
-      return emptyState(onlyIssues ? '当前筛选下暂无异常' : '当前筛选下暂无对账数据', '',
+      return liveList || emptyState(onlyIssues ? '当前筛选下暂无异常' : '当前筛选下暂无对账数据', '',
         onlyIssues ? '取消「仅看异常」可查看全部对账数据。' : '调整月份、车型或对账项目，或先导入并确认资料。');
     }
     const periods = [...new Set(matched.map(entry => entry.group.period))].sort();
@@ -468,8 +490,6 @@ export function createReconcilePage({
       }
       blockByKey.get(key).cells.set(group.period, index);
     });
-    const chips = issues => issues.map(issue => action('issue', issue.title,
-      {id:issue.id, title:issue.detail, cls:'rec-chip ' + severity(issue)})).join('');
     const filled = (def, group) => def.value(group) != null || !!def.badge?.(group) || !!def.note?.(group) ||
       byGroup.get(group.key)?.some(issue => issue.missing_metrics?.includes(def.key));
     const visibleBlocks = visiblePage(blocks);
@@ -510,7 +530,7 @@ export function createReconcilePage({
           const missing = selectedReport !== 'workspace' && group.period <= (detail.created_at || '').slice(0,7);
           return '<td class="rec-number rec-difficulty-empty">' + (missing ? '未留存' : '—') + '</td>';
         }
-        const basis = !group.opening && value.plan != null && value.plan !== group.values?.sop_plan ? '正式计划 ' + fmt(value.plan) + ' 台 · ' : '';
+        const basis = !group.opening && value.plan != null && value.plan !== group.values?.sop_plan ? 'SOP 计划量 ' + fmt(value.plan) + ' 台 · ' : '';
         const summary = basis + difficultySummary(value, {showLag:!sharedLag});
         return '<td class="rec-number"><button type="button" class="rec-cell rec-difficulty" data-rec="cell" data-id="' +
           index + ':plan_difficulty" aria-label="' + esc([blockLabel, period, difficultyLabel, summary].join(' ')) + '">' +
@@ -534,7 +554,7 @@ export function createReconcilePage({
       const meeting = def.change && group.plan_change?.[def.change]?.meeting_date;
       const timing = def.actual ? lockFileTime(group.plan_difficulty) : def.latest && value != null ? planVersion(group.plan_difficulty) :
         meeting ? '计委决议日 ' + meeting : !explicit && !def.derived && value != null
-        ? (def.key === 'inbound_actual' ? '' : '资料日期 ') + versionDate(group, def.key) : '';
+        ? (def.key === 'inbound_actual' ? '' : '资料日期 ') + versionDate(group, def.key, committeeSource(group)) : '';
       const hint = [timing, note].filter(Boolean).join(' · ');
       const label = [blockLabel, period, def.label, badge ? '冲突' : text, timing, text !== note && note].filter(Boolean).join(' ');
       return '<td class="rec-number' + tone + (value == null && !badge ? ' rec-blank' : '') + '"><button type="button" class="rec-cell' +
@@ -571,8 +591,7 @@ export function createReconcilePage({
     const hasVersions = selectedReport === 'workspace' || matched.some(({group}) => group.time_slices);
     let formula = '';
     for (const line of visibleMetrics) {
-      if (line.change) formula = '计划量改动 = ' + (restored ? '正式 SOP（入库修正月取上月末冻结值）' : '取数时正式 SOP') +
-        ' − 计委结论（按取数月回看）';
+      if (line.change) formula = '计划量改动 = SOP 计划量 − 计委结论计划量（按取数月回看）';
       else if (forecastResults.includes(line.key)) formula = '销量预测偏差 = ' + (frozen ? '上月末 24:00 冻结预测' : '月前周报预测') + ' − 月结锁单量';
       else if (line.key === 'supply_gap') formula = line.label + ' = ' + line.formula;
       else if (line.key === 'attainment' || line.key === 'plan_difficulty') {
@@ -580,7 +599,8 @@ export function createReconcilePage({
         if (line.key === 'plan_difficulty') basis.set(basisLabels.plan_difficulty, [line.label]);
       } else {
         const source = !hasVersions && basisLabels[line.key] === latestVersion ? '批次留存值，未留存版本日期' : basisLabels[line.key];
-        const text = restored && line.key === 'sop_plan' ? '按入库修正的历史计划取上月末 24:00 冻结值，其余取截至取数日最新确认版' :
+        const text = restored && line.key === 'sop_plan' ? '入库修正月取上月末 24:00 冻结值，其余取' +
+          (showPlanChange ? ' SOP 计划页截至取数时的最新值' : '截至取数日最新确认版') :
           line.basis || source || line.formula || '截至取数时已确认的当月资料';
         if (!basis.has(text)) basis.set(text, []);
         basis.get(text).push(line.label);
@@ -606,7 +626,7 @@ export function createReconcilePage({
         (columnNotes.get(period)?.headings || []).map(note => '<small>' + esc(note.startsWith('完整至 ') ? '锁单' + note : note) + '</small>').join('') +
         '</th>').join('') +
       '</tr></thead>';
-    return (blocks.length ? legend + '<div class="table-scroll rec-matrix-scroll" tabindex="0"><table class="rec-matrix">' + head + body +
+    return liveList + (blocks.length ? legend + '<div class="table-scroll rec-matrix-scroll" tabindex="0"><table class="rec-matrix">' + head + body +
       '</table></div>' + pager(blocks.length) : '') + orphanList;
   }
 
@@ -651,16 +671,9 @@ export function createReconcilePage({
     const categories = onlyIssues ? '<select class="control" data-rec-change="issue-category" aria-label="异常类别">' +
       option('', '全部异常', issueCategory) + Object.entries(issueCategories).map(([key,label]) =>
         option(key, label, issueCategory)).join('') + '</select>' : '';
-    // Future plans are outside the frozen forecast matrix. Link to the live comparisons.
-    const liveAlerts = onlyIssues && resultFilter === 'forecast' && (!issueCategory || issueCategory === 'risk')
-      ? new Set(detail.result.issues.filter(i => i.view === 'change' &&
-        ['demand_plan_deviation', 'forecast_disagreement'].includes(i.type)).map(i => i.group_key)) : new Set();
-    const liveLink = liveAlerts.size && detail.result.groups.some(g => liveAlerts.has(g.key) && matches(g) &&
-      (!resultTarget || g.target_id === resultTarget) && (!resultMonth || g.period === resultMonth))
-      ? action('result-filter', '查看实时预测与计划偏差', {id:'change'}) : '';
     const options = '<div class="rec-row rec-filter rec-result-options">' + toggles +
       '<div class="rec-filter-checks">' + check('only-issues', onlyIssues, '仅看异常') + categories +
-      check('show-empty', showEmpty, '显示空指标') + liveLink + '</div></div>';
+      check('show-empty', showEmpty, '显示空指标') + '</div></div>';
     return {filters:monthPicker + picker, content:options + groupsTable(evidence, matches)};
   }
 
@@ -1269,7 +1282,7 @@ export function createReconcilePage({
 
   function observationList(items, group, metric) {
     if (!items.length) return '<small>暂无快照观测</small>';
-    const basisLabels = {snapshot:'快照观测日', system:'正式计划变更日', source:'锁单来源截止日'};
+    const basisLabels = {snapshot:'快照观测日', system:'计划变更日', source:'锁单来源截止日'};
     const byDay = new Map();
     for (const item of items) {
       const day = item.as_of || '';

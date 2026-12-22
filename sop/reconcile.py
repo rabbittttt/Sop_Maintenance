@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 from .lock_progress import LockProgress
 from .order_source import Report, resolve_files
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
-from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts, forecast_gap
+from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts, forecast_gap, saved_alerts
 from .reconcile_baseline import capture_baseline
 from .reconcile_committee import add_plan_changes
 from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, MAX_SAFE_INTEGER, METRICS, reconcile, validate_record
@@ -112,6 +112,19 @@ def _saved_report(payload):
     """Give old warnings a readable title using only the evidence saved with the batch."""
     report = json.loads(payload)
     result = report.get("result", {})
+    labels = {**METRICS, **report.get("metrics", {})}
+    if result.get("issues"):
+        result["issues"] = list(saved_alerts(result["issues"], labels))
+        if "stats" in result:
+            result["stats"]["issue_count"] = len(result["issues"])
+        for issue in result["issues"]:
+            if issue.get("detail") and issue.get("type") in ("plan_change_large", "missing_data"):
+                issue["detail"] = issue["detail"].replace("本次正式 SOP 计划", "取数时 SOP 计划量").replace(
+                    "缺少正式 SOP 计划", "缺少 SOP 计划量")
+    for group in result.get("groups", []):
+        progress = group.get("plan_difficulty")
+        if progress and progress.get("plan_reason") == "缺少正式 SOP 计划":
+            progress["plan_reason"] = "缺少 SOP 计划量"
     legacy = [i for i in result.get("issues", []) if i.get("type") == "missing_data" and i.get("detail")
               and (i.get("title") == "关键数据缺失" or
                    (i.get("view") == "forecast" and i.get("title", "").endswith(("的冻结值", "的资料日期晚于冻结时点"))))]
@@ -119,7 +132,6 @@ def _saved_report(payload):
         return report
     groups = {g["key"]: g for g in result["groups"]}
     levels = {t["id"]: t["level"] for t in report.get("targets", [])}
-    labels = {**METRICS, **report.get("metrics", {})}
     for issue in legacy:
         text = issue["detail"].rstrip("。").removeprefix("对账时")
         if issue.get("view") == "forecast":

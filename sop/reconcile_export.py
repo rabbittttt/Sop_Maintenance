@@ -79,7 +79,7 @@ def _slice_rows(groups, metrics):
                        "；".join(rid for rid in ids if rid in selected), "；".join(ids))
             for obs in info.get("observations", []):
                 origin = " · ".join(filter(None, (obs.get("report_name"), obs.get("source_ref"))))
-                basis = {"snapshot":"快照观测日", "system":"正式计划变更日", "source":"锁单来源截止日"}.get(obs.get("date_basis"))
+                basis = {"snapshot":"快照观测日", "system":"计划变更日", "source":"锁单来源截止日"}.get(obs.get("date_basis"))
                 day = obs.get("as_of")
                 status = "待核对" if obs.get("conflict") or len(amounts.get(day, ())) > 1 else None
                 yield (*identity, day or "未注明", obs["quantity"], origin, basis, status, None, None)

@@ -199,7 +199,7 @@ class ProgressHTTPTest(unittest.TestCase):
             self.assertIsNone(absent["plan"])
             self.assertIsNone(absent["attainment"])
             self.assertIsNone(absent["required_daily"])
-            self.assertIn("缺少正式 SOP 计划", issues[0]["detail"])
+            self.assertIn("缺少 SOP 计划量", issues[0]["detail"])
             archived, _ = read("/manual/" + saved["id"])
             self.assertEqual((archived["plan"], archived["attainment"], archived["required_daily"]), (2400, .75, 60))
 

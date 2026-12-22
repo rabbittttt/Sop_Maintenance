@@ -236,7 +236,7 @@ class LockProgress:
                     last_day = date.fromisoformat(row["cutoff"])
                     row["lock_file_updated_at"] = next((part["updated_at"] for _, part in reversed(comparable)
                                                        if last_day in part["daily"]), None)
-            reason = "入库修正前未留存 SOP 计划" if source.get("before_receipt") else "缺少正式 SOP 计划"
+            reason = "入库修正前未留存 SOP 计划" if source.get("before_receipt") else "缺少 SOP 计划量"
             row.update(id=key, label=group["model"], plan_as_of=source.get("plan_as_of"),
                        before_receipt=bool(source.get("before_receipt")), plan_reason=reason if plan is None else "")
             group["plan_difficulty"] = row
