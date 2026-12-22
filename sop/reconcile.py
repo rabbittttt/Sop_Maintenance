@@ -114,7 +114,7 @@ def _saved_report(payload):
     result = report.get("result", {})
     legacy = [i for i in result.get("issues", []) if i.get("type") == "missing_data" and i.get("detail")
               and (i.get("title") == "关键数据缺失" or
-                   (i.get("view") == "forecast" and i.get("title", "").endswith("的冻结值")))]
+                   (i.get("view") == "forecast" and i.get("title", "").endswith(("的冻结值", "的资料日期晚于冻结时点"))))]
     if not legacy:
         return report
     groups = {g["key"]: g for g in result["groups"]}
@@ -129,6 +129,10 @@ def _saved_report(payload):
                 opening = {**opening, "reason": text}
             level = levels.get(group.get("target_id"))
             keys = issue.get("missing_metrics")
+            if issue["title"].endswith("的资料日期晚于冻结时点"):
+                # Late forecasts were excluded from missing_metrics, even in mixed alerts.
+                keys = [k for k in ("demand_plan", "rep_forecast")
+                        if k in (keys or []) or opening.get("missing", {}).get(k) == "晚于冻结时点"]
             if not keys and level:
                 keys = ["rep_forecast"] if level == "version" else ["demand_plan", "rep_forecast"]
             gap = forecast_gap(opening, keys, labels) if opening and keys else None

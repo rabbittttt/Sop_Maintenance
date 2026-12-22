@@ -306,7 +306,9 @@ def forecast_gap(opening, forecasts, labels):
     if missing:
         parts.append("月初快照未记录" + "、".join(labels[k] for k in missing))
     if late:
-        parts.append("、".join(late) + "的资料日期晚于冻结时点")
+        short = "、".join("代表预测" if name == METRICS["rep_forecast"] else name for name in late)
+        parts.append(short + "晚于冻结日")
+        return "。".join(parts), f"{'、'.join(late)}的资料日期晚于 {cutoff}，未纳入偏差计算", missing
     if parts:
         return "。".join(parts), f"该月只采用 {cutoff} 快照中的预测，之后的修订不参与偏差计算", missing
 

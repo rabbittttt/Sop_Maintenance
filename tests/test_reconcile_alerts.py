@@ -108,11 +108,12 @@ class PlanningAlertsTest(unittest.TestCase):
             return [i for i in result["issues"] if i.get("type") == "missing_data" and i["view"] == "forecast"]
 
         mixed, = alerts()
-        self.assertEqual(mixed["title"], "月初快照未记录要货计划。计划代表预测销量的资料日期晚于冻结时点")
+        self.assertEqual(mixed["title"], "月初快照未记录要货计划。代表预测晚于冻结日")
         self.assertEqual(mixed["missing_metrics"], ["demand_plan"])
         opening["values"]["demand_plan"] = 0
         late, = alerts()
-        self.assertEqual(late["title"], "计划代表预测销量的资料日期晚于冻结时点")
+        self.assertEqual(late["title"], "代表预测晚于冻结日")
+        self.assertIn("计划代表预测销量的资料日期晚于 2026-10-31 24:00", late["detail"])
         self.assertEqual(late["missing_metrics"], [])
         self.assertEqual(late["id"], mixed["id"])
         opening["values"]["rep_forecast"] = 0
