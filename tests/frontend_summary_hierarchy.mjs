@@ -199,6 +199,15 @@ assert.equal(payload.entries.length,0);assert.equal(payload.catalog_changes.leng
 run("gridDraft=null;bulkPlan();gridRow('a1').values['2026-10']='15'");
 payload=plain(run('gridPayload()'));
 assert.deepEqual(payload.changes,[{product_id:'a1',month,sop:15,revision:6}]);assert.equal(payload.catalog_changes.length,0);
+const liveSop=()=>run(`displayedSop(products(),'2026-10',true,gridMonthDrafts(months(),yearMonths('2026')).get('2026-10')).value`);
+assert.equal(liveSop(),110,'Member override still takes precedence over a version edit');
+run("gridRow('member-total').values['2026-10']=''");
+assert.equal(liveSop(),95,'The edited versions roll into the member, summary and total once');
+run("gridRow('summary-total').values['2026-10']='200'");
+assert.equal(liveSop(),230,'A manual summary overrides all members');
+run("gridRow('summary-total').values['2026-10']=''");
+assert.equal(liveSop(),95);
+assert.equal(run("sumPlan(products(),'2026-10','sop').value"),110);
 run('gridDraft=null');
 
 // Direct summary maintenance works even without any member products or plans.

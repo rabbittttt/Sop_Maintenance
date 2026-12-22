@@ -473,17 +473,7 @@ function gridCellChanged(row,month,value){
 function gridCell(row,month){
   const edited=Object.hasOwn(row.values,month),value=edited?row.values[month]:gridBaseline(row,month)??'';
   const label=month<state.current_month?'实际入库量':'SOP计划量';
-  let fallback=null;
-  if(row.isModel){
-    if(row.original?.summary_generation){
-      const members=childProducts([row.original]);
-      fallback=members.length?displayedSop(members,month).value:row.baselines[month]?.auto_sop;
-    }else{
-      const versions=allProducts().filter(p=>!isModelPlan(p)&&modelGroupKey(p)===row.group);
-      fallback=displayedSop(versions,month,false).value;
-    }
-  }
-  return `<input class="grid-quantity${edited&&gridCellChanged(row,month,value)?' changed':''}" data-grid-id="${esc(row.id)}" data-grid-month="${month}"${row.isModel?` data-grid-model="${esc(row.model)}"`:''} inputmode="numeric" value="${esc(value)}" aria-label="${esc(row.isModel?row.model:row.version||'新增版本')} ${month} ${label}" placeholder="${fallback==null?'—':`汇总${fmt(fallback)}`}" ${gridLocked()||gridModelPendingDeletion(row)?'disabled':''}>`;
+  return `<input class="grid-quantity${edited&&gridCellChanged(row,month,value)?' changed':''}" data-grid-id="${esc(row.id)}" data-grid-month="${month}"${row.isModel?` data-grid-model="${esc(row.model)}"`:''} inputmode="numeric" value="${esc(value)}" aria-label="${esc(row.isModel?row.model:row.version||'新增版本')} ${month} ${label}" placeholder="${gridPlaceholder(row,month)}" ${gridLocked()||gridModelPendingDeletion(row)?'disabled':''}>`;
 }
 function committeeScopeModels(){
   const options=new Map();
@@ -619,14 +609,14 @@ function gridToolbar(){
 }
 function gridNewRows(anchor,visible){
   if(!gridDraft)return '';
-  const total='<td class="annual-total">保存后计算</td>';
+  const total='<td class="annual-total number"></td>';
   return [...gridDraft.rows.values()].filter(row=>row.isNew&&!row.virtual&&row.anchor===anchor).map(row=>{
     const cells=visible.map(month=>{
       const past=month<state.current_month;
       const content=past?'<span class="missing">—</span>':isPlanMonthOpen(month)?gridCell(row,month):'未开放';
       return `<td class="sop-cell number${past?' past-month':''}">${content}</td>${range==='rolling'&&month.endsWith('-12')?total:''}`;
     }).join('');
-    return `<tr class="version-row metric-plan-row grid-new-row" data-new-row="${esc(row.id)}"><th class="sticky-name" scope="row">${gridLabel(row)}</th><td class="sticky-metric">SOP计划量</td>${cells}${range==='rolling'?'':total}</tr>`;
+    return `<tr class="version-row metric-plan-row grid-new-row" data-new-row="${esc(row.id)}"${gridTotalLine([],'new',row.id,row)}><th class="sticky-name" scope="row">${gridLabel(row)}</th><td class="sticky-metric">SOP计划量</td>${cells}${range==='rolling'?'':total}</tr>`;
   }).join('');
 }
 function gridAddRow(b=brand,m='',anchor=''){if(!gridDraft||gridLocked()||gridDraft.groups.get(anchor)?.deleted)return;const group=gridDraft.groups.get(anchor);if(group){b=group.brand;m=group.model;}const id='new_'+gridUUID(),isModel=!anchor;gridDraft.rows.set(id,{id,isNew:true,isModel,brand:b||'',model:m||'',version:isModel?modelPlanLabel:'',anchor,parent_generation:group?.parent_generation,values:{},baselines:{}});if(anchor)rowExpansion.set(anchor,true);gridDraft.request=null;gridRender();$(`[data-grid-id="${id}"][data-grid-field="${isModel?'model':'version'}"]`)?.focus();}
@@ -929,10 +919,12 @@ function sumPlan(ps,month,field,data=planIndex) {
 function confirmedReceipt(record){
   return record?.status==='settled'||record?.status==='corrected'?record.quantity??null:null;
 }
-function displayedSop(ps,month,includeModelTotals=true){
-  if(month>=state.current_month||!receiptMonths.has(month))return sumPlan(ps,month,'sop');
+function displayedSop(ps,month,includeModelTotals=true,draft=null){
+  const useReceipts=month<state.current_month&&receiptMonths.has(month);
+  if(!useReceipts&&!draft)return sumPlan(ps,month,'sop');
   const displayPlans={get(id){
-    const sop=confirmedReceipt(versionReceipts.get(id));
+    if(draft?.cells.has(id))return draft.cells.get(id);
+    const sop=useReceipts?confirmedReceipt(versionReceipts.get(id)):null;
     return sop==null?planIndex.get(id):{sop};
   }};
   if(!includeModelTotals)return sumPlan(ps,month,'sop',displayPlans);
@@ -946,19 +938,22 @@ function displayedSop(ps,month,includeModelTotals=true){
   for(const [id,group] of groups){
     const ids=new Set(group.map(p=>p.id)),catalog=planCatalogGroups.get(id);
     const complete=catalog?.length&&catalog.every(pid=>ids.has(pid));
-    const actual=complete?confirmedReceipt(modelReceipts.get(key(id,month))):null;
+    if(draft?.deleted.has(id))continue;
+    const actual=draft?.models.has(id)?draft.models.get(id)
+      :useReceipts&&complete?confirmedReceipt(modelReceipts.get(key(id,month))):null;
     if(actual!=null){
       quantities.push({value:actual,known:1,total:1});
       continue;
     }
     const parent=complete&&group.find(p=>p.summary_generation&&isModelPlan(p)&&!p.read_only);
-    const children=parent&&planIndex.get(key(parent.id,month))?.sop==null?childProducts([parent]):[];
+    const children=parent&&displayPlans.get(key(parent.id,month))?.sop==null?childProducts([parent]):[];
     if(children.length){
-      const q=displayedSop(children,month);
+      const q=displayedSop(children,month,true,draft);
       if(parent.missing_member_generations?.length)q.partial=true;
       quantities.push(q);
     }else{
-      quantities.push(sumPlan(complete?group:group.filter(p=>!isModelPlan(p)),month,'sop',displayPlans));
+      const included=complete||!useReceipts?group:group.filter(p=>!isModelPlan(p));
+      quantities.push(sumPlan(included.concat(draft?.added.get(id)||[]),month,'sop',displayPlans));
     }
   }
   const known=quantities.filter(q=>q.value!=null);
@@ -1065,7 +1060,7 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
     }
     return cell+(range==='rolling'&&m.endsWith('-12')?calendarPlanCell(ps,m.slice(0,4),field,!one):'');
   }).join('');
-  return `<tr class="${cls} ${isLock?'metric-lock-row':'metric-plan-row'}${!one&&showName?' summary-start':''}${blockStart?' metric-block-start':''}" data-plan-metric="${field}"${one?` data-version="${esc(p.id)}"`:''}>${nameCell}<td class="sticky-metric"><span class="metric-label ${isLock?'lock-label':'plan-label'}">${isLock?'锁单数':'SOP计划量'}</span></td>${cells}${range==='rolling'?'':annualCell(ps,visibleMonths,field,'',!one)}</tr>`;
+  return `<tr class="${cls} ${isLock?'metric-lock-row':'metric-plan-row'}${!one&&showName?' summary-start':''}${blockStart?' metric-block-start':''}" data-plan-metric="${field}"${gridDraft&&!isLock?gridTotalLine(ps,level,id,draftRow):''}${one?` data-version="${esc(p.id)}"`:''}>${nameCell}<td class="sticky-metric"><span class="metric-label ${isLock?'lock-label':'plan-label'}">${isLock?'锁单数':'SOP计划量'}</span></td>${cells}${range==='rolling'?'':annualCell(ps,visibleMonths,field,'',!one)}</tr>`;
 }
 function committeeRows(modelKey,visibleMonths,levels=visibleCommitteeLevels()) {
   return levels.map(level=>{
@@ -1153,6 +1148,7 @@ function planning() {
     return button(label,action,'small lock-toggle',`aria-pressed="${open}" aria-expanded="${open}" aria-label="${open?'收起':'展开'}${label}"${gridLocked()?' disabled':''}`);
   });
   let rows='';
+  if(gridDraft)gridDraft.totalLines=[];
   for(const b of [...new Set([...brands,...ps.map(p=>p.brand)])]) {
     const bp=ps.filter(p=>p.brand===b);if(!bp.length||rowHidden('brand',b))continue;
     rows+=planRow(bp,b,'brand',b,visible);
@@ -1184,7 +1180,9 @@ function planning() {
     ${secondary ? `<div class="toolbar plan-actions">${secondary}</div>` : ''}`;
   if (options) options.innerHTML = `${viewControls()}<div class="toolbar display-toggles">${committeeToggles}<span class="plan-toggle-group" role="group" aria-label="显示"><span class="toggle-label">显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开"><span class="toggle-label">展开</span>${expansionButtons.join('')}</span></div>`;
   $('#app').innerHTML=`${pageHeading('planning')}
-    ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;  if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=import-plan],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand],[data-action=toggle-locks]').forEach(el=>el.disabled=true);}
+    ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;
+  if(gridDraft)updateGridTotals();
+  if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=import-plan],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand],[data-action=toggle-locks]').forEach(el=>el.disabled=true);}
 }
 function openDialog(html) { $('#edit-dialog').classList.toggle('catalog-dialog',html.includes('id="catalog-manager"')); $('#edit-dialog').classList.toggle('export-dialog',html.includes('id="export-plan-form"')||html.includes('id="import-plan-form"')); $('#dialog-content').innerHTML=html; const title=$('h2',$('#dialog-content'));if(title)title.id='dialog-title';applyAccessControls();$('#edit-dialog').showModal(); }
 function closeDialog() { $('#edit-dialog').close(); }
@@ -1738,7 +1736,35 @@ document.addEventListener('change',async e=>{
 });
 if(typeof MutationObserver!=='undefined'){const accessObserver=new MutationObserver(()=>applyAccessControls());for(const selector of ['#app','#dialog-content']){const region=$(selector);if(region)accessObserver.observe(region,{childList:true,subtree:true});}}
 document.addEventListener('input',e=>{
-  if(gridDraft){if(gridLocked())return;if(e.target.dataset.gridGroup){gridChangeModel(e.target.dataset.gridGroup,e.target.dataset.gridGroupField,e.target.value);const group=gridDraft.groups.get(e.target.dataset.gridGroup);const orig=e.target.dataset.gridGroupField==='brand'?group?.originalBrand:group?.originalModel;e.target.classList.toggle('changed',!!group&&e.target.value!==orig);updateGridDraftSummary();return;}const row=gridRow(e.target.dataset.gridId);if(row){if(e.target.dataset.gridMonth){row.values[e.target.dataset.gridMonth]=e.target.value;e.target.classList.toggle('changed',gridCellChanged(row,e.target.dataset.gridMonth,e.target.value));}else if(e.target.dataset.gridField){row[e.target.dataset.gridField]=e.target.value;const orig=row.original?(e.target.dataset.gridField==='model'?catalogModel(row.original):row.original[e.target.dataset.gridField]):'';e.target.classList.toggle('changed',row.isNew||e.target.value!==orig);}e.target.removeAttribute('aria-invalid');gridDraft.request=null;updateGridDraftSummary();return;}if(e.target.id==='grid-owner'){if(!hasTrustedOperator())gridDraft.owner=e.target.value;return;}if(e.target.id==='grid-reason'){gridDraft.reason=e.target.value;return;}return;}
+  if(gridDraft){
+    if(gridLocked())return;
+    const input=e.target,{gridGroup,gridGroupField,gridId,gridMonth,gridField}=input.dataset;
+    if(gridGroup){
+      gridChangeModel(gridGroup,gridGroupField,input.value);
+      const group=gridDraft.groups.get(gridGroup);
+      const original=gridGroupField==='brand'?group?.originalBrand:group?.originalModel;
+      input.classList.toggle('changed',!!group&&input.value!==original);
+      updateGridDraftSummary();
+      return;
+    }
+    const row=gridRow(gridId);
+    if(row){
+      if(gridMonth){
+        row.values[gridMonth]=input.value;
+        input.classList.toggle('changed',gridCellChanged(row,gridMonth,input.value));
+      }else if(gridField){
+        row[gridField]=input.value;
+        const original=row.original?(gridField==='model'?catalogModel(row.original):row.original[gridField]):'';
+        input.classList.toggle('changed',row.isNew||input.value!==original);
+      }
+      input.removeAttribute('aria-invalid');
+      gridDraft.request=null;
+      updateGridDraftSummary();
+      if(gridMonth||gridField==='brand')updateGridTotals(row,gridMonth);
+    }else if(input.id==='grid-owner'&&!hasTrustedOperator())gridDraft.owner=input.value;
+    else if(input.id==='grid-reason')gridDraft.reason=input.value;
+    return;
+  }
   if(e.target.id==='table-view-name'){viewNameDraft=e.target.value;return;}
 });
 $('#edit-dialog')?.addEventListener('click',e=>{

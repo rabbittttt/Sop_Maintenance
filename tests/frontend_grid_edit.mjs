@@ -66,6 +66,14 @@ run("const totalId=gridDraft.modelRows.get('享界|S9 2025款');gridRow(totalId)
 assert.equal(plain(run('gridPayload()')).entries[0].plan_level,'model');
 assert.equal(plain(run('gridPayload()')).entries[0].plans[0].sop,80);
 assert.equal(initial.plans[0].sop,10,'Typing a model total must preserve the saved version plan');
+const liveTotal=()=>run(`gridLineAmount(gridDraft.totalLines.find(r=>r.level==='total'),'2026-10',
+  gridMonthDrafts(months(),yearMonths('2026')).get('2026-10')).value`);
+assert.equal(liveTotal(),100);
+run("gridRow('a').values['2026-10']='45';gridRow(totalId).values['2026-10']='0'");
+assert.equal(liveTotal(),20,'A manual zero overrides unsaved versions');
+run("gridRow(totalId).values['2026-10']=''");
+assert.equal(liveTotal(),65,'Clearing the manual total immediately restores the edited version');
+assert.equal(run("sumPlan(products(),'2026-10','sop').value"),30,'Preview must not change the saved plan index');
 run("gridDraft=null;bulkPlan();bulkExpansion.versions=true;gridRender()");
 assert.match(nodes.get('#app').innerHTML,/data-grid-month="2026-10"/);
 assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-month="2026-09"/);

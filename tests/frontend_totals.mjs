@@ -127,8 +127,8 @@ assert.doesNotMatch(closed,/data-edit="a" data-month="2028-02"/);
 assert.match(closed,/closed-month[^]*?未开放/);
 
 // The default page uses M+6; edits and export follow that exact visible period.
-const app={innerHTML:''};
-context.document={querySelector:s=>s==='#app'?app:null};
+const app={innerHTML:''}, tools={innerHTML:''};
+context.document={querySelector:s=>s==='#app'?app:s==='#page-tools'?tools:null};
 vm.runInContext(`
   showWenjie=true;state.products.forEach(p=>p.brand='问界');state.meta={};
   state.months=Array.from({length:22},(_,i)=>shift('2026-03',i));
@@ -174,7 +174,7 @@ rendered=app.innerHTML;
 const headers=[...rendered.match(/<thead>[^]*?<\/thead>/)[0].matchAll(/<th\b[^]*?<\/th>/g)];
 assert.equal(headers.length,15);
 assert.doesNotMatch(rendered,/<h1>|annual-heading/);
-assert.match(rendered,/value="2028" selected>2028年/);
+assert.match(tools.innerHTML,/value="2028" selected>2028年/);
 assert.match(rendered,/2028总计/);
 assert.doesNotMatch(rendered,/class="stats"|历史锁单参考|品牌维护进度/);
 assert.equal(get('target'),'2028-01');
@@ -297,10 +297,10 @@ assert.deepEqual(get("sumSales(state.products,'2026-08',salesIndex,true)"),{valu
 assert.match(get("planMetricRow(state.products,'M5','model','m',['2026-08'],'locks')"),/来源冲突/);
 // A saved hidden choice is explicit; after enabling locks and expanding M5,
 // source version quantities appear in the rolling view while absent months stay blank.
-const screen = {innerHTML:''};
+const screen = {innerHTML:''}, options = {innerHTML:''};
 const screenContext = vm.createContext({
   localStorage:{getItem:key=>key==='sop-show-locks-v2'?'false':null},
-  document:{querySelector:selector=>selector==='#app'?screen:null},
+  document:{querySelector:selector=>selector==='#app'?screen:selector==='#plan-options'?options:null},
 });
 vm.runInContext(source.split("document.addEventListener('click'")[0],screenContext);
 vm.runInContext(`
@@ -319,10 +319,10 @@ vm.runInContext(`
   };
   showWenjie=true;metric='locked_orders';indexData();planning();
 `,screenContext);
-assert.match(screen.innerHTML,/data-action="toggle-locks" aria-pressed="false"/);
+assert.match(options.innerHTML,/data-action="toggle-locks" aria-pressed="false"/);
 assert.doesNotMatch(screen.innerHTML,/data-version="a"[^>]*data-plan-metric="locks"/);
 vm.runInContext("showLocks=true;rowExpansion.set('问界|M5',true);planning()",screenContext);
-assert.match(screen.innerHTML,/data-action="toggle-locks" aria-pressed="true"/);
+assert.match(options.innerHTML,/data-action="toggle-locks" aria-pressed="true"/);
 assert.match(vm.runInContext('sourceDates()',screenContext),/版本锁单来源月 <strong>2026\.08<\/strong>/);
 assert.match(screen.innerHTML,/data-plan-metric="locks" data-version="a"[^]*?版本原值">33<\/td>/);
 assert.match(screen.innerHTML,/data-plan-metric="locks" data-version="b"[^]*?版本原值">77<\/td>/);
