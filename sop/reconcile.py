@@ -108,6 +108,34 @@ def _digest(value):
     return sha256(_encode(value).encode("utf-8")).hexdigest()
 
 
+def _saved_report(payload):
+    """Give old warnings a readable title using only the evidence saved with the batch."""
+    report = json.loads(payload)
+    result = report.get("result", {})
+    generic = [i for i in result.get("issues", []) if i.get("type") == "missing_data"
+               and i.get("title") == "关键数据缺失" and i.get("detail")]
+    if not generic:
+        return report
+    groups = {g["key"]: g for g in result["groups"]}
+    levels = {t["id"]: t["level"] for t in report.get("targets", [])}
+    labels = {**METRICS, **report.get("metrics", {})}
+    for issue in generic:
+        text = issue["detail"].rstrip("。").removeprefix("对账时")
+        if text == "缺少月初快照":
+            if issue.get("view") == "forecast":
+                target = groups.get(issue.get("group_key"), {}).get("target_id")
+                names = [labels["rep_forecast"]]
+                if levels.get(target) in ("model", "summary"):
+                    names.insert(0, labels["demand_plan"])
+                text = "缺少" + "、".join(names) + "的冻结值"
+            elif issue.get("view") == "difficulty":
+                text = "缺少" + labels["sop_plan"] + "的冻结值"
+        elif issue.get("view") == "difficulty" and "日量" in text and "锁单" not in text:
+            text = labels["locked_orders"] + " · " + text
+        issue["title"] = text
+    return report
+
+
 def text_field(value, label, max_length):
     text = store_text_field(value, label, max_length)
     try:
@@ -260,7 +288,7 @@ class Reconciliation:
             else:
                 row = self.db.execute("SELECT payload FROM reconcile_weekly_results WHERE week_of=?", (key,)).fetchone()
             if row:
-                return json.loads(row["payload"])
+                return _saved_report(row["payload"])
             if key != "latest":
                 raise ValidationError("周对账结果不存在。")
             return None
@@ -310,7 +338,7 @@ class Reconciliation:
         with self.store.lock:
             row = self.db.execute("SELECT payload FROM reconcile_manual_results WHERE id=?", (report_id,)).fetchone()
             if row:
-                return json.loads(row["payload"])
+                return _saved_report(row["payload"])
             raise ValidationError("手动对账批次不存在。")
 
     def ensure_monthly(self):
@@ -340,7 +368,7 @@ class Reconciliation:
         with self.store.lock:
             row = self._monthly_row(month)
             if row["status"] == "final":
-                return json.loads(row["payload"])
+                return _saved_report(row["payload"])
             detail = self.detail("workspace", include_baseline=True, reporting_month=month)
             detail.update(id=month, month_of=month, name=month + " 月末对账", status="pending",
                           created_at=row["created_at"], finalized_at=None, finalized_by=None)
@@ -570,7 +598,7 @@ class Reconciliation:
                 with self.store.lock:
                     history = self._bias_history(reporting_month, today, committee_targets, all_records, rules)
             add_planning_alerts(result, rules["alert_thresholds"], current, reporting_month=reporting_month,
-                                targets=committee_targets, today=today, history=history)
+                                targets=committee_targets, today=today, history=history, labels=rules["metrics"])
         months = [reporting_month] if reporting_month else sorted({g["period"] for g in result["groups"]} | record_months(records))
         cutoffs = {month: f"{month}-{monthrange(int(month[:4]), int(month[5:]))[1]} 24:00"
                    for month in months if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month)}

@@ -75,6 +75,24 @@ class ManualReportTest(unittest.TestCase):
             "SELECT action,owner,payload FROM reconcile_audit WHERE round_id=?", ("manual:" + created["id"],)).fetchone()
         self.assertEqual((action, owner, json.loads(audit)["months"]), ("create", self.body["owner"], report["months"]))
 
+    def test_archived_missing_titles_only_use_saved_evidence(self):
+        key = self.service.create_manual(self.body)["id"]
+        report = self.service.manual(key)
+        group = next(g for g in report["result"]["groups"] if g["target_id"] == "a")
+        report["result"]["issues"] = [
+            {"id":"f", "group_key":group["key"], "type":"missing_data", "title":"关键数据缺失",
+             "view":"forecast", "detail":"缺少月初快照。"},
+            {"id":"c", "group_key":group["key"], "type":"missing_data", "title":"关键数据缺失",
+             "view":"change", "detail":"对账时缺少SOP 计划、代表预测。"}]
+        payload = json.dumps(report)
+        db = self.service.db
+        db.execute("UPDATE reconcile_manual_results SET payload=? WHERE id=?", (payload,key))
+        saved = self.service.manual(key)
+        self.assertEqual([i["title"] for i in saved["result"]["issues"]],
+                         ["缺少计划代表预测销量的冻结值", "缺少SOP 计划、代表预测"])
+        self.assertEqual(saved["result"]["groups"], report["result"]["groups"])
+        self.assertEqual(db.execute("SELECT payload FROM reconcile_manual_results WHERE id=?", (key,)).fetchone()[0], payload)
+
     def test_duplicate_concurrent_requests_across_connections(self):
         second = self.connect()
         barrier = Barrier(2)
