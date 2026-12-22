@@ -1407,8 +1407,13 @@ class SOPStore:
         selection = [p for p in selection if (not brand or p.get("brand") == brand)
                      and (not model or p.get("model") == model)]
         amounts = actuals(self, sales, months[0] if len(months) == 1 else None)
+        # A model entered after its lifecycle began can still have earlier confirmed history.
+        backfilled = {(key, month) for key, month in self.db.execute("""
+            SELECT a.model_key,a.month FROM committee_amounts a JOIN committee_decisions d ON d.id=a.decision_id
+            WHERE d.operation_id LIKE 'history:%' AND a.month BETWEEN ? AND ?""", (months[0], months[-1]))}
         products = {month: [p for p in selection if applies(p, month) or (p["id"], month) in existing
-                            or (_model_key(p), month) in amounts] for month in months}
+                            or (_model_key(p), month) in amounts or (_model_key(p), month) in backfilled]
+                    for month in months}
         return products, amounts
 
     def _matching_zero(self, month, configured):

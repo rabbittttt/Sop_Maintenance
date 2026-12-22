@@ -8,7 +8,7 @@ export const MAX_RAW_TEXT = 200000;
 export const { columnLabel, metricLabel, metricFromHeader, suggestMapping } = extraction;
 let workbookParser;
 
-function loadWorkbookParser() {
+export function loadWorkbookParser() {
   if (globalThis.XLSX?.read && globalThis.XLSX?.utils) return Promise.resolve();
   workbookParser ??= new Promise((resolve, reject) => {
     const script = document.createElement('script');

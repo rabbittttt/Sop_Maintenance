@@ -123,7 +123,7 @@ def _baseline(store, day, cutoff):
     with store.lock:
         row = store.db.execute("""
             SELECT id, business_date, cutoff_at, created_at, payload FROM snapshots
-            WHERE business_date < ? AND created_at <= ? AND substr(created_at,1,10) <= ?
+            WHERE kind!='backfill' AND business_date < ? AND created_at <= ? AND substr(created_at,1,10) <= ?
             ORDER BY cutoff_at DESC, id DESC LIMIT 1""", (day, cutoff, day)).fetchone()
     if not row:
         return None, None
@@ -145,6 +145,25 @@ def _start(snapshot, key, month, identity):
     return {"label": f"会前快照 #{row['id']}", "day": row["business_date"], "records": [],
             "plan": value, "issue": "", "flags": ["会前基准"], "cutoff_at": row["cutoff_at"],
             "created_at": row["created_at"]}
+
+
+def _historical_starts(store, cutoff):
+    """Index only supplied model/month cells. Never pretend they existed on the meeting day."""
+    starts = defaultdict(list)
+    with store.lock:
+        rows = store.db.execute("""SELECT id,business_date,cutoff_at,created_at,payload FROM snapshots
+            WHERE kind='backfill' AND created_at<=? ORDER BY business_date DESC, id DESC""", (cutoff,))
+        for row in rows:
+            payload = json.loads(row["payload"])
+            groups = _model_groups(payload)
+            by_id = {p["id"]: key for key, products in groups.items() for p in products}
+            for plan in payload["plans"]:
+                key = by_id[plan["product_id"]]
+                starts[key, plan["month"], _scope(groups[key])].append({
+                    "label": f"会前补录 #{row['id']}", "day": row["business_date"], "records": [],
+                    "plan": plan["sop"], "issue": "", "flags": ["会前基准", "补录"],
+                    "cutoff_at": row["cutoff_at"], "created_at": row["created_at"]})
+    return starts
 
 
 def _receipt_index(store, cutoff):
@@ -181,7 +200,7 @@ def _timeline(key, month, scope, batches, dates, lookup, baseline):
               "counts": dict.fromkeys(("up", "down", "reversal", "returned", "unchanged"), 0)}
     previous = None
     if meetings[0]["day"] and not meetings[0]["issue"] and frequencies[meetings[0]["day"]] == 1:
-        previous = _start(baseline(meetings[0]["day"]), key, month, (scope, identity))
+        previous = baseline(meetings[0]["day"], key, month, (scope, identity))
         if previous:
             result["steps"].append(previous)
     seen = set()
@@ -268,8 +287,18 @@ def adjustment_report(store):
     series, dates = _collect(store, ledger)
     # Process one meeting day at a time to avoid retaining large snapshot payloads.
     @lru_cache(maxsize=1)
-    def baseline(day):
+    def original(day):
         return _baseline(store, day, cutoff)
+
+    @lru_cache(maxsize=1)
+    def historical():
+        return _historical_starts(store, cutoff)
+
+    def baseline(day, key, month, identity):
+        prior = _start(original(day), key, month, identity)
+        if prior:
+            return prior
+        return next((row for row in historical().get((key, month, identity), ()) if row["day"] < day), None)
 
     ordered = sorted(series.items(), key=lambda item: min(r["day"] or "" for batch in item[1].values() for r in batch))
     rows = [_timeline(*identity, batches, dates, lookup, baseline) for identity, batches in ordered]

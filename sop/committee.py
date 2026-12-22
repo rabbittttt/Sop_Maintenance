@@ -186,10 +186,12 @@ def contributors(groups, selected):
     return contributing
 
 
-def capture(store, request, before, sales, owner, recorded_at, *, operation_id, historical_plans=None):
+def capture(store, request, before, sales, owner, recorded_at, *, operation_id, historical_plans=None, explicit_months=None):
     """Freeze effective monthly totals and the raw model/version inputs used by them."""
     groups = _model_groups(sales)
-    selected = _selected_groups(request, _model_groups(before), groups)
+    # A historical import may include since-retired models and a sparse set of months.
+    selected = (_selected_groups(request, _model_groups(before), groups) if explicit_months is None
+                else {key: groups[key] for key in explicit_months})
     contributing = contributors(groups, selected)
     frozen_products = {p["id"]: p for products in contributing.values() for p in products}
 
@@ -200,7 +202,7 @@ def capture(store, request, before, sales, owner, recorded_at, *, operation_id, 
     else:
         raw_plans = (row for row in historical_plans if start_month <= row["month"] <= end_month)
     plans = [dict(row) for row in raw_plans if row["product_id"] in frozen_products]
-    months = month_range(start_month, end_month)
+    months = month_range(start_month, end_month) if explicit_months is None else None
     plan_index = {(row["product_id"], row["month"]): row for row in plans}
     model_keys = list(selected)
     metadata = {**request, "model_keys": model_keys, "model_count": len(model_keys),
@@ -222,7 +224,8 @@ def capture(store, request, before, sales, owner, recorded_at, *, operation_id, 
         (decision_id, model_key, brand, model, month, sop) VALUES (?, ?, ?, ?, ?, ?)""",
         ((decision_id, key, products[0]["brand"], products[0]["model"], month,
           plan_total(contributing[key], month, plan_index))
-         for key, products in selected.items() for month in months))
+         for key, products in selected.items()
+         for month in (months if explicit_months is None else sorted(explicit_months[key]))))
     return {"id": decision_id, **metadata}
 
 

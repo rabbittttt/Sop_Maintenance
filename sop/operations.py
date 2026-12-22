@@ -53,6 +53,9 @@ def _page_keys(db, entity, cursor, catalog_details):
             if kind == "catalog":
                 sources[-1] += " WHERE id IN (SELECT value FROM json_each(?))"
                 args.append(json.dumps([entry for entry, detail in catalog_details.items() if detail]))
+    if not entity or entity == "plan":
+        sources.append("""SELECT created_at AS recorded_at, 'plan' AS entity, id AS entry, 'backfill' AS batch,
+                NULL AS operation_id, '' AS owner, 'backfill:' || id AS group_key FROM snapshots WHERE kind='backfill'""")
     # Reconciliation creates its tables only when first used.
     if (not entity or entity == "reconcile") and db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_audit'").fetchone():
@@ -158,7 +161,7 @@ def _refresh_catalog_details(store, snapshot):
 
 
 def _committee(db, entry):
-    row = db.execute("SELECT period, level, meeting_no, owner, model_count, scope, brands FROM committee_decisions WHERE id=?",
+    row = db.execute("SELECT period, level, meeting_no, owner, model_count, scope, brands, operation_id FROM committee_decisions WHERE id=?",
                      (entry,)).fetchone()
     start, end = db.execute("SELECT MIN(month), MAX(month) FROM committee_amounts WHERE decision_id=?", (entry,)).fetchone()
     level = ("一级", "二级", "三级")[row["level"] - 1]
@@ -174,6 +177,10 @@ def _committee(db, entry):
                            JOIN events e ON e.id=b.event_id WHERE b.decision_id=?""", (entry,)).fetchone()
     reason = f"原保存 {source[0][:19].replace('T', ' ')} · {source[1]}" if source else ""
     action = "补标计委决策" if source else "保存计委决策"
+    if (row["operation_id"] or "").startswith("history:"):
+        action = "补录计委决策"
+        day = db.execute("SELECT meeting_date FROM committee_dates WHERE id=?", (entry,)).fetchone()[0]
+        reason = f"决议日期 {day}"
     return row["owner"], action, level + "计委", row["period"], f"第 {row['meeting_no']} 次 · {scope}", reason
 
 
@@ -202,6 +209,12 @@ def _reconcile(db, batch, revision):
 
 def _operation(db, key, entity_filter, catalog_at, catalog_details):
     kind, entry = key["entity"], key["entry"]
+    if kind == "plan" and key["batch"] == "backfill":
+        row = db.execute("""SELECT label,business_date,plan_count,json_extract(payload,'$.meta.owner') AS owner
+                            FROM snapshots WHERE id=?""", (entry,)).fetchone()
+        return {"entity": kind, "recorded_at": key["recorded_at"], "owner": row["owner"], "action": "补录SOP计划",
+                "subject": row["label"], "month": row["business_date"][:7],
+                "detail": f"历史快照 #{entry} · {row['plan_count']} 条计划", "reason": ""}
     single = key["member_count"] == 1
     operation_id = key["operation_id"]
     kinds = {kind} if single or not operation_id else ({entity_filter} if entity_filter else ENTITIES)

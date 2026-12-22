@@ -194,7 +194,7 @@ async function matchingPage() {
   const empty = !report.rows.length;
   tools.innerHTML = `<div class="match-year"><button type="button" data-year-step="-1" aria-label="上一年" ${matchYear==='1900'?'disabled':''}>‹</button>
       <strong>${matchYear}年</strong><button type="button" data-year-step="1" aria-label="下一年" ${matchYear==='2199'?'disabled':''}>›</button></div>
-    <div class="toolbar plan-actions">${button(planToolIcon('export')+'导出年度报表','export-match-year','small',empty?'disabled':'')}${button(planToolIcon('edit')+'维护入库实绩','edit-receipts','primary small')}</div>`;
+    <div class="toolbar plan-actions">${button(planToolIcon('export')+'导出年度报表','export-match-year','small',empty?'disabled':'')}${button(planToolIcon('edit')+'数据补录','edit-receipts','primary small')}</div>`;
   host.innerHTML = pageHeading('matching') + (empty
     ? '<section class="card empty-state">该年度暂无适用车型</section>'
     : `<section class="card match-report" aria-label="计划匹配率年报">

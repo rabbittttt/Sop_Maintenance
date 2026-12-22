@@ -1436,12 +1436,21 @@ async function editReceipts(month, receiptBrand=brand, receiptModel=model) {
   const models=[...catalog.values()];
   if(!models.length)return toast('没有可维护的车型',true);
   const initial=models.find(p=>(!receiptBrand||p.brand===receiptBrand)&&(!receiptModel||p.model===receiptModel))||models[0];
-  const {openReceiptEditor}=await import('./receipt-editor.mjs');
-  openReceiptEditor({models,initial:initial.key,records:state.receipt_actuals||[],month,
-    owner,esc,opt,openDialog,exportCSV,save:async body=>{
-      await api('/api/receipts',body);
-      owner=body.owner;localStorage.setItem('sop-owner',owner);
-      closeDialog();await load();toast(`已保存 ${body.changes.length} 条入库实绩`);
+  const context={base_revision:state.committee?.base_revision,generation_signature:state.generation_view?.signature};
+  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=history-entry-1');
+  openReceiptEditor({models,initial:initial.key,records:state.receipt_actuals||[],month,today:state.now.slice(0,10),
+    owner:access.user||owner,identified:hasTrustedOperator(),esc,opt,openDialog,requestId:gridUUID,canWrite:()=>access.canWrite,
+    save:async body=>{
+      requireWrite();
+      const saved=body.kind?await api('/api/history-entries',{...body,...context}):await api('/api/receipts',body);
+      if(!hasTrustedOperator()){
+        owner=body.owner;
+        try{localStorage.setItem('sop-owner',owner);}catch{}
+      }
+      closeDialog();
+      const label=body.kind==='sop'?`SOP计划 · 历史快照 #${saved.snapshot_id}`:body.kind==='committee'?`计委决策 #${saved.decision_id}`:'入库实绩';
+      try{await load();toast(`已保存 ${body.changes.length} 条${label}`);}
+      catch(err){toast('已保存，刷新失败。'+err.message,true);}
     }});
 }
 let reconcilePage;

@@ -376,3 +376,19 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
 .rec-rule-row .field { flex: 1 1 9rem; min-width: 0; }
 .rec-rule-row .field:has([data-expr]) { flex-basis: 20rem; }
 .rec-rule-row input { width: 100%; box-sizing: border-box; }
+
+#receipt-form [hidden] { display: none; }
+#receipt-form .entry-tabs { display: flex; margin: 12px 0 16px; }
+#receipt-form .entry-tabs button { flex: 1; min-width: 0; padding-inline: 2px; }
+#receipt-form .form-grid { gap: 12px 14px; grid-template-columns: repeat(2, minmax(0,1fr)); }
+#receipt-form :is(input,select) { min-width: 0; width: 100%; }
+#receipt-form .entry-file-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
+#receipt-count { font-size: var(--type-note); }
+#receipt-count:not(:empty) { margin-top: 10px; }
+#receipt-count .table-scroll { max-height: 22vh; }
+#receipt-count :is(th,td) { padding: 5px 8px; }
+@media (max-width: 520px) {
+  #receipt-form .form-grid { gap: 10px 8px; }
+  #receipt-form :is(input,select) { padding-inline: 5px; }
+  #receipt-form .entry-tabs button { min-height: 36px; font-size: 12px; }
+}

@@ -1,0 +1,19 @@
+import assert from 'node:assert/strict';
+import {importRows} from '../web/receipt-editor.mjs';
+
+const models = [{key:'r',brand:'智界',model:'R 2026款'}, {key:'m',brand:'智界',model:'M 2026款',parent_generation:'X'}];
+const sheet = (metric, ...rows) => ({name:'补录', rows:[['品牌','车型','月份',metric,'所属汇总代际'], ...rows]});
+const a = ['智界','R 2026款','2026-01-01',0,'—'];
+const b = ['智界','M 2026款','2026-02',40,'X'];
+const expected = [{model_key:'r',month:'2026-01',quantity:0},{model_key:'m',month:'2026-02',quantity:40}];
+for (const [kind,metric] of Object.entries({receipt:'实际入库量',sop:'SOP计划量',committee:'计委决策量'})) {
+  const source=sheet(metric,a,b,['','','','']);
+  assert.deepEqual(importRows([source],models,kind),expected);
+  assert.throws(()=>importRows([source,sheet(metric,a)],models,kind),/重复/);
+  assert.throws(()=>importRows([{...source,formulaCells:['D3']}],models,kind),/公式/);
+  assert.throws(()=>importRows([sheet(metric,[...a.slice(0,3),1.2])],models,kind),/非负整数/);
+}
+assert.equal(importRows([sheet('SOP计划量',[...a.slice(0,3),74.99999999999996])],models,'sop')[0].quantity,75);
+assert.throws(()=>importRows([sheet('SOP计划量',a)],models,'receipt'),/表头/);
+assert.deepEqual(importRows([sheet('实际发货量',a,b)],models),expected);
+console.log('PASS: history import metrics, model identity, empty vs zero, duplicate, formula and quantity checks');

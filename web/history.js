@@ -373,7 +373,7 @@ async function historyPage(saved=null) {
   const decisionId=selectedDecision?.id??(!snapshotList.length?committees.items[0]?.id:null);
   const snapshotId=decisionId==null?(snapshotList.find(item=>item.id===currentSnapshot?.snapshot.id)??snapshotList[0])?.id:null;
   const rows=snapshotList.map(s=>`<button type="button" class="snapshot-item${s.id===snapshotId?' active':''}" data-snapshot="${esc(s.id)}">
-    <div><strong>${esc(s.label||s.business_date)}</strong><span class="badge ${s.kind==='manual'?'good':'neutral'}">${s.kind==='sunday'?'周日快照':s.kind==='daily'?'每日快照':'手动快照'}</span></div>
+    <div><strong>${esc(s.label||s.business_date)}</strong><span class="badge ${s.kind==='manual'?'good':'neutral'}">${s.kind==='sunday'?'周日快照':s.kind==='daily'?'每日快照':s.kind==='backfill'?'历史补录':'手动快照'}</span></div>
     <small>${esc(dateText(s.cutoff_at))} · ${s.plan_count??0} 条计划 · ${snapshotBackupLabel(s.excel_backup)}</small></button>`).join('');
   const backupWarning=backups.failed?`<p class="history-backup-warning" role="status">${backups.failed} 份 Excel 备份异常${backups.last_error?' · '+esc(backups.last_error):''}</p>`:'';
   $('#page-tools').innerHTML=`
@@ -440,6 +440,7 @@ function snapshotProducts(d) {
   return prods;
 }
 function snapshotRows(d) {
+  if(d.snapshot?.kind==='backfill')return d.plans||[];
   const saved=new Map((d.plans||[]).map(r=>[key(r.product_id,r.month),r]));
   const visible=[...new Set([...(d.meta?.months||[]),...(d.plans||[]).map(r=>r.month)])].sort();
   return snapshotProducts(d).flatMap(p=>visible.map(month=>saved.get(key(p.id,month))||{product_id:p.id,month,forecast:null,sop:null,owner:'',notes:''}));

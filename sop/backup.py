@@ -32,7 +32,7 @@ class SnapshotBackup:
     def path_for(self, snapshot):
         business_date = date.fromisoformat(snapshot["business_date"]).isoformat()
         kind = snapshot["kind"]
-        if kind not in {"daily", "sunday", "manual"}:
+        if kind not in {"daily", "sunday", "manual", "backfill"}:
             raise ValidationError("快照类型无效，无法生成 Excel 备份。")
         snapshot_id = int(snapshot["id"])
         return self.directory / business_date[:7] / f"SOP快照_{business_date}_{kind}_{snapshot_id:06d}.xlsx"

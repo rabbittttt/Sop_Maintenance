@@ -629,6 +629,11 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 elif path == "/api/operations/committee":
                     from sop.committee_backfill import confirm
                     result = confirm(store, body, actor or body.get("owner"))
+                elif path == "/api/history-entries":
+                    from sop.history_entry import save
+                    result = save(store, body, actor or body.get("owner"))
+                    if snapshot_backup and result.get("snapshot_id"):
+                        result["excel_backup"] = snapshot_backup.ensure(result["snapshot_id"])
                 elif path == "/api/committee-decisions/meeting-date":
                     from sop.committee import save_meeting_date
                     result = save_meeting_date(store, {**body, "owner": actor or body.get("owner")})
