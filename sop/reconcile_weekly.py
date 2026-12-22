@@ -116,7 +116,7 @@ def live_baseline(service, records, current, *, reporting_month=None, forecast_h
         earlier.difference_update(months)
     attainment = {}
     baseline = capture_baseline(service.store, current, current, months=sorted(months | earlier), sales=sales,
-                                attainment=attainment)
+                                attainment=attainment, lock_progress=service.lock_progress)
     baseline["attainment"] = attainment
     if earlier:
         baseline["records"] = [r for r in baseline["records"] if r["period"] in months

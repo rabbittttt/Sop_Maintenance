@@ -497,7 +497,7 @@ class Reconciliation:
             openings = month_openings(self.store, list(targets), today[:7], only=period)
             if not openings:
                 continue
-            baseline = capture_baseline(self.store, period, period)
+            baseline = capture_baseline(self.store, period, period, lock_progress=self.lock_progress)
             locks = [r for r in baseline["records"] + records if r["period"] == period and
                      r["granularity"] == "month" and r["metric"] == "locked_orders"]
             groups = reconcile(locks, rules["metrics"], rules["formulas"], as_of=today, openings=openings)["groups"]
@@ -563,7 +563,7 @@ class Reconciliation:
                                  baseline["captured_at"], today)
         if round_id == "workspace":
             result["attainment_basis"] = "latest_sop"
-            self.lock_progress.attach(result["groups"], today, baseline["attainment"])
+            self.lock_progress.attach(result["groups"], today, baseline["attainment"], baseline["lock_updated_at"])
             history = []
             if reporting_month and any(g.get("calculated", {}).get(k) is not None for g in result["groups"]
                                        for k in ("official_forecast_bias", "rep_forecast_bias")):

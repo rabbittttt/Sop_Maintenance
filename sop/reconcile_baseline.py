@@ -1,10 +1,12 @@
 """Capture the SOP planning and lock-order scopes used in one reconciliation round."""
 from collections import defaultdict
+from datetime import datetime
 from hashlib import sha256
 import json
 
 from .brand import brand_order_key
 from .committee import _model_key
+from .lock_progress_source import lock_window
 from .receipt_actuals import confirmed_quantity, receipt_indexes
 from .plan_scope import effective_products, is_model_plan, plan_value
 from .source_rules import normalize_generation, project_generation_hierarchy, project_generation_sources
@@ -46,7 +48,8 @@ def _before_receipts(store, plans, corrected, start, end, captured):
             for key, row in plans.items()}
 
 
-def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=None, opening=False, attainment=None):
+def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=None, opening=False, attainment=None,
+                     lock_progress=None):
     months = month_range(start, end) if months is None else sorted(set(months))
     if months:
         start, end = months[0], months[-1]
@@ -127,12 +130,13 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
     # A by-month column in a later workbook represents the closed business
     # month. Opening an old workbook again must not close its in-progress month.
     meta = sales.get("meta") or {}
-    observed_month = min(captured[:7], (meta.get("observation_date") or captured)[:7])
-    for source in meta.get("source_files", []):
-        if source.get("modified_at"):
-            observed_month = min(observed_month, source["modified_at"][:7])
+    window = lock_progress.monthly_window if lock_progress else lock_window
+    observed, updated = window(meta, datetime.fromisoformat(captured))
+    observed_month = observed.isoformat()[:7]
 
     def unknown_lock_date(row, month):
+        if month >= observed_month and (meta.get("source_files") or meta.get("observation_date") or meta.get("generated_at")):
+            return True
         if row.get("as_of"):
             return False
         if row.get("coverage_status") == "monthly_source_cutoff_unknown":
@@ -286,4 +290,5 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                 add(target, month, "inbound_actual", amount, f"已确认实际入库量 / {target['label']} / {month}")
                 add_lock(target, month, version_locks[product["id"], month])
     targets.sort(key=lambda t: (brand_order_key(t["brand"]), t["level"] == "version", t["label"], t["id"]))
-    return {"captured_at": captured, "targets": targets, "records": records}
+    return {"captured_at": captured, "targets": targets, "records": records,
+            **({"lock_updated_at": updated} if lock_progress else {})}

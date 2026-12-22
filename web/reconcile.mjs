@@ -1,6 +1,6 @@
 import {
-  difficultyLabel, difficultySummary, difficultyDialog, difficultyMetrics, difficultyValue, lockDate, planVersion,
-} from './lock-progress.mjs?v=latest-sop-1';
+  difficultyLabel, difficultySummary, difficultyDialog, difficultyMetrics, difficultyValue, lockDate, lockFileTime, planVersion,
+} from './lock-progress.mjs?v=complete-lock-day-1';
 
 const ROOT = '/api/reconcile';
 const PAGE_SIZE = 100;
@@ -399,7 +399,7 @@ export function createReconcilePage({
         continue;
       }
       if (frozen && key === 'locked_orders') {
-        defs.push({key, label:labels[key], actual:true, basis:'本月累计至最近完整日，不含取数当天。日表覆盖区间内跳过的日期按 0 台计。历史月取月末 24:00 的月表总量或完整日量合计',
+        defs.push({key, label:labels[key], actual:true, basis:'当天锁单以次日或之后更新的订单为准。日表覆盖区间内跳过的日期按 0 台计。历史月取次月更新后的月表总量或完整日量合计',
           value:group => group.plan_difficulty?.locked,
           note:group => group.plan_difficulty?.locked != null ? lockDate(group.plan_difficulty) :
             group.conflicts?.includes(key) ? '锁单冲突' : group.unknown_lock_cutoff ?
@@ -529,7 +529,7 @@ export function createReconcilePage({
       const tone = def.signed ? (value > 0 ? ' rec-delta-up' : value < 0 ? ' rec-delta-down' : value === 0 ? ' rec-delta-flat' : '') :
         def.tone?.(group) || '';
       const meeting = def.change && group.plan_change?.[def.change]?.meeting_date;
-      const timing = def.latest && value != null ? planVersion(group.plan_difficulty) :
+      const timing = def.actual ? lockFileTime(group.plan_difficulty) : def.latest && value != null ? planVersion(group.plan_difficulty) :
         meeting ? '计委决议日 ' + meeting : !explicit && !def.derived && value != null
         ? (def.key === 'inbound_actual' ? '' : '资料日期 ') + versionDate(group, def.key) : '';
       const hint = [timing, note].filter(Boolean).join(' · ');
@@ -600,7 +600,7 @@ export function createReconcilePage({
       periods.map(period => '<th scope="col" class="rec-col-period' + (period.slice(0, 7) === currentMonth ? ' is-current' : '') + '">' +
         esc(period) + (cutoffs.has(period) ? '<small>' + esc(cutoffs.get(period)) + '</small>' :
           !frozen && detail.period_cutoffs?.[period] ? '<small>业务月末 ' + esc(detail.period_cutoffs[period]) + '</small>' : '') +
-        [...(columnNotes.get(period)?.notes || [])].map(note => '<small>' + esc(note.startsWith('截至 ') ? '锁单' + note : note) + '</small>').join('') +
+        [...(columnNotes.get(period)?.notes || [])].map(note => '<small>' + esc(note.startsWith('完整至 ') ? '锁单' + note : note) + '</small>').join('') +
         '</th>').join('') +
       '</tr></thead>';
     return (blocks.length ? legend + '<div class="table-scroll rec-matrix-scroll" tabindex="0"><table class="rec-matrix">' + head + body +
@@ -1145,6 +1145,7 @@ export function createReconcilePage({
         !def.actual && basis?.cutoff && '上月末冻结时点 ' + basis.cutoff,
         !def.actual && basis?.snapshot_id && 'SOP 自动快照 #' + basis.snapshot_id,
         forecast?.locked_orders != null && row?.cutoff && '锁单' + lockDate(row),
+        (def.actual || forecast?.locked_orders != null) && lockFileTime(row),
         def.actual && row?.lock_source, def.actual && row?.reason,
         def.actual && row?.locked == null && group.unknown_lock_cutoff && group.values?.locked_orders != null &&
           '来源月表 ' + fmt(group.values.locked_orders) + ' 台 · 未确认完整统计周期',

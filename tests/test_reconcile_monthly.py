@@ -255,6 +255,35 @@ class MonthEndTest(unittest.TestCase):
         row.update(as_of="2026-11-20", value=9)
         self.assertIsNone(result()["plan_difficulty"]["locked"])
 
+    def test_month_end_evening_file_cannot_be_settled_by_reopening_it(self):
+        self.now = datetime(2026, 11, 30, 18, 5, tzinfo=TZ)
+        row = self.sales["sales"][0]
+        row.update(coverage_status="monthly_source_cutoff_unknown", complete=False, as_of="2026-11-30")
+
+        def publish(fingerprint):
+            self.sales["meta"] = {"observation_date":self.now.date().isoformat(),
+                                  "source_files":[{"sha256":fingerprint,"modified_at":self.now.isoformat()}]}
+            self.path.write_text(json.dumps(self.sales), encoding="utf-8")
+            self.store.record_sales()
+
+        def result():
+            groups = self.service.monthly("2026-11")["result"]["groups"]
+            return next(g for g in groups if g["target_id"] == "a")
+
+        publish("evening")
+        self.now = datetime(2026, 12, 1, 7, tzinfo=TZ)
+        publish("evening")
+        self.service.ensure_monthly()
+        pending = result()
+        self.assertIsNone(pending["plan_difficulty"]["locked"])
+        self.assertTrue(pending["unknown_lock_cutoff"])
+        self.now = datetime(2026, 12, 1, 8, tzinfo=TZ)
+        row["value"] = 16
+        publish("morning")
+        closed = result()["plan_difficulty"]
+        self.assertEqual((closed["locked"], closed["cutoff"]), (16, "2026-11-30"))
+        self.assertEqual(closed["lock_file_updated_at"], "2026-12-01T08:00:00+08:00")
+
     def test_comparison_history_closes_past_month_and_preserves_zero_and_cross_year_freeze(self):
         self.sales["sales"].extend([
             {"product_id":"a", "month":"2024-03", "metric":"locked_orders", "value":36,

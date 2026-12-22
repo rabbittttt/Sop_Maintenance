@@ -223,6 +223,44 @@ class ProgressHTTPTest(unittest.TestCase):
             progress = group["plan_difficulty"]
             self.assertEqual((progress["locked"], progress["remaining_days"], progress["required_daily"]), (1710, 10, 129))
 
+    def test_evening_orders_require_a_new_next_day_publication(self):
+        self.now = datetime(2026, 6, 20, 18, 5, tzinfo=TZ)
+        days = series(date(2026, 6, 1), 19, 10)
+        days[date(2026, 6, 20)] = 4
+
+        def publish(fingerprint, modified):
+            self.publish(days, fingerprint)
+            self.source["meta"]["source_files"][0]["modified_at"] = modified
+            self.fx.source.write_text(json.dumps(self.source), encoding="utf-8")
+
+        publish("evening", "2026-06-20T18:00:00+08:00")
+        with self.fx.running() as (http, store):
+            store.save_plans({"owner":"测试", "changes":[{"product_id":"max", "month":"2026-06",
+                              "sop":300, "forecast":270, "revision":0}]})
+
+            def check(day, amount):
+                groups = self.fx.api(http, "/workspace")["result"]["groups"]
+                group = next(g for g in groups if g["period"] == "2026-06" and g["target_id"].startswith("model:"))
+                row = group["plan_difficulty"]
+                self.assertEqual((row["cutoff"], row["locked"]), (day, amount))
+                for metric in ("official_forecast_bias", "rep_forecast_bias"):
+                    self.assertEqual(group["forecast_basis"][metric]["locked_orders"], amount)
+                return row
+
+            evening = check("2026-06-19", 190)
+            self.assertEqual(evening["lock_file_updated_at"], "2026-06-20T18:00:00+08:00")
+            self.now = datetime(2026, 6, 21, 7, tzinfo=TZ)
+            self.assertEqual(check("2026-06-19", 190)["lag_days"], 1)
+            publish("evening", "2026-06-21T06:59:00+08:00")
+            store.record_sales()
+            self.assertEqual(check("2026-06-19", 190)["lock_file_updated_at"], evening["lock_file_updated_at"])
+            days[date(2026, 6, 20)] = 12
+            days[date(2026, 6, 21)] = 99
+            publish("morning", "2026-06-20T22:55:00Z")
+            store.record_sales()
+            morning = check("2026-06-20", 202)
+            self.assertEqual(morning["lock_file_updated_at"], "2026-06-21T06:55:00+08:00")
+
     def test_unknown_month_cutoff_and_revised_day(self):
         with self.fx.running() as (_, store):
             progress = LockProgress(store)

@@ -6,7 +6,7 @@ import json
 from .brand import brand_order_key
 from .lock_progress_history import evaluate_history
 from .lock_progress_plans import current_plans, current_scope, historical_plans
-from .lock_progress_source import load_daily_locks
+from .lock_progress_source import load_daily_locks, lock_window
 from .store import ValidationError, stamp
 
 
@@ -82,19 +82,13 @@ def progress_row(daily, start, today, plan):
 
 def _vintage(payload, recorded, first_seen):
     """An unchanged workbook reprocessed tomorrow cannot close today's partial column."""
-    meta = payload.get("meta") or {}
-    observed = min(recorded.date(), date.fromisoformat(meta.get("observation_date") or recorded.date().isoformat()))
-    for source in meta.get("source_files", []):
-        if source.get("modified_at"):
-            observed = min(observed, date.fromisoformat(source["modified_at"][:10]))
-        if source.get("sha256"):
-            observed = min(observed, first_seen.setdefault(source["sha256"], observed))
+    observed, updated = lock_window(payload.get("meta") or {}, recorded, first_seen)
     sheets = {}
     for name, sheet in payload.get("option_mix_sheets", {}).items():
         table = sheet.get("tables", {}).get("day", {})
         day = {key: table[key] for key in ("error", "daily_locks") if key in table}
         sheets[name] = {"tables": {"day": day}}
-    return recorded, observed, sheets
+    return recorded, observed, sheets, updated
 
 
 def _merge(daily, part):
@@ -136,7 +130,7 @@ class LockProgress:
         self.versions = []
         self.first_seen = {}
 
-    def _load_versions(self, now):
+    def _sync_versions(self):
         rows = self.store.db.execute("""
             SELECT id, recorded_at,
                    CASE WHEN instr(payload, '"daily_locks"') THEN payload
@@ -148,14 +142,24 @@ class LockProgress:
             recorded = datetime.fromisoformat(recorded_at)
             self.versions.append(_vintage(payload, recorded, self.first_seen))
             self.last_id = version_id
+
+    def monthly_window(self, meta, recorded):
+        # Apply the same unchanged-file guard to the calendar month and day sheets.
+        with self.store.lock:
+            self._sync_versions()
+            return lock_window(meta, recorded, self.first_seen)
+
+    def _load_versions(self, now):
+        self._sync_versions()
         return sorted((v for v in self.versions if v[0] <= now), key=lambda version: version[0])
 
     @staticmethod
     def _series(versions, targets, today):
         """Merge each published daily series once, even for a multi-year table."""
         by_target = {key: [] for key in targets}
-        for recorded, observed, sheets in versions:
+        for recorded, observed, sheets, updated in versions:
             for key, part in load_daily_locks(sheets, targets, min(today, observed)).items():
+                part["updated_at"] = updated
                 by_target[key].append((recorded, part))
         for key, parts in by_target.items():
             latest = parts[-1][1] if parts else {}
@@ -174,7 +178,7 @@ class LockProgress:
             row["history"] = evaluate_history(daily, cutoff, row["plan"],
                                               archived_plans=thresholds[key], archived_daily=archives)
 
-    def attach(self, groups, today, attainment):
+    def attach(self, groups, today, attainment, monthly_updated_at=None):
         """Compare locks with the latest formal SOP and separately with frozen forecasts."""
         eligible = [g for g in groups if "opening" in g and not g["location"] and
                     (attainment.get((g["target_id"], g["period"]), {}).get("plan") is not None or
@@ -201,6 +205,7 @@ class LockProgress:
             daily, comparable, error = series.get(key, ({}, [], "未留存版本级日量"))
             actual = group.get("alert_inputs", {}).get("locked_orders")
             conflict = "locked_orders" in group["conflicts"]
+            monthly = False
             if period < today[:7]:
                 # A partial month cannot become final simply because the calendar rolled over.
                 monthly = (actual and actual["scope"] == ["total"] and not group.get("unknown_lock_cutoff")
@@ -223,6 +228,14 @@ class LockProgress:
                     cutoff = date.fromisoformat(row["cutoff"])
                     origins = _origins(daily, cutoff)
                     histories[key] = (row, daily, cutoff, origins, _vintage_series(comparable, origins, now))
+            if row["cutoff"]:
+                if monthly:
+                    if any(rid.startswith("baseline:") for rid in actual["record_ids"]):
+                        row["lock_file_updated_at"] = monthly_updated_at
+                else:
+                    last_day = date.fromisoformat(row["cutoff"])
+                    row["lock_file_updated_at"] = next((part["updated_at"] for _, part in reversed(comparable)
+                                                       if last_day in part["daily"]), None)
             reason = "入库修正前未留存 SOP 计划" if source.get("before_receipt") else "缺少正式 SOP 计划"
             row.update(id=key, label=group["model"], plan_as_of=source.get("plan_as_of"),
                        before_receipt=bool(source.get("before_receipt")), plan_reason=reason if plan is None else "")

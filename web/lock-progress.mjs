@@ -38,7 +38,11 @@ export function difficultySummary(row, {showLag = true} = {}) {
 }
 
 export function lockDate(row) {
-  return row.cutoff ? '截至 ' + row.cutoff + ' 24:00' : row.latest ? '最新日量 ' + row.latest + ' 24:00' : '';
+  return row.cutoff ? '完整至 ' + row.cutoff : row.latest ? '最新日量 ' + row.latest : '';
+}
+
+export function lockFileTime(row) {
+  return row?.lock_file_updated_at ? '锁单源文件更新于 ' + row.lock_file_updated_at.slice(0, 16).replace('T', ' ') : '';
 }
 
 export function planVersion(row) {
@@ -85,7 +89,7 @@ export function difficultyDialog(row, period, esc, captured) {
       days && end && row[metric.key] != null ? windowDates(end, days) : '']);
   }
   return '<section class="rec-progress-detail"><h2>' + esc(row.label) + ' · ' + difficultyLabel + '</h2><p>' +
-    esc([period, captured, planVersion(row), row.lock_source, date, '需求侧锁单'].filter(Boolean).join(' · ')) +
+    esc([period, captured, planVersion(row), row.lock_source, date, lockFileTime(row), '需求侧锁单'].filter(Boolean).join(' · ')) +
     '</p><strong>' + esc(difficultySummary(row)) + '</strong>' +
     '<ul class="rec-detail-list">' + metrics.map(([label,value,range]) => '<li><span>' + label +
       (range ? '<small>' + esc(range) + '</small>' : '') + '</span><strong>' +

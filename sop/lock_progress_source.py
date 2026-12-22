@@ -2,9 +2,40 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from .source_rules import normalize_generation
+from .store import TZ
+
+
+def _beijing(value):
+    moment = datetime.fromisoformat(value)
+    return moment.astimezone(TZ) if moment.tzinfo else moment.replace(tzinfo=TZ)
+
+
+def lock_window(meta, recorded, first_seen=None):
+    """The source day is still open. File times bound freshness, never the last order."""
+    observed = recorded.date()
+    for field in ("observation_date", "generated_at"):
+        if meta.get(field):
+            observed = min(observed, _beijing(meta[field]).date())
+    files = meta.get("source_files") or []
+    updated = None
+    for source in files:
+        modified = source.get("modified_at")
+        if modified:
+            moment = _beijing(modified)
+            observed = min(observed, moment.date())
+            if len(files) == 1 and len(modified) >= 16 and moment <= recorded:
+                updated = moment.isoformat(timespec="seconds")
+        fingerprint = source.get("sha256")
+        if first_seen is not None and fingerprint:
+            # A copy can have a newer filesystem timestamp but identical contents.
+            original_day, original_time = first_seen.setdefault(fingerprint, (observed, updated))
+            observed = min(observed, original_day)
+            if len(files) == 1:
+                updated = original_time
+    return observed, updated
 
 
 def _observations(table, today):

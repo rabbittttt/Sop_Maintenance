@@ -232,15 +232,15 @@ const progressCells = () => Object.fromEntries(
   [...markup.matchAll(/rec-progress-value"[^>]*data-id="0:([^"]+)"[^>]*>(.*?)<\/button>/g)]
     .map(([,key,html]) => [key, html.replace(/<[^>]*>/g, '')]));
 assert.deepEqual(progressCells(), {
-  locked:'截至 2026-11-20 24:00 1,800 台', attainment:'60.0%', gap:'还差 1,200 台', remaining_days:'10 天',
+  locked:'完整至 2026-11-20 1,800 台', attainment:'60.0%', gap:'还差 1,200 台', remaining_days:'10 天',
   required_daily:'120 台/天', avg7:'90 台/天', avg28:'95 台/天', projection:'2,700 – 2,750 台',
 });
 assert.doesNotMatch(markup, /rec-progress-value"[^>]*data-id="[12]:/, 'Future months have no daily progress.');
 await click('cell','0:required_daily');
-assert.match(dialog, /截至 2026-11-20.*还差 1,200.*历史验证/);
+assert.match(dialog, /完整至 2026-11-20.*还差 1,200.*历史验证/);
 assert.match(dialog, /近 7 天日均.*2026-11-14 至 2026-11-20.*近 28 天日均.*2026-10-24 至 2026-11-20/);
 await click('cell','0:plan_difficulty');
-for (const text of ['截至 2026-11-20','还差 1,200','60.0%','2,700 – 2,750','样本不足']) assert.ok(dialog.includes(text));
+for (const text of ['完整至 2026-11-20','还差 1,200','60.0%','2,700 – 2,750','样本不足']) assert.ok(dialog.includes(text));
 assert.doesNotMatch(dialog, /达标概率|NaN|Infinity/);
 assert.match(dialog, /计划量达成/);
 await click('result-filter','forecast');
@@ -268,7 +268,7 @@ assert.equal(progressCells().projection, undefined);
 detail.result.groups[0].plan_difficulty = {...difficulty, cutoff:null, latest:'2026-11-20', locked:null,
   attainment:null, gap:null, required_daily:null, avg7:0, avg28:null, projection:[], reason:'缺少月初日量', history:null};
 await page.load();
-assert.deepEqual(progressCells(), {locked:'最新日量 2026-11-20 24:00 —', remaining_days:'10 天', avg7:'0 台/天'});
+assert.deepEqual(progressCells(), {locked:'最新日量 2026-11-20 —', remaining_days:'10 天', avg7:'0 台/天'});
 assert.match(markup, /缺少月初日量/);
 await change('result-month','2027-01');
 assert.doesNotMatch(markup, /2027-01/);
@@ -582,6 +582,7 @@ for (const key of ['official_forecast_bias','rep_forecast_bias']) detail.formula
 const historic = detail.result.groups[0];
 historic.opening = {cutoff:'2026-10-31 24:00',snapshot_id:10,values:{sop_plan:3000,demand_plan:2100,rep_forecast:2000}};
 historic.plan_difficulty = {...difficulty,plan_cutoff:historic.opening.cutoff,remaining_days:0,cutoff:'2026-11-30',lag_days:0};
+historic.plan_difficulty.lock_file_updated_at = '2026-12-01T18:03:27+08:00';
 historic.values.demand_plan = 2222;
 historic.values.rep_forecast = 3333;
 historic.forecast_basis = {official_forecast_bias:{forecast:2100,locked_orders:1800},rep_forecast_bias:{forecast:2000,locked_orders:1800}};
@@ -601,7 +602,10 @@ assert.match(dialog,/2026-10-31 24:00.*自动快照 #10/);
 await click('result-filter','forecast');
 assert.match(markup, /上月末 24:00 冻结预测.*预测冻结 2026-11-30 24:00.*本月未结.*>2100<.*>2000<.*>300</);
 await click('cell', '0:official_forecast_bias');
-assert.match(dialog, /上月末冻结时点 2026-10-31 24:00.*锁单截至 2026-11-30 24:00/);
+assert.match(dialog, /上月末冻结时点 2026-10-31 24:00.*锁单完整至 2026-11-30.*锁单源文件更新于 2026-12-01 18:03/);
+assert.doesNotMatch(dialog, /2026-11-30 24:00/);
+await click('cell', '0:locked_orders');
+assert.match(dialog, /完整至 2026-11-30.*锁单源文件更新于 2026-12-01 18:03/);
 assert.doesNotMatch(markup,/2027-01|>2222<|>3333<|月前周报/);
 await click('result-filter','change');
 assert.match(markup, /2027-01.*>912</);
@@ -617,18 +621,18 @@ assert.equal(occurrences('取数时正式 SOP − 计委结论'), 1);
 assert.doesNotMatch(markup, /rec-tag|<small class="rec-basis"/);
 await click('result-filter','forecast');
 assert.match(markup, /<dt>要货计划、计划代表预测销量<\/dt><dd>各业务月开始前的自动快照/);
-for (const note of ['上月末 24:00 冻结预测 − 月结锁单量', '本月未结', '缺少月初快照', '锁单截至 2026-11-30']) {
+for (const note of ['上月末 24:00 冻结预测 − 月结锁单量', '本月未结', '缺少月初快照', '锁单完整至 2026-11-30']) {
   assert.equal(occurrences(note), 1, note);
 }
 await click('result-filter','difficulty');
 assert.equal(occurrences('累计锁单 ÷ 上月末 24:00 冻结计划量'), 1);
-assert.equal(occurrences('截至 2026-11-30'), 1);
+assert.equal(occurrences('完整至 2026-11-30'), 1);
 assert.equal(occurrences('滞后 3 天'), 1);
 another.plan_difficulty = {...historic.plan_difficulty, cutoff:'2026-11-29'};
 await page.load();
-assert.doesNotMatch(markup, /锁单截至 2026-11-(29|30)/);
-assert.match(markup, /class="rec-lock-date">截至 2026-11-30 24:00</);
-assert.match(markup, /class="rec-lock-date">截至 2026-11-29 24:00</);
+assert.doesNotMatch(markup, /锁单完整至 2026-11-(29|30)/);
+assert.match(markup, /class="rec-lock-date">完整至 2026-11-30</);
+assert.match(markup, /class="rec-lock-date">完整至 2026-11-29</);
 for (const tab of ['change','difficulty','forecast','supply']) {
   await click('result-filter',tab);
   assert.equal(occurrences('本次取数 2026-12-02 08:15:30（北京时间）'), 1);
