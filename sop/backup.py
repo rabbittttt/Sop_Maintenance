@@ -35,7 +35,8 @@ class SnapshotBackup:
         if kind not in {"daily", "sunday", "manual", "backfill"}:
             raise ValidationError("快照类型无效，无法生成 Excel 备份。")
         snapshot_id = int(snapshot["id"])
-        return self.directory / business_date[:7] / f"SOP快照_{business_date}_{kind}_{snapshot_id:06d}.xlsx"
+        suffix = f"_修订{int(snapshot['plan_revision'])}" if snapshot.get("plan_revision") else ""
+        return self.directory / business_date[:7] / f"SOP快照_{business_date}_{kind}_{snapshot_id:06d}{suffix}.xlsx"
 
     @staticmethod
     def valid_workbook(path):

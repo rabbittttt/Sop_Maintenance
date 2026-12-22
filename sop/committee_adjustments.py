@@ -9,6 +9,7 @@ from .plan_scope import effective_products, plan_total
 from .receipt_actuals import actuals, confirmed_quantity
 from .reconcile_baseline import _restore_legacy_receipts
 from .reconcile_committee import _frozen_values
+from . import dated_plans
 from .snapshot_plans import snapshot_catalog
 from .source_rules import MergeRuleError, _generations, normalize_generation
 from .store import TZ, stamp
@@ -122,12 +123,13 @@ def _baseline(store, day, cutoff):
     # A prior business day's automatic 24:00 freeze excludes midnight writes.
     with store.lock:
         row = store.db.execute("""
-            SELECT id, business_date, cutoff_at, created_at, payload FROM snapshots
+            SELECT id, kind, business_date, cutoff_at, created_at, payload FROM snapshots
             WHERE kind!='backfill' AND business_date < ? AND created_at <= ? AND substr(created_at,1,10) <= ?
             ORDER BY cutoff_at DESC, id DESC LIMIT 1""", (day, cutoff, day)).fetchone()
-    if not row:
-        return None, None
-    payload = json.loads(row["payload"])
+        if not row:
+            return None, None
+        payload = json.loads(row["payload"])
+        dated_plans.project(store.db, dict(row), payload, cutoff=cutoff)
     try:
         frozen = _FrozenPlans(snapshot_catalog(payload), payload["plans"])
     except MergeRuleError:

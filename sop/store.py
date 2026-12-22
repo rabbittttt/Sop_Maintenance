@@ -12,6 +12,7 @@ from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
+from . import dated_plans
 from .snapshot_plans import compare_plans, freeze_summary_plans
 from .brand import brand_order_key
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan, effective_products, plan_total
@@ -163,6 +164,7 @@ class SOPStore:
         self.clock = clock
         self.lock = threading.RLock()
         self.catalog_operation_details = {}
+        self.snapshot_plan_counts = {}
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(self.db_path), check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -182,6 +184,7 @@ class SOPStore:
         from .weekly_maintenance import create_schema as create_weekly_schema
 
         create_schema(self.db)
+        dated_plans.create_schema(self.db)
         create_demand_schema(self.db)
         create_user_view_schema(self.db)
         create_weekly_schema(self.db)
@@ -1349,7 +1352,10 @@ class SOPStore:
     def snapshots(self):
         with self.lock:
             self.ensure_daily_snapshots()
-            return {"items": [dict(row) for row in self.db.execute("SELECT id,business_date,cutoff_at,created_at,kind,label,plan_count FROM snapshots ORDER BY cutoff_at DESC,id DESC")]}
+            items = [dict(row) for row in self.db.execute("""SELECT id,business_date,cutoff_at,created_at,kind,label,plan_count
+                                                             FROM snapshots ORDER BY cutoff_at DESC,id DESC""")]
+            dated_plans.annotate(self, items)
+            return {"items": items}
 
     def snapshot_summary(self):
         items = self.snapshots()["items"]
@@ -1369,6 +1375,7 @@ class SOPStore:
             payload = json.loads(item.pop("payload"))
             if "shipments" in payload:
                 payload["receipts"] = payload.pop("shipments")
+            dated_plans.project(self.db, item, payload)
             item.pop("auto_key", None)
             return {"snapshot": item, **payload}
 

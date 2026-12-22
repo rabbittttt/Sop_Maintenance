@@ -4,7 +4,7 @@ import json
 import re
 import uuid
 
-from . import committee
+from . import committee, dated_plans
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan
 from .receipt_actuals import confirmed_quantity, receipt_indexes
 
@@ -257,6 +257,14 @@ def save_grid_batch(store, body, *, can_manage_models=True):
             store._check_model_catalog(model_baseline)
             prepared, _, _, _ = store._changes({"changes": ordinary, "owner": owner, "reason": reason, "notes": notes},
                                                "plan", products=catalog, allow_empty=True, correcting_receipts=bool(receipt_month))
+            dated = []
+            if decision:
+                frozen_sales = store._catalog_sales(store._read_source_sales())
+                if frozen_sales["generation_view"]["signature"] != view["signature"]:
+                    raise ValidationError("共享规则正在变化，请重新加载表格后重试。")
+                if decision["meeting_date"]:
+                    prepared, dated = dated_plans.split(store, prepared, committee._model_groups(frozen_sales),
+                                                       decision["meeting_date"], recorded_at)
             saved = store._apply_changes(prepared, "plan", owner, reason, notes, operation_id=operation_id,
                                          historical_receipt_correction=receipt_month)
             if created or updated or deletions:
@@ -268,12 +276,12 @@ def save_grid_batch(store, body, *, can_manage_models=True):
             if deletions:
                 result["deleted_model_count"] = len(deletions)
             if decision:
-                # Reproject newly saved catalog rows without starting a nested catalog transaction.
-                frozen_sales = store._catalog_sales(store._read_source_sales())
-                if frozen_sales["generation_view"]["signature"] != view["signature"]:
-                    raise ValidationError("共享规则正在变化，请重新加载表格后重试。")
+                inputs = dated_plans.decision_inputs(store, decision, dated, recorded_at)
                 result["committee"] = committee.capture(store, decision, sales, frozen_sales, owner, recorded_at,
-                                                        operation_id=operation_id)
+                                                        operation_id=operation_id, historical_plans=inputs)
+                if dated:
+                    dated_plans.record(store.db, result["committee"], dated)
+                    result["historical_count"] = len(ordinary) - len(saved)
             store.db.execute("INSERT INTO grid_batch_requests(request_id,digest,result,created_at) VALUES (?,?,?,?)",
                              (request_id, digest, json.dumps(result, ensure_ascii=False), recorded_at))
             store.db.execute("COMMIT")

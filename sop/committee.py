@@ -62,7 +62,9 @@ def revision(store):
     values = store.db.execute("""SELECT
         (SELECT COALESCE(MAX(id), 0) FROM events WHERE entity='plan'),
         (SELECT COALESCE(MAX(id), 0) FROM catalog_versions),
-        (SELECT COALESCE(MAX(id), 0) FROM settings_versions)""").fetchone()
+        (SELECT COALESCE(MAX(id), 0) FROM settings_versions),
+        (SELECT COALESCE(MAX(id), 0) FROM committee_decisions),
+        (SELECT COALESCE(MAX(id), 0) FROM committee_meeting_dates)""").fetchone()
     return ":".join([store.clock().astimezone(TZ).strftime("%Y-%m"), *map(str, values)])
 
 

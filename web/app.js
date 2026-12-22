@@ -689,7 +689,17 @@ async function saveGrid(){
       if(!brandIncluded(addedBrand,showWenjie,showShangjie))setOptionalBrandVisibility(addedBrand,true);
     }
     try{localStorage.setItem('sop-owner',owner);}catch{/* Business save already succeeded; storage failure must not trigger a retry. */}
-    await load();toast(`已保存计划${result.saved_count||0}项，新增${result.created_count||0}行${payload.model_deletions?.length?'，删除'+payload.model_deletions.length+'个车型':''}${result.committee?' · '+committeeLevels[result.committee.level]+'已留存':''}`);
+    await load();
+    const summary=[];
+    if(result.saved_count)summary.push(`已保存计划${result.saved_count}项`);
+    if(result.historical_count){
+      summary.push(`已补录历史计划${result.historical_count}项`);
+      if(!result.saved_count)summary.push('当前计划量未变');
+    }
+    if(result.created_count)summary.push(`新增${result.created_count}行`);
+    if(payload.model_deletions?.length)summary.push(`删除${payload.model_deletions.length}个车型`);
+    if(result.committee)summary.push(committeeLevels[result.committee.level]+'已留存');
+    toast(summary.join(' · ')||'已保存');
   }catch(error){if(!gridDraft){toast('已保存，页面刷新失败，请点击刷新数据',true);return;}gridDraft.saving=false;gridDraft.uncertain=!error.definite;gridDraft.error=error.message+(error.definite?'；修改仍保留，可取消后刷新核对。':'；保存结果尚未确认，请重试原请求，避免重复新增。');if(error.definite)gridDraft.request=null;gridRender();}
 }
 const committeeKey = (level,modelKey,month) => JSON.stringify([level,modelKey,month]);

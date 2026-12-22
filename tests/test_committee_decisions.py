@@ -88,6 +88,122 @@ class CommitteeDecisionsTest(unittest.TestCase):
         return {(row["level"], row["model_key"], row["month"]): row["sop"]
                 for row in self.store.state()["committee"]["amounts"]}
 
+    def dated(self, day, changes, **fields):
+        body = self.confirm(period=day[:7], changes=changes, **fields)
+        body["committee"]["meeting_date"] = day
+        return self.store.save_grid_batch(body)
+
+    def daily(self, day):
+        snapshot = self.store.db.execute("SELECT id FROM snapshots WHERE business_date=? AND kind IN ('daily','sunday')",
+                                         (day,)).fetchone()
+        return self.store.get_snapshot(snapshot["id"])
+
+    def daily_plan(self, day, pid="s9", month=None):
+        return next((r["sop"] for r in self.daily(day)["plans"]
+                     if r["product_id"] == pid and r["month"] == (month or self.target)), None)
+
+    def test_late_decision_only_changes_the_gap_before_the_next_save(self):
+        self.now = datetime(2026, 12, 15, 12, tzinfo=TZ)
+        manual = self.store.manual_snapshot()
+        self.now = datetime(2026, 12, 20, 12, tzinfo=TZ)
+        self.store.save_grid_batch(self.body(changes=[self.edit("s9", 500)]))
+        self.now = datetime(2026, 12, 25, 12, tzinfo=TZ)
+        self.store.ensure_daily_snapshots()
+        raw = self.store.db.execute("SELECT payload FROM snapshots WHERE business_date='2026-12-10'").fetchone()[0]
+        live = self.store.history("s9", self.target)["items"]
+        request = self.confirm(period=self.target, scope="models", models=[self.s9], end_month=self.target,
+                               changes=[self.edit("s9", 400)])
+        request["committee"]["meeting_date"] = "2026-12-10"
+        result = self.store.save_grid_batch(request)
+        self.assertEqual(self.saved_plan("s9"), 500)
+        self.assertEqual(self.store.history("s9", self.target)["items"], live)
+        self.assertEqual(self.amounts()[(1, self.s9, self.target)], 400)
+        self.assertEqual(self.store.save_grid_batch(request), result)
+        self.assertEqual(result["historical_count"], 1)
+        self.assertEqual([self.daily_plan(f"2026-12-{n:02d}") for n in range(9, 22)], [75] + [400]*10 + [500]*2)
+        self.assertEqual(self.store.db.execute("SELECT payload FROM snapshots WHERE business_date='2026-12-10'").fetchone()[0], raw)
+        self.assertEqual(self.store.get_snapshot(manual["snapshot"]["id"])["plans"], manual["plans"])
+        self.assertEqual(self.daily("2026-12-10")["snapshot"]["plan_revision"], result["committee"]["id"])
+        self.assertNotIn("plan_revision", self.daily("2026-12-20")["snapshot"])
+
+    def test_effective_order_is_per_model_and_month_and_survives_reopening(self):
+        self.now = datetime(2026, 12, 20, 8, tzinfo=TZ)
+        self.store.save_grid_batch(self.body(changes=[self.edit("s9", 500)]))
+        self.now = datetime(2026, 12, 26, 8, tzinfo=TZ)
+        result = self.dated("2026-12-10", [self.edit("s9", 400), self.edit("r7-pro", 101),
+                                          self.edit("s9", 201, self.next_target)])
+        self.assertEqual((result["saved_count"], result["historical_count"]), (2, 1))
+        self.assertEqual((self.saved_plan("s9"), self.saved_plan("r7-pro")), (500, 101))
+        self.assertEqual(self.daily_plan("2026-12-20", "s9", self.next_target), 201)
+        self.dated("2026-12-15", [self.edit("s9", 0), self.edit("r7-pro", 102)])
+        self.dated("2026-12-12", [self.edit("s9", 410), self.edit("r7-pro", 130)])
+        self.store.close()
+        self.store = SOPStore(self.db_path, self.source, lambda: self.now)
+        self.assertEqual((self.saved_plan("s9"), self.saved_plan("r7-pro")), (500, 102))
+        days = ("10", "12", "14", "15", "19", "20", "25")
+        self.assertEqual([self.daily_plan("2026-12-" + n) for n in days], [400, 410, 410, 0, 0, 500, 500])
+        self.assertEqual([self.daily_plan("2026-12-" + n, "r7-pro") for n in days], [101, 130, 130, 102, 102, 102, 102])
+
+    def test_prior_month_cannot_mask_newer_versions_with_a_new_model_total(self):
+        self.now = datetime(2026, 12, 5, 12, tzinfo=TZ)
+        self.store.save_grid_batch(self.body(changes=[self.edit("r7-pro", 120)]))
+        self.now = datetime(2026, 12, 8, 12, tzinfo=TZ)
+        result = self.dated("2026-11-26", [], scope="models", models=[self.older_r7], entries=[{
+            "brand": "智界", "model": "R7 2026款", "plan_level": "model", "client_id": "total",
+            "plans": [{"month": self.target, "sop": 300}]}])
+        pid = result["entry_ids"]["total"]
+        self.assertEqual(result["saved_count"], 0)
+        self.assertEqual(self.amounts()[(1, self.older_r7, self.target)], 300)
+        self.assertEqual(self.daily_plan("2026-11-26", pid), 300)
+        revised = self.daily("2026-11-30")
+        self.assertIn(pid, {p["id"] for p in revised["products"]})
+        listing = next(s for s in self.store.snapshots()["items"] if s["id"] == revised["snapshot"]["id"])
+        self.assertEqual(listing["plan_count"], len(revised["plans"]))
+        self.assertIsNone(self.daily_plan("2026-12-05", pid))
+        self.assertIsNone(self.store.db.execute("SELECT sop FROM plans WHERE product_id=?", (pid,)).fetchone())
+
+    def test_late_version_uses_its_days_siblings_and_preserves_an_unchanged_confirmation(self):
+        self.now = datetime(2026, 12, 18, 12, tzinfo=TZ)
+        self.store.save_grid_batch(self.body(changes=[self.edit("r7-max", 90)]))
+        self.now = datetime(2026, 12, 20, 12, tzinfo=TZ)
+        self.dated("2026-12-20", [], scope="models", models=[self.s9], end_month=self.target)
+        self.now = datetime(2026, 12, 25, 12, tzinfo=TZ)
+        stale = self.confirm(changes=[self.edit("s9", 222)])
+        stale["committee"]["meeting_date"] = "2026-12-10"
+        result = self.dated("2026-12-10", [self.edit("s9", 400), self.edit("r7-pro", 100)])
+        self.assertEqual(result["historical_count"], 2)
+        self.assertEqual((self.saved_plan("s9"), self.saved_plan("r7-pro")), (75, 80))
+        self.assertEqual((self.daily_plan("2026-12-19"), self.daily_plan("2026-12-20")), (400, 75))
+        self.assertEqual(self.daily_plan("2026-12-17", "r7-pro"), 100)
+        self.assertEqual(self.daily_plan("2026-12-18", "r7-pro"), 80)
+        self.assertEqual(self.amounts()[(1, self.older_r7, self.target)], 120)
+        self.assertEqual(self.amounts()[(1, self.s9, self.target)], 75)
+        with self.assertRaises(ConflictError):
+            self.store.save_grid_batch(stale)
+
+    def test_dated_edit_keeps_the_original_excel_and_revises_the_affected_export(self):
+        import zipfile
+        from sop.backup import SnapshotBackup
+        from tests.test_snapshot_backup import fixture_writer
+
+        self.now = datetime(2026, 12, 20, 12, tzinfo=TZ)
+        self.store.save_grid_batch(self.body(changes=[self.edit("s9", 500)]))
+        self.now = datetime(2026, 12, 25, 12, tzinfo=TZ)
+        self.store.ensure_daily_snapshots()
+        original = self.daily("2026-12-13")["snapshot"]
+        backup = SnapshotBackup(self.store, writer=fixture_writer)
+        old = Path(backup.ensure(original["id"])["path"])
+        contents = old.read_bytes()
+        self.dated("2026-12-10", [self.edit("s9", 400)])
+        listing = next(s for s in self.store.snapshots()["items"] if s["id"] == original["id"])
+        new = Path(backup.ensure(original["id"])["path"])
+        self.assertEqual(backup.path_for(listing), new)
+        self.assertNotEqual(old, new)
+        self.assertEqual(old.read_bytes(), contents)
+        with zipfile.ZipFile(new) as archive:
+            frozen = json.loads(archive.read("test_payload.json"))
+        self.assertEqual(next(r["sop"] for r in frozen["plans"] if r["product_id"] == "s9"), 400)
+
     def test_backfill_from_original_brand_save_ignores_later_edits(self):
         from sop.committee_backfill import preview, confirm
         from sop.operations import list_operations

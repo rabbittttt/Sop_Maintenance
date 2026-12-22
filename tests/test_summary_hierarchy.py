@@ -184,25 +184,28 @@ class SummaryHierarchyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "共享规则"):
             self.store.save_grid_batch(self.body(catalog_changes=[{"id": parent["id"], "revision": parent["revision"], "model": "改名"}]))
 
-    def test_adjustments_keep_frozen_parent_and_member_lock_totals_separate(self):
-        data = json.loads(self.source.read_text(encoding="utf-8"))
-        for row in data["model_sales"]:
-            row["complete"] = True
-        self.source.write_text(json.dumps(data), encoding="utf-8")
+    def test_late_decision_keeps_frozen_parent_and_member_receipts_separate(self):
         self.save("old", 10)
         self.save("new", 20)
         self.store.manual_snapshot("before")
-        self.current = self.current.replace(day=29)
-        self.save(self.parent()["id"], 50)
-        self.store.save_grid_batch(self.body(committee={
+        self.current = self.current.replace(day=30)
+        pid = self.parent()["id"]
+        self.store.save_grid_batch(self.body(changes=[
+            {"product_id": pid, "month": "2026-10", "sop": 50, "revision": 0}], committee={
             "level": 1, "period": "2026-10", "scope": "all", "meeting_date": "2026-10-29",
             "start_month": "2026-10", "end_month": "2026-10",
             "base_revision": self.store.state()["committee"]["base_revision"]}))
+        snapshot = next(s for s in self.store.snapshots()["items"] if s["business_date"] == "2026-10-29")
+        plans = self.store.get_snapshot(snapshot["id"])["plans"]
+        self.assertEqual(next(p["sop"] for p in plans if p["product_id"] == pid), 50)
         self.current = datetime(2026, 11, 2, 12, tzinfo=TZ)
+        self.store.save_receipts({"owner": "actual", "changes": [
+            {"product_id": product, "month": "2026-10", "quantity": value, "status": "settled", "revision": 0}
+            for product, value in (("old", 10), ("new", 20))]})
         report = adjustment_report(self.store)
         parent, = [r for r in report["series"] if r["scope"] == "summary"]
-        self.assertEqual((parent["initial"], parent["final"], parent["locked"], parent["net"]), (30, 50, 30, -20))
-        self.assertEqual(sorted(r["locked"] for r in report["series"] if r["scope"] == "member"), [10, 20])
+        self.assertEqual((parent["initial"], parent["final"], parent["receipt"], parent["net"]), (30, 50, 30, -20))
+        self.assertEqual(sorted(r["receipt"] for r in report["series"] if r["scope"] == "member"), [10, 20])
         self.assertEqual({r["scope"]: r["samples"] for r in report["summary"]}, {"summary": 1, "member": 2})
 
     def test_matching_uses_frozen_parent_override_without_double_counting_members(self):
