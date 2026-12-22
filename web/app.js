@@ -1170,7 +1170,8 @@ function planning() {
   const actions = gridDraft
     ? button(gridDraft.saving?'正在保存…':gridDraft.uncertain?'重试确认保存':'保存修改','grid-save','primary small',gridDraft.saving?'disabled':'')
       + button('取消','grid-cancel','small',gridLocked()?'disabled':'')
-    : button(`${planToolIcon('edit')}维护`,'bulk-plan','primary small');
+    : (state.weekly_maintenance ? weeklyProgress(state.weekly_maintenance) : '')
+      + button(`${planToolIcon('edit')}维护`,'bulk-plan','primary small');
   const secondary = gridDraft ? '' :
       button(`${planToolIcon('import')}导入`,'import-plan','small')
       + button(`${planToolIcon('export')}导出`,'export-plan','small')
@@ -1180,7 +1181,6 @@ function planning() {
   if (tools) tools.innerHTML = `
     <label class="field inline-field year-field">周期<select id="range-filter">${opt('rolling','M+6（滚动12个月）',range)}${opt('annual','全年',range)}</select></label>${rolling?'':`<label class="field inline-field year-field">年份<select id="year-filter">${years.map(y=>opt(y,`${y}年`,planYear)).join('')}</select></label>`}
     <button type="button" class="button" popovertarget="plan-options"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>视图设置</button>
-    ${!gridDraft&&state.weekly_maintenance?weeklyProgress(state.weekly_maintenance):''}
     ${secondary ? `<div class="toolbar plan-actions">${secondary}</div>` : ''}`;
   if (options) options.innerHTML = `${viewControls()}<div class="toolbar display-toggles">${committeeToggles}<span class="plan-toggle-group" role="group" aria-label="显示"><span class="toggle-label">显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开"><span class="toggle-label">展开</span>${expansionButtons.join('')}</span></div>`;
   $('#app').innerHTML=`${pageHeading('planning')}

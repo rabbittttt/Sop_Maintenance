@@ -1,6 +1,6 @@
 function weeklyProgress(week) {
   const count=week.items.filter(item=>item.action!=='pending').length;
-  return button(`本周维护 <span>${count}/${week.items.length}</span>`,'weekly-open','small weekly-progress');
+  return button(`本周进度 <span>${count}/${week.items.length}</span>`,'weekly-open','small weekly-progress');
 }
 
 function weeklyNotice(week) {
@@ -9,7 +9,7 @@ function weeklyNotice(week) {
   const names=brands.map(esc).join('、');
   const deadline=week.due?'':'<span class="nowrap">（周五 15:00 截止）</span>';
   return `<div class="weekly-notice${week.due?'':' upcoming'}" role="status" aria-atomic="true"><span><strong>${names}</strong>计划代表本周未维护${deadline}</span>
-    ${gridDraft?'':button('本周维护','weekly-open','small')}</div>`;
+    ${gridDraft?'':button('本周进度','weekly-open','small')}</div>`;
 }
 
 function showWeeklyMaintenance() {
@@ -26,7 +26,7 @@ function showWeeklyMaintenance() {
     </div>`;
   }).join('');
   openDialog(`<section id="weekly-maintenance" data-week="${esc(week.week_start)}">
-    <h2>本周维护</h2><div class="muted">${esc(week.week_start)} 当周 · ${esc(week.friday.slice(5))} 周五 15:00 截止</div>
+    <h2>本周进度</h2><div class="muted">${esc(week.week_start)} 当周 · ${esc(week.friday.slice(5))} 周五 15:00 截止</div>
     ${hasTrustedOperator()?'':`<label class="field">维护人<input id="weekly-owner" value="${esc(owner)}" maxlength="100" required></label>`}
     <div class="weekly-rows">${rows}</div><div class="inline-error" role="alert"></div>
   </section>`);

@@ -798,6 +798,29 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet:not(.grid-editing) .plan-table .generation-member-row.version-row .sticky-name { padding-left: 60px; }
 
 .weekly-progress span { color: var(--primary); font-variant-numeric: tabular-nums; }
+@media (max-width: 800px) {
+  .header-actions:has(.weekly-progress) .scope-filters > label { flex: none; }
+  #primary-actions:has(.weekly-progress) { gap: 4px; }
+  #primary-actions .button.weekly-progress {
+    flex-direction: column; gap: 0; padding: 1px 5px;
+    font-size: var(--type-note); line-height: 1.25;
+  }
+  .weekly-progress + .button .plan-tool-icon { display: none; }
+}
+@media (max-width: 640px) {
+  .app-header:has(.weekly-progress) .app-brand > strong { display: none; }
+  .app-header:has(.weekly-progress) .app-brand > .app-icon { display: block; }
+}
+@media (max-width: 480px) {
+  #primary-actions .button.small.weekly-progress { padding-inline: 4px; }
+  .header-actions:has(.weekly-progress) .scope-open { display: none; }
+}
+@media (max-width: 385px) {
+  .app-header:has(.weekly-progress) .app-brand { display: none; }
+  .header-actions:has(.weekly-progress) { grid-column: 1 / -1; }
+  .header-actions:has(.weekly-progress) .scope-filters select { width: 78px; font-size: var(--type-note); }
+  .header-actions:has(.weekly-progress) #scope-model-search { font-size: var(--type-note); padding-inline: 2px; }
+}
 .weekly-notice {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 6px 12px; margin-bottom: 10px; border-radius: var(--radius-control);
