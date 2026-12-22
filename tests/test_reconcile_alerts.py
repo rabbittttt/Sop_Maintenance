@@ -45,7 +45,7 @@ class PlanningAlertsTest(unittest.TestCase):
         result = reconcile([record("s","sop_plan",100,as_of="2026-11-20"),
                             record("d","demand_plan",100,as_of="2026-10-19")])
         g = result["groups"][0]
-        g["opening"] = {"values":{}, "reason":"缺少月初快照"}
+        g["opening"] = {"values":{}, "reason":"缺少月初快照", "cutoff":"2026-10-31 24:00"}
         target = {"id":g["target_id"], "level":"model", "active_months":["2026-11"]}
         def run():
             add_planning_alerts(result, DEFAULT_ALERT_THRESHOLDS, "2026-11", targets=[target], today="2026-11-23")
@@ -54,11 +54,12 @@ class PlanningAlertsTest(unittest.TestCase):
         self.assertEqual({i["type"] for i in checks}, {"source_date_gap","missing_data"})
         self.assertEqual(len({i["id"] for i in checks}), len(checks))
         self.assertEqual({i["view"] for i in checks if i["category"] == "missing"}, {"change","difficulty","forecast","supply"})
-        self.assertEqual([i["view"] for i in checks if "缺少月初快照" in i["detail"]], ["forecast"])
+        self.assertEqual([i["view"] for i in checks if i["title"] == "缺少月初快照"], ["forecast"])
         missing = {i["view"]: i for i in checks if i["type"] == "missing_data"}
         self.assertEqual(missing["change"]["title"], "缺少计划代表预测销量")
-        self.assertEqual(missing["forecast"]["title"], "缺少要货计划、计划代表预测销量的冻结值")
-        self.assertEqual(missing["forecast"]["missing_metrics"], ["demand_plan", "rep_forecast"])
+        self.assertIn("2026-10-31 24:00", missing["forecast"]["detail"])
+        self.assertIn("无法核对当时的要货计划、计划代表预测销量", missing["forecast"]["detail"])
+        self.assertEqual(missing["forecast"]["missing_metrics"], [])
         self.assertEqual(missing["difficulty"]["title"], "缺少交车锁单量（完整日）")
         self.assertEqual(missing["difficulty"]["missing_metrics"], ["locked_orders"])
         target["active_months"] = []
@@ -78,7 +79,7 @@ class PlanningAlertsTest(unittest.TestCase):
             self.assertEqual(len(issues), len({i["view"] for i in issues}))
             return {i["view"]:i for i in issues}
         self.assertEqual(warnings()["change"]["title"], "缺少代表预估量")
-        self.assertEqual(warnings()["forecast"]["title"], "缺少代表预估量的冻结值")
+        self.assertEqual(warnings()["forecast"]["title"], "月初快照未记录代表预估量")
         self.assertNotIn("difficulty", warnings())
         group["conflicts"].append("rep_forecast")
         group["opening"]["missing"] = {"rep_forecast":"冻结明细不完整"}
@@ -88,10 +89,34 @@ class PlanningAlertsTest(unittest.TestCase):
         group, = result["groups"]
         group.update(opening={"reason":"缺少月初快照", "values":{}}, plan_difficulty={"plan":None, "locked":None})
         past = warnings("2026-12")
-        self.assertEqual(past["forecast"]["missing_metrics"], ["rep_forecast"])
+        self.assertEqual(past["forecast"]["title"], "缺少月初快照")
+        self.assertIn("代表预估量", past["forecast"]["detail"])
+        self.assertNotIn("要货计划", past["forecast"]["detail"])
+        self.assertEqual(past["forecast"]["missing_metrics"], [])
         self.assertEqual(past["difficulty"]["title"], "缺少SOP计划量、月结交车锁单量")
         self.assertEqual(past["difficulty"]["missing_metrics"], ["sop_plan", "locked_orders"])
         self.assertIn("月结锁单未确认", past["difficulty"]["detail"])
+
+    def test_forecast_alert_distinguishes_late_values_from_missing_snapshot_entries(self):
+        result = reconcile([record("d", "demand_plan", 100), record("r", "rep_forecast", 80)])
+        group, = result["groups"]
+        target = {"id":group["target_id"], "level":"model"}
+        opening = group["opening"] = {"snapshot_id":7, "cutoff":"2026-10-31 24:00", "values":{},
+                                      "missing":{"rep_forecast":"晚于冻结时点"}}
+        def alerts():
+            add_planning_alerts(result, DEFAULT_ALERT_THRESHOLDS, "2026-11", targets=[target])
+            return [i for i in result["issues"] if i.get("type") == "missing_data" and i["view"] == "forecast"]
+
+        mixed, = alerts()
+        self.assertEqual(mixed["title"], "月初快照未记录要货计划。计划代表预测销量的资料日期晚于冻结时点")
+        self.assertEqual(mixed["missing_metrics"], ["demand_plan"])
+        opening["values"]["demand_plan"] = 0
+        late, = alerts()
+        self.assertEqual(late["title"], "计划代表预测销量的资料日期晚于冻结时点")
+        self.assertEqual(late["missing_metrics"], [])
+        self.assertEqual(late["id"], mixed["id"])
+        opening["values"]["rep_forecast"] = 0
+        self.assertFalse(alerts())
 
     def test_supply_missing_by_month_and_scope_without_turning_zero_into_missing(self):
         def missing(*rows, period="2026-11", comparison_only=False):

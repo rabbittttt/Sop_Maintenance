@@ -89,9 +89,24 @@ class ManualReportTest(unittest.TestCase):
         db.execute("UPDATE reconcile_manual_results SET payload=? WHERE id=?", (payload,key))
         saved = self.service.manual(key)
         self.assertEqual([i["title"] for i in saved["result"]["issues"]],
-                         ["缺少计划代表预测销量的冻结值", "缺少SOP 计划、代表预测"])
+                         ["缺少月初快照", "缺少SOP 计划、代表预测"])
+        self.assertIn("计划代表预测销量", saved["result"]["issues"][0]["detail"])
+        self.assertNotIn("要货计划", saved["result"]["issues"][0]["detail"])
         self.assertEqual(saved["result"]["groups"], report["result"]["groups"])
         self.assertEqual(db.execute("SELECT payload FROM reconcile_manual_results WHERE id=?", (key,)).fetchone()[0], payload)
+
+        issue = report["result"]["issues"][0]
+        issue.update(title="缺少计划代表预测销量的冻结值", missing_metrics=["rep_forecast"])
+        for opening, expected in [
+                ({"reason":"缺少月初快照"}, "缺少月初快照"),
+                ({"snapshot_id":9, "values":{}}, "月初快照未记录计划代表预测销量"),
+                ({"snapshot_id":9, "missing":{"rep_forecast":"晚于冻结时点"}}, "计划代表预测销量的资料日期晚于冻结时点")]:
+            group["opening"] = opening
+            issue["detail"] = opening.get("reason", "计划代表预测销量 · 未留存冻结值") + "。"
+            payload = json.dumps(report)
+            db.execute("UPDATE reconcile_manual_results SET payload=? WHERE id=?", (payload,key))
+            self.assertEqual(self.service.manual(key)["result"]["issues"][0]["title"], expected)
+            self.assertEqual(db.execute("SELECT payload FROM reconcile_manual_results WHERE id=?", (key,)).fetchone()[0], payload)
 
     def test_duplicate_concurrent_requests_across_connections(self):
         second = self.connect()

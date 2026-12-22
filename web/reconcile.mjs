@@ -363,11 +363,13 @@ export function createReconcilePage({
           [...lines].map(line => '<small>' + esc(line) + '</small>').join('') + '</li>';
       });
     }
+    const openingNote = (group, key) => group.opening?.reason || group.opening?.missing?.[key] ||
+      (group.opening?.snapshot_id ? '快照未记录' : '未留存快照信息');
     const forecastNote = (group, key) => {
       const basis = group.forecast_basis?.[key];
       if (group.opening) {
         if (group.period === comparisonMonth() && !isMonthly()) return '本月未结';
-        if (basis?.forecast == null) return group.opening.reason || '缺少冻结预测';
+        if (basis?.forecast == null) return openingNote(group, key === 'official_forecast_bias' ? 'demand_plan' : 'rep_forecast');
         if (basis.locked_orders == null) return '月末锁单未确认';
         return '冻结预测 ' + fmt(basis.forecast) + ' 台 − 月结锁单 ' + fmt(basis.locked_orders) + ' 台';
       }
@@ -394,8 +396,7 @@ export function createReconcilePage({
       if (frozen && key !== 'locked_orders') {
         defs.push({key, label:labels[key], opening:true, basis:'各业务月开始前的自动快照，月内修订不替换冻结值',
           value:group => group.opening?.values?.[key],
-          note:group => group.opening?.values?.[key] != null ? '' :
-            group.opening?.reason || group.opening?.missing?.[key] || '未留存冻结值'});
+          note:group => group.opening?.values?.[key] != null ? '' : openingNote(group, key)});
         continue;
       }
       if (frozen && key === 'locked_orders') {
@@ -495,7 +496,9 @@ export function createReconcilePage({
           share(opening);
           if (column.every(group => forecasts.every(line => line.value(group) == null))) share(forecasts);
         }
-        columnNotes.set(period, {notes, sharedLag});
+        const headings = [...notes].filter(note => !column.every(group =>
+          byGroup.get(group.key)?.some(issue => issue.title === note)));
+        columnNotes.set(period, {notes, headings, sharedLag});
       }
     }
     function valueCell(def, index, blockLabel, period) {
@@ -514,7 +517,7 @@ export function createReconcilePage({
           (notes?.has(summary) ? '—' : esc(summary)) + '</button></td>';
       }
       const badge = def.badge?.(group) || '', note = def.note?.(group) || '';
-      const inlineNote = note && !notes?.has(note);
+      const inlineNote = note && !notes?.has(note) && !byGroup.get(group.key)?.some(issue => issue.title === note);
       if (def.progress) {
         if (value == null && !note) return '<td class="rec-number rec-difficulty-empty">—</td>';
         const unit = value != null ? def.unit : '';
@@ -600,7 +603,7 @@ export function createReconcilePage({
       periods.map(period => '<th scope="col" class="rec-col-period' + (period.slice(0, 7) === currentMonth ? ' is-current' : '') + '">' +
         esc(period) + (cutoffs.has(period) ? '<small>' + esc(cutoffs.get(period)) + '</small>' :
           !frozen && detail.period_cutoffs?.[period] ? '<small>业务月末 ' + esc(detail.period_cutoffs[period]) + '</small>' : '') +
-        [...(columnNotes.get(period)?.notes || [])].map(note => '<small>' + esc(note.startsWith('完整至 ') ? '锁单' + note : note) + '</small>').join('') +
+        (columnNotes.get(period)?.headings || []).map(note => '<small>' + esc(note.startsWith('完整至 ') ? '锁单' + note : note) + '</small>').join('') +
         '</th>').join('') +
       '</tr></thead>';
     return (blocks.length ? legend + '<div class="table-scroll rec-matrix-scroll" tabindex="0"><table class="rec-matrix">' + head + body +

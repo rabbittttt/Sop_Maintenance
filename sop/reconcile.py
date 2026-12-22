@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 from .lock_progress import LockProgress
 from .order_source import resolve_files
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
-from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts
+from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts, forecast_gap
 from .reconcile_baseline import capture_baseline
 from .reconcile_committee import add_plan_changes
 from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, MAX_SAFE_INTEGER, METRICS, reconcile, validate_record
@@ -112,24 +112,30 @@ def _saved_report(payload):
     """Give old warnings a readable title using only the evidence saved with the batch."""
     report = json.loads(payload)
     result = report.get("result", {})
-    generic = [i for i in result.get("issues", []) if i.get("type") == "missing_data"
-               and i.get("title") == "关键数据缺失" and i.get("detail")]
-    if not generic:
+    legacy = [i for i in result.get("issues", []) if i.get("type") == "missing_data" and i.get("detail")
+              and (i.get("title") == "关键数据缺失" or
+                   (i.get("view") == "forecast" and i.get("title", "").endswith("的冻结值")))]
+    if not legacy:
         return report
     groups = {g["key"]: g for g in result["groups"]}
     levels = {t["id"]: t["level"] for t in report.get("targets", [])}
     labels = {**METRICS, **report.get("metrics", {})}
-    for issue in generic:
+    for issue in legacy:
         text = issue["detail"].rstrip("。").removeprefix("对账时")
-        if text == "缺少月初快照":
-            if issue.get("view") == "forecast":
-                target = groups.get(issue.get("group_key"), {}).get("target_id")
-                names = [labels["rep_forecast"]]
-                if levels.get(target) in ("model", "summary"):
-                    names.insert(0, labels["demand_plan"])
-                text = "缺少" + "、".join(names) + "的冻结值"
-            elif issue.get("view") == "difficulty":
-                text = "缺少" + labels["sop_plan"] + "的冻结值"
+        if issue.get("view") == "forecast":
+            group = groups.get(issue.get("group_key"), {})
+            opening = group.get("opening") or {}
+            if text == "缺少月初快照":
+                opening = {**opening, "reason": text}
+            level = levels.get(group.get("target_id"))
+            keys = issue.get("missing_metrics")
+            if not keys and level:
+                keys = ["rep_forecast"] if level == "version" else ["demand_plan", "rep_forecast"]
+            gap = forecast_gap(opening, keys, labels) if opening and keys else None
+            if gap:
+                title, reason, missing = gap
+                issue.update(title=title, detail=reason + "。", missing_metrics=missing)
+                continue
         elif issue.get("view") == "difficulty" and "日量" in text and "锁单" not in text:
             text = labels["locked_orders"] + " · " + text
         issue["title"] = text

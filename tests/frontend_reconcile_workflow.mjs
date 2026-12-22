@@ -681,4 +681,20 @@ await click('cell','0:plan_difficulty');
 assert.match(dialog, /入库修正前最后一版.*2026-11-18.*2,400.*75.0%/);
 await click('result-filter','forecast');
 assert.match(markup, /上月末 24:00 冻结预测.*预测冻结 2026-10-31 24:00.*缺少月初快照/);
+// The warning names the missing source once, without blaming either forecast.
+const snapshotWarning = {id:'no-snapshot', group_key:older.key, type:'missing_data', view:'forecast',
+  category:'missing', title:'缺少月初快照', detail:'未找到 2024-02-29 24:00 的自动快照。', record_ids:[]};
+detail.result.issues.push(snapshotWarning);
+await page.load();
+assert.equal(occurrences('缺少月初快照'), 1);
+assert.doesNotMatch(markup, /缺少冻结预测|未留存冻结值/);
+older.opening = {cutoff:'2024-02-29 24:00', snapshot_id:4, values:{}, missing:{rep_forecast:'晚于冻结时点'}};
+older.forecast_basis = {};
+older.calculated = {};
+snapshotWarning.title = '月初快照未记录要货计划。计划代表预测销量的资料日期晚于冻结时点';
+await page.load();
+assert.match(markup, /月初快照未记录要货计划。计划代表预测销量的资料日期晚于冻结时点/);
+assert.match(markup, />快照未记录</);
+assert.match(markup, />晚于冻结时点</);
+assert.doesNotMatch(markup, /缺少月初快照|缺少冻结预测|未留存冻结值/);
 console.log('PASS: reconciliation navigation, filters, forecast formulas, monthly finalization and saving current batches from history.');

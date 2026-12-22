@@ -282,10 +282,33 @@ def _quality(group, past):
 
 def _missing_issue(group, view, missing, details):
     title = "缺少" + "、".join(missing.values())
-    if view == "forecast":
-        title += "的冻结值"
     return {**_issue(group, "missing_data", title, details, view=view, category="missing"),
             "missing_metrics": list(missing)}
+
+
+def forecast_gap(opening, forecasts, labels):
+    """Report what the opening snapshot proves, independently of the current plan."""
+    cutoff = opening.get("cutoff") or "上月末 24:00"
+    if opening.get("reason") == "缺少月初快照":
+        names = "、".join(labels[k] for k in forecasts)
+        return "缺少月初快照", f"未找到 {cutoff} 的自动快照，无法核对当时的{names}", []
+
+    reasons = opening.get("missing", {})
+    missing, late = [], []
+    for key in forecasts:
+        if opening.get("values", {}).get(key) is not None or reasons.get(key) == "冻结明细不完整":
+            continue
+        if reasons.get(key) == "晚于冻结时点":
+            late.append(labels[key])
+        else:
+            missing.append(key)
+    parts = []
+    if missing:
+        parts.append("月初快照未记录" + "、".join(labels[k] for k in missing))
+    if late:
+        parts.append("、".join(late) + "的资料日期晚于冻结时点")
+    if parts:
+        return "。".join(parts), f"该月只采用 {cutoff} 快照中的预测，之后的修订不参与偏差计算", missing
 
 
 def _missing_supply(group, past, labels):
@@ -347,12 +370,11 @@ def _missing(group, target, current_month, today, labels):
     if progress:
         yield _missing_issue(group, "difficulty", progress, details)
 
-    reasons = opening.get("missing", {})
-    absent = {k: labels[k] for k in forecasts if frozen.get(k) is None and reasons.get(k) != "冻结明细不完整"}
-    if absent:
-        details = ([opening["reason"]] if opening.get("reason") else
-                   [name + " · " + (reasons.get(k) or "未留存冻结值") for k, name in absent.items()])
-        yield _missing_issue(group, "forecast", absent, details)
+    gap = forecast_gap(opening, forecasts, labels)
+    if gap:
+        title, reason, missing = gap
+        yield {**_issue(group, "missing_data", title, [reason], view="forecast", category="missing"),
+               "missing_metrics": missing}
 
 
 def add_planning_alerts(result, rules, current_month, reporting_month=None, *, targets=(), today=None, history=(),
