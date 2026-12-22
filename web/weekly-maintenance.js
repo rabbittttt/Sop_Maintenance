@@ -4,9 +4,11 @@ function weeklyProgress(week) {
 }
 
 function weeklyNotice(week) {
-  if(!week.overdue.length)return '';
-  const names=week.overdue.map(esc).join('、');
-  return `<div class="weekly-notice" role="status" aria-atomic="true"><span><strong>${names}</strong>计划代表本周未维护</span>
+  const brands=week.reminders??week.overdue;
+  if(!brands.length)return '';
+  const names=brands.map(esc).join('、');
+  const deadline=week.due?'':'<span class="nowrap">（周五 15:00 截止）</span>';
+  return `<div class="weekly-notice${week.due?'':' upcoming'}" role="status" aria-atomic="true"><span><strong>${names}</strong>计划代表本周未维护${deadline}</span>
     ${gridDraft?'':button('本周维护','weekly-open','small')}</div>`;
 }
 

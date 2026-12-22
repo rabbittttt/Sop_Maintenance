@@ -803,6 +803,7 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
   padding: 6px 12px; margin-bottom: 10px; border-radius: var(--radius-control);
   background: var(--red-soft); color: var(--red); font-size: var(--type-table);
 }
+.weekly-notice.upcoming { background: var(--amber-soft); color: var(--amber); }
 .weekly-notice strong { margin-right: 4px; }
 .weekly-notice .button { flex-shrink: 0; color: inherit; }
 dialog:has(#weekly-maintenance) { width: min(500px, calc(100vw - 24px)); }

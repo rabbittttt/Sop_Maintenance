@@ -23,6 +23,27 @@ class WeeklyMaintenanceTest(unittest.TestCase):
     def confirm(self, brand="智界", owner="计划代表"):
         return keep(self.store, {"week_start": "2026-11-16", "brand": brand}, owner)["weekly_maintenance"]
 
+    def test_thursday_notice_is_separate_from_friday_report(self):
+        # Beijing time rolls into Thursday without any database writes.
+        self.f.now = datetime(2026, 11, 18, 15, 59, 59, tzinfo=timezone.utc)
+        self.assertFalse(status(self.store).get("reminders"))
+        self.f.now += timedelta(seconds=1)
+        week = status(self.store)
+        self.assertEqual(week["reminders"], list(BRANDS))
+        self.assertFalse(week["due"])
+        self.assertFalse(week["overdue"])
+        self.assertEqual(self.confirm()["reminders"], ["享界", "尊界"])
+        self.f.now = datetime(2026, 11, 20, 14, 59, 59, tzinfo=TZ)
+        self.assertEqual(status(self.store)["reminders"], ["享界", "尊界"])
+        self.assertIsNone(self.service.weekly_home())
+        self.f.now += timedelta(seconds=1)
+        week = status(self.store)
+        self.assertNotIn("reminders", week)
+        self.assertEqual(week["overdue"], ["享界", "尊界"])
+        issues = self.service.weekly_home()["result"]["issues"]
+        self.assertEqual([i["title"] for i in issues if i.get("type") == ISSUE_TYPE],
+                         ["享界 · SOP计划", "尊界 · SOP计划"])
+
     def test_cutoff_late_changes_and_monday(self):
         self.assertFalse(status(self.store)["due"])
         self.assertEqual(next_check(self.f.now, self.f.now), 1)

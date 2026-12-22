@@ -65,28 +65,35 @@ def status(store, now=None):
     with store.lock:
         now = now or store.clock()
         start, cutoff = boundaries(now)
-        due = stamp(now) >= stamp(cutoff)
+        current = stamp(now)
+        due = current >= stamp(cutoff)
+        thursday = cutoff.date() - timedelta(days=1)
+        advance_notice = not due and current[:10] >= thursday.isoformat()
         # Polling is frequent. Replay this week's changes only after a write or boundary.
         revisions = tuple(store.db.execute("""SELECT (SELECT MAX(id) FROM events),
                         (SELECT MAX(id) FROM sop_weekly_keeps), (SELECT MAX(id) FROM catalog_versions)""").fetchone())
         cache = getattr(store, "_weekly_status", None)
-        key = (start, due, revisions)
-        if cache and cache[0] == key and cache[1] <= stamp(now):
+        key = (start, advance_notice, due, revisions)
+        if cache and cache[0] == key and cache[1] <= current:
             return cache[2]
         items = {b: {"brand": b, "action": "pending"} for b in BRANDS}
         on_time = set()
-        for brand, action, owner, at, entry in _activity(store, start, stamp(now)):
+        for brand, action, owner, at, entry in _activity(store, start, current):
             if at <= stamp(cutoff):
                 on_time.add(brand)
             if action == "edited" or items[brand]["action"] == "pending":
                 items[brand] = {"brand": brand, "action": action, "owner": owner,
                                 "recorded_at": at, "entry": entry}
+        pending = [b for b in BRANDS if items[b]["action"] == "pending"]
         result = {"week_start": start, "friday": cutoff.date().isoformat(), "due": due,
                   "items": list(items.values()),
                   "missed_cutoff": [b for b in BRANDS if b not in on_time] if due else [],
-                  "overdue": [b for b in BRANDS if items[b]["action"] == "pending"] if due else []}
+                  "overdue": pending if due else []}
+        # Early reminders belong only to the SOP page, never to the frozen Friday report.
+        if advance_notice:
+            result["reminders"] = pending
         if not store.db.in_transaction:
-            store._weekly_status = (key, stamp(now), result)
+            store._weekly_status = (key, current, result)
         return result
 
 
