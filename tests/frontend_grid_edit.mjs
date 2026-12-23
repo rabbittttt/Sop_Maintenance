@@ -218,4 +218,20 @@ run(`
 `);
 assert.equal(run("displayedSop(products(),'2026-10',true,gridMonthDrafts(['2026-10'],[]).get('2026-10')).value"),10);
 assert.equal(run('gridPayload().entries[0].plans[0].sop'),600);
+// A paused service still lets readers apply templates locally, without issuing a write.
+run(`
+  gridDraft=null;access.canWrite=false;
+  tableViews={active:'',views:[{id:'shared',name:'跨月',owner:'other',owned:false,
+    config:{...viewConfig(),query:'',brand:'享界',model:'',showLocks:false}}]};
+`);
+const beforeReadOnly=requests.length;
+await run("applyTableView('shared')");
+assert.equal(run('brand'),'享界');
+assert.equal(run('showLocks'),false);
+assert.equal(requests.length,beforeReadOnly);
+const readOnlyViews=run('viewControls()');
+assert.match(readOnlyViews,/跨月 · other/);
+assert.doesNotMatch(readOnlyViews,/id="saved-table-view"[^>]*disabled/);
+assert.match(readOnlyViews,/data-action="view-delete"[^>]*disabled/);
+assert.match(readOnlyViews,/data-action="view-save"[^>]*disabled/);
 console.log('PASS: direct webpage maintenance without Excel, empty-catalog row creation, inline edits, atomic payloads, uncertain retry, readonly rows, persistent hiding and saved views.');

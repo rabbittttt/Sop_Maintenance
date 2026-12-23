@@ -1,4 +1,4 @@
-"""Exercise personal view persistence through the trusted workbench gateway."""
+"""Exercise shared views and per-account preferences through the trusted workbench gateway."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
@@ -77,21 +77,29 @@ class UserViewsTest(unittest.TestCase):
             alice_id = first["active"]
             self.assertEqual(first["id"], alice_id)
             self.assertEqual(call(ALICE.upper())[1], {k: first[k] for k in ("active", "views")})
-            self.assertEqual(call(BOB, path=PATH+"?account=EXAMPLE%5Calice"), (200, empty))
-            self.assertEqual(call(BOB, {"action": "select", "id": alice_id})[0], 400)
+            status, shared = call(BOB, path=PATH+"?account=EXAMPLE%5Calice")
+            self.assertEqual((status, shared["active"]), (200, ""))
+            self.assertEqual(shared["views"], [{**first["views"][0], "owned": False}])
+            self.assertEqual(shared["views"][0]["owner"], ALICE.lower())
+            self.assertTrue(first["views"][0]["owned"])
+            self.assertEqual(call(BOB, {"action": "select", "id": alice_id})[1]["active"], alice_id)
             self.assertEqual(call(BOB, {"action": "delete", "id": alice_id})[0], 400)
             status, second = call(BOB, {**save, "config": {"showLocks": False}})
             self.assertEqual(status, 200)
             self.assertNotEqual(second["id"], alice_id)
             self.assertTrue(call(ALICE)[1]["views"][0]["config"]["showLocks"])
             self.assertFalse(call(BOB)[1]["views"][0]["config"]["showLocks"])
-            self.assertEqual(call(ALICE, {"action": "delete", "id": alice_id}), (200, empty))
+            status, remaining = call(ALICE, {"action": "delete", "id": alice_id})
+            self.assertEqual((status, remaining["active"]), (200, ""))
+            self.assertEqual([v["id"] for v in remaining["views"]], [second["id"]])
             self.assertEqual(call(BOB)[1]["active"], second["id"])
 
             # Distinct non-ASCII account names must not be joined by Unicode expansion.
             non_ascii = "EXAMPLE\\groß"
             call(non_ascii, save)
-            self.assertEqual(call("EXAMPLE\\gross"), (200, empty))
+            foreign = call("EXAMPLE\\gross")[1]
+            self.assertEqual(foreign["active"], "")
+            self.assertTrue(all(not v["owned"] for v in foreign["views"]))
 
     def test_standalone_browser_headers_do_not_become_an_account(self):
         save = {"action": "save", "name": "本地", "config": {}}
@@ -102,8 +110,57 @@ class UserViewsTest(unittest.TestCase):
         with self.running(gateway=False, console_user=BOB) as server:
             status, _, _ = request(server, path, method="POST", body=save, headers={"Origin": None})
             self.assertEqual(status, 200)
-        self.assertEqual(user_views.get_views(self.store, ALICE)["views"], [])
+        self.assertFalse(user_views.get_views(self.store, ALICE)["views"][0]["owned"])
         self.assertEqual(len(user_views.get_views(self.store, BOB)["views"]), 1)
+
+    def test_default_by_name_only_until_an_account_chooses_another_view(self):
+        def update(user, action, **fields):
+            return user_views.update_views(self.store, user, {"action": action, **fields})
+
+        other = update(ALICE, "save", name="周会", config={})["id"]
+        self.assertEqual(user_views.get_views(self.store, BOB)["active"], "")
+        default = update(ALICE, "save", name="默认", config={"range": "rolling"})["id"]
+        self.assertEqual(user_views.get_views(self.store, BOB)["active"], default)
+        self.assertFalse(self.store.db.execute("SELECT 1 FROM user_view_selection WHERE account=?",
+                                               (BOB.lower(),)).fetchone())
+        update(BOB, "select", id=other)
+        update(ALICE, "save", name="默认", config={"brand": "智界"})
+        reopened = self.open_store()
+        self.addCleanup(reopened.close)
+        self.assertEqual(user_views.get_views(reopened, BOB)["active"], other)
+        self.assertEqual(user_views.get_views(reopened, ALICE)["active"], default)
+        update(ALICE, "delete", id=other)
+        self.assertEqual(user_views.get_views(reopened, BOB)["active"], default)
+        copy = update(BOB, "copy", name="默认", config={})["id"]
+        self.assertEqual(user_views.get_views(reopened, BOB)["active"], copy)
+        self.assertEqual(user_views.get_views(reopened, "new_user")["active"], default)
+
+    def test_shared_selection_survives_reload_and_tracks_updates_and_deletion(self):
+        def update(user, action, **fields):
+            return user_views.update_views(self.store, user, {"action": action, **fields})
+
+        mine = update(ALICE, "save", name="主视图", config={})["id"]
+        shared = update(ALICE, "save", name="重点", config={"brand": "智界"})["id"]
+        update(ALICE, "select", id=mine)
+        update(BOB, "select", id=shared)
+        self.assertEqual(user_views.get_views(self.store, ALICE)["active"], mine)
+        reopened = self.open_store()
+        self.addCleanup(reopened.close)
+        self.assertEqual(user_views.get_views(reopened, BOB)["active"], shared)
+        update(ALICE, "save", name="重点", config={"brand": "享界"})
+        self.assertEqual(user_views.get_views(reopened, BOB)["views"][1]["config"], {"brand": "享界"})
+        copy = update(BOB, "copy", name="重点", config={"brand": "尊界"})
+        self.assertNotEqual(copy["active"], shared)
+        with self.assertRaises(ValidationError):
+            update(BOB, "copy", name="重点", config={})
+        update(BOB, "select", id=shared)
+        update(ALICE, "delete", id=shared)
+        after = user_views.get_views(reopened, BOB)
+        self.assertEqual(after["active"], "")
+        self.assertEqual(after["views"][0]["config"], {"brand": "尊界"})
+        with self.assertRaises(ValidationError):
+            update(BOB, "select", id=shared)
+        self.assertEqual(user_views.get_views(self.store, ALICE)["views"][0]["id"], mine)
 
     def test_concurrent_tabs_merge_different_views_and_reload_from_database(self):
         other_store = self.open_store()

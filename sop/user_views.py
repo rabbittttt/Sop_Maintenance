@@ -1,4 +1,4 @@
-"""Persist personal planning views for the authenticated account."""
+"""Shared SOP views with owner-only changes and per-account default selection."""
 from __future__ import annotations
 
 import json
@@ -13,6 +13,7 @@ MAX_CONFIG_BYTES = 256 * 1024
 ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 ACTION_FIELDS = {
     "save": {"name", "config"},
+    "copy": {"name", "config"},
     "select": {"id"},
     "delete": {"id"},
     "import": {"views", "active"},
@@ -24,6 +25,7 @@ def create_schema(db):
         CREATE TABLE IF NOT EXISTS user_views (
             account TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, config TEXT NOT NULL,
             PRIMARY KEY(account, id), UNIQUE(account, name));
+        CREATE UNIQUE INDEX IF NOT EXISTS user_views_id ON user_views(id);
         CREATE TABLE IF NOT EXISTS user_view_selection (
             account TEXT PRIMARY KEY, active TEXT NOT NULL);
     """)
@@ -67,16 +69,20 @@ def _view_id(value, *, optional=False):
 
 def _read(db, account):
     rows = db.execute("""
-        SELECT v.id, v.name, v.config, s.active
-        FROM (SELECT ? AS account) AS requested
-        LEFT JOIN user_view_selection AS s USING(account)
-        LEFT JOIN user_views AS v USING(account)
+        SELECT v.id, v.account, v.name, v.config, v.account = ? AS owned, s.active
+        FROM user_views v LEFT JOIN user_view_selection s ON s.account = ? AND s.active = v.id
         ORDER BY v.rowid
-    """, (account,)).fetchall()
+    """, (account, account)).fetchall()
+    # A fallback is never a personal selection. Keep the earliest shared "默认"
+    # stable even when another account saves a same-name copy.
+    active = next((row["id"] for row in rows if row["active"]), "")
+    if not active:
+        active = next((row["id"] for row in rows if row["name"] == "默认"), "")
     return {
-        "views": [{"id": row["id"], "name": row["name"], "config": json.loads(row["config"])}
-                  for row in rows if row["id"] is not None],
-        "active": rows[0]["active"] or "",
+        "views": [{"id": row["id"], "name": row["name"], "owner": row["account"],
+                   "owned": bool(row["owned"]), "config": json.loads(row["config"])}
+                  for row in sorted(rows, key=lambda r: not r["owned"])],
+        "active": active,
     }
 
 
@@ -131,7 +137,7 @@ def update_views(store, principal, body):
     action = body.get("action")
     if not isinstance(action, str) or action not in ACTION_FIELDS or set(body) - {"action"} != ACTION_FIELDS[action]:
         raise ValidationError("视图操作或参数无效。")
-    if action == "save":
+    if action in ("save", "copy"):
         name, config = _view_name(body["name"]), _view_config(body["config"])
     elif action == "import":
         imports = _import_views(body)
@@ -145,7 +151,9 @@ def update_views(store, principal, body):
         try:
             known_ids = dict(db.execute("SELECT name, id FROM user_views WHERE account = ?", (account,)))
             extras = {}
-            if action == "save":
+            if action in ("save", "copy"):
+                if action == "copy" and name in known_ids:
+                    raise ValidationError("你已保存同名视图，请换一个名称。")
                 view_id = _write_view(db, account, known_ids, name, config, replace=True)
                 _set_active(db, account, view_id)
                 extras["id"] = view_id
@@ -157,15 +165,15 @@ def update_views(store, principal, body):
                 if selection is None and preferred_id in imported_ids:
                     _set_active(db, account, imported_ids[preferred_id])
                 extras["imported"] = len(known_ids) - before
-            else:
-                if view_id and view_id not in known_ids.values():
+            elif action == "select":
+                if view_id and not db.execute("SELECT 1 FROM user_views WHERE id = ?", (view_id,)).fetchone():
                     raise ValidationError("视图不存在或已删除。")
-                if action == "select":
-                    _set_active(db, account, view_id)
-                else:
-                    db.execute("DELETE FROM user_views WHERE account = ? AND id = ?", (account, view_id))
-                    db.execute("UPDATE user_view_selection SET active = '' WHERE account = ? AND active = ?",
-                               (account, view_id))
+                _set_active(db, account, view_id)
+            else:
+                if view_id not in known_ids.values():
+                    raise ValidationError("只能删除自己保存的视图。")
+                db.execute("DELETE FROM user_views WHERE account = ? AND id = ?", (account, view_id))
+                db.execute("DELETE FROM user_view_selection WHERE active = ?", (view_id,))
             result = {**_read(db, account), **extras}
             db.execute("COMMIT")
             return result

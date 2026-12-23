@@ -665,23 +665,27 @@ async function main() {
       }
       if(url.pathname==='/api/user-views'){
         const record=personalViews();
-        if(route.request().method()==='GET')return route.fulfill({json:record});
+        const shared=()=>({active:record.active,views:[...viewsByAccount].flatMap(([owner,account])=>
+          account.views.map(v=>({...v,owner,owned:owner===sessionAccount}))).sort((a,b)=>Number(b.owned)-Number(a.owned))});
+        if(route.request().method()==='GET')return route.fulfill({json:shared()});
         const request=route.request().postDataJSON();
         viewRequests.push({account:sessionAccount,request});
-        if(request.action==='save'){
+        if(request.action==='save'||request.action==='copy'){
           const existing=record.views.find(view=>view.name===request.name);
+          if(request.action==='copy'&&existing)return route.fulfill({status:400,json:{error:'同名视图'}});
           const view=existing||{id:String(++viewSequence),name:request.name};
           view.config=request.config;
           if(!existing)record.views.push(view);
           record.active=view.id;
         }else if(request.action==='select'||request.action==='delete'){
-          if((request.id||request.action==='delete')&&!record.views.some(view=>view.id===request.id)){
+          const allowed=request.action==='delete'?record.views:shared().views;
+          if((request.id||request.action==='delete')&&!allowed.some(view=>view.id===request.id)){
             return route.fulfill({status:404,json:{error:'视图不存在'}});
           }
           if(request.action==='select')record.active=request.id;
           else{
             record.views=record.views.filter(view=>view.id!==request.id);
-            if(record.active===request.id)record.active='';
+            for(const choice of viewsByAccount.values())if(choice.active===request.id)choice.active='';
           }
         }else if(request.action==='import'){
           let imported=0;
@@ -692,11 +696,11 @@ async function main() {
           }
           const chosen=request.views.find(view=>view.id===request.active);
           if(chosen&&!record.active)record.active=record.views.find(view=>view.name===chosen.name).id;
-          return route.fulfill({json:{...record,imported}});
+          return route.fulfill({json:{...shared(),imported}});
         }else{
           return route.fulfill({status:400,json:{error:'未知视图操作'}});
         }
-        return route.fulfill({json:record});
+        return route.fulfill({json:shared()});
       }
       if(url.pathname==='/api/state'){stateRequests++;return route.fulfill({json:state});}
       if(url.pathname==='/api/status')return route.fulfill({json:{status:'absent',generation_view:state.generation_view,data_revision:state.data_revision}});
@@ -1215,18 +1219,29 @@ async function main() {
       assert.ok(await secondDevice.locator('[data-version="b"]').count()>0);
     } finally {await secondDevice.close();}
 
-    // A different login on the existing browser gets a separate list and can reuse the same name.
+    // A second login can apply the shared view and save an independent same-name copy.
     sessionAccount=otherAccount;
     await page.reload();
     await page.locator('[data-action="bulk-plan"]').waitFor();
     assert.equal(await page.locator('#owner-btn').count(),0);
     assert.ok(!(await page.locator('.header-actions').innerText()).includes(otherAccount));
-    assert.equal(await page.locator('#saved-table-view option').filter({hasText:'重点车型'}).count(),0);
+    const sharedOption=page.locator('#saved-table-view option').filter({hasText:'重点车型'});
+    assert.equal(await sharedOption.textContent(),'重点车型 · '+mainAccount);
+    assert.equal(await page.locator('#saved-table-view').inputValue(),'builtin-default');
     await ensureVersionsExpanded();
     assert.ok(await page.locator('[data-version="a"]').count()>0);
     assert.ok(await page.locator('[data-version="x"]').count()>0);
+    await openViews();
+    const applyShared=waitForViewWrite();
+    await page.locator('#saved-table-view').selectOption(mainViewId);
+    assert.ok((await applyShared).ok());
+    await page.locator('[data-action="view-save"]:enabled').waitFor();
+    assert.equal(await page.locator('[data-action="view-delete"]').isDisabled(),true);
+    assert.equal(await page.locator('[data-action="view-save"]').innerText(),'另存视图');
+    assert.equal(await page.locator('[data-version="a"],[data-version="x"]').count(),0);
     await saveNamedView('重点车型');
     assert.notEqual(personalViews().active,mainViewId);
+    assert.equal(await sharedOption.count(),2);
     const deleteReply=waitForViewWrite();
     await click('view-delete');
     assert.ok((await deleteReply).ok());
@@ -1260,11 +1275,11 @@ async function main() {
     await page.locator('[data-action="view-save"]:enabled').waitFor();
     assert.equal(await page.locator('[data-action="view-import-local"]').count(),0);
     assert.equal(await page.locator('#saved-table-view option').filter({hasText:'旧本机视图'}).count(),1);
-    assert.deepEqual(viewRequests.filter(entry=>entry.request.action==='save').map(entry=>entry.account),
+    assert.deepEqual(viewRequests.filter(entry=>['save','copy'].includes(entry.request.action)).map(entry=>entry.account),
       [mainAccount,mainAccount,otherAccount]);
     assert.ok(viewRequests.every(({request})=>!['account','owner','user','principal'].some(key=>key in request)),
       'Account identity comes from the session, never from a client-supplied field');
-    console.log('PASS: named views persist across browsers, isolate accounts, allow separate same-name views and explicitly import older local views.');
+    console.log('PASS: named views persist across browsers, share templates, isolate account selections, allow separate same-name views and explicitly import older local views.');
 
     // Bulk expansion can show either layer of the hierarchy.
     state=fixture('summary');

@@ -281,9 +281,20 @@ function restoreDefaultView(){
   applyLoadedView(tableViews.active);
   if(workingHidden!==null)hiddenRows=compatibleHiddenRows(workingHidden);
 }
-function acceptTableViews(data){
+const builtInViewId='builtin-default';
+function availableTableViews(data){
   if(!data||!Array.isArray(data.views)||typeof data.active!=='string')throw new Error('视图数据暂不可用');
-  tableViews={views:data.views,active:data.active};
+  const views=[...data.views];
+  if(!views.some(v=>v.name==='默认')){
+    views.unshift({id:builtInViewId,builtin:true,name:'默认',owned:false,config:{
+      range:'rolling',planYear:state?.current_month?.slice(0,4)||'',generation_mode:generationMode(),
+      brand:'',model:'',query:'',hidden:{}
+    }});
+  }
+  return {views,active:data.active||views.find(v=>v.name==='默认').id};
+}
+function acceptTableViews(data){
+  tableViews=availableTableViews(data);
 }
 async function fetchTableViews(){
   if(!access.user){viewStoreStatus='unidentified';return false;}
@@ -309,22 +320,51 @@ async function restoreInitialView(){
   await fetchTableViews();
   restoreDefaultView();
 }
+function sharedViewOptions(current){
+  return '<option value="">当前视图</option>'+tableViews.views.map(v=>
+    opt(v.id,v.owned===false&&!v.builtin?`${v.name} · ${v.owner}`:v.name,current)).join('');
+}
+async function refreshSharedViews(){
+  if(viewStoreStatus!=='ready'||viewRequestPending||!access.user)return;
+  const previous=tableViews;
+  const data=await api('/api/user-views');
+  if(previous!==tableViews||viewRequestPending)return;
+  const latest=availableTableViews(data);
+  if(JSON.stringify(previous.views)===JSON.stringify(latest.views))return;
+  tableViews=latest;
+  // Refresh the menu without replacing the name input, filters or the plan draft.
+  const control=$('#saved-table-view');
+  if(!control)return;
+  const current=control.value;
+  const active=tableViews.views.find(v=>v.id===selectedView);
+  if(selectedView&&!active){
+    selectedView='';
+    if(viewNameDraft===null)$('#table-view-name').value='';
+    $('[data-action="view-delete"]').disabled=true;
+    $('[data-action="view-save"]').textContent='保存视图';
+  }
+  const before=previous.views.find(v=>v.id===current);
+  const unchanged=current&&active&&JSON.stringify(before?.config)===JSON.stringify(active.config);
+  control.innerHTML=sharedViewOptions(unchanged?current:'');
+}
 function viewControls(){
   const entries=Object.entries(hiddenRows).filter(([k])=>{try{return hierarchicalPlanning()||JSON.parse(k)[0]===generationMode();}catch{return false;}});
   const active=tableViews.views.find(v=>v.id===selectedView);
   const saved=active&&{...active.config,...viewExpansionConfig(active.config),...savedDisplayOptions(active.config)};
   const applied=saved&&Object.entries(viewConfig()).every(([key,value])=>JSON.stringify(saved[key])===JSON.stringify(value));
-  const disabled=viewStoreStatus!=='ready'||viewRequestPending||!access.canWrite?' disabled':'';
+  const busy=viewStoreStatus!=='ready'||viewRequestPending;
+  const disabled=busy||!access.canWrite?' disabled':'';
+  const shared=active?.owned===false&&!active.builtin;
   const migration=!disabled&&hasLegacyTableViews()?button('导入本机视图','view-import-local','small text-action'):'';
   const retry=viewStoreStatus==='unavailable'?button('重试读取视图','view-retry','small text-action'):'';
-  const options=tableViews.views.map(v=>opt(v.id,v.name,applied?selectedView:'')).join('');
+  const options=sharedViewOptions(applied?selectedView:'');
   return `<div class="saved-view-strip" role="group" aria-label="保存视图与恢复隐藏行" aria-busy="${viewRequestPending}">
     <div class="field inline-field view-field"><label for="table-view-name">视图</label><div class="view-combobox">
-      <input id="table-view-name" aria-label="视图名称" maxlength="60" value="${esc(viewNameDraft??active?.name??'')}" placeholder="视图名称"${disabled}>
-      <select id="saved-table-view" aria-label="选择已存视图" title="切换已存视图"${disabled}><option value="">当前视图</option>${options}</select>
+      <input id="table-view-name" aria-label="视图名称" maxlength="60" value="${esc(viewNameDraft??(active?.builtin?'':active?.name)??'')}" placeholder="${active?.builtin?'默认':'视图名称'}"${disabled}>
+      <select id="saved-table-view" aria-label="选择已存视图" title="切换已存视图"${busy?' disabled':''}>${options}</select>
     </div></div>
-    ${button('保存视图','view-save','small text-action',disabled)}
-    ${button('删除视图','view-delete','small text-action muted-action',disabled||(!selectedView?'disabled':''))}
+    ${button(shared?'另存视图':'保存视图','view-save','small text-action',disabled)}
+    ${button('删除视图','view-delete','small text-action muted-action',disabled||(!active||active.owned===false?'disabled':''))}
     ${migration}${retry}
     <div class="row-restore-actions">
     ${button(`${planToolIcon('restore')}恢复隐藏行${entries.length?`（${entries.length}）`:''}`,'rows-restore','small text-action',entries.length?'':'disabled')}
@@ -353,23 +393,28 @@ async function saveTableView(){
   const name=$('#table-view-name').value.trim();
   if(!name)throw new Error('请填写视图名称');
   viewNameDraft=name;
-  return updateTableViews({action:'save',name,config:viewConfig()},()=>{
+  const shared=tableViews.views.some(v=>v.id===selectedView&&v.owned===false&&!v.builtin);
+  return updateTableViews({action:shared?'copy':'save',name,config:viewConfig()},()=>{
     selectedView=tableViews.active;
     viewNameDraft=null;
     persistHiddenRows();
-  },'视图已保存到当前账号');
+  },'视图已保存，全员可见');
 }
 async function applyTableView(id=selectedView){
-  return updateTableViews({action:'select',id},()=>{
+  if(!access.canWrite){
+    applyLoadedView(id);
+    gridRender();
+    return;
+  }
+  return updateTableViews({action:'select',id:id===builtInViewId?'':id},()=>{
     applyLoadedView(tableViews.active);
     persistHiddenRows();
   },id?'已应用保存的视图':'已切换到当前视图');
 }
 async function deleteTableView(){
-  if(!selectedView)return;
+  if(!tableViews.views.some(v=>v.id===selectedView&&v.owned!==false))return;
   return updateTableViews({action:'delete',id:selectedView},()=>{
-    selectedView='';
-    viewNameDraft=null;
+    applyLoadedView(tableViews.active);
     persistHiddenRows();
   },'已删除视图');
 }
@@ -1985,6 +2030,9 @@ function startDashboard() {
   startupRequest ??= initializeAccess().then(() => load()).finally(() => { startupRequest = null; });
   return startupRequest;
 }
+$('#plan-options')?.addEventListener('toggle',event=>{
+  if(event.newState==='open')refreshSharedViews().catch(err=>toast(err.message,true));
+});
 $('#refresh-btn')?.addEventListener('click',async()=>{
   if(gridDraft||entryEditing)return toast('请先保存或取消表内修改，再刷新数据',true);
   if($('#edit-dialog').open)return;
