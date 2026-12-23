@@ -17,7 +17,7 @@
 .history-archive .snapshot-item { padding: 8px 10px; }
 .history-archive .snapshot-item + .snapshot-item { margin-top: 2px; }
 .history-archive .snapshot-item small { display: block; margin-top: 3px; }
-.history-archive-nav .page-section { margin: 10px 0 0; }
+.history-archive-nav .page-section { margin: 0 0 10px; }
 .committee-batch h3 { margin: 0; padding: 8px 10px; font-size: var(--type-note); }
 .committee-batch + .committee-batch { border-top: 1px solid var(--border); }
 .committee-decision-detail .panel-head > :first-child { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }

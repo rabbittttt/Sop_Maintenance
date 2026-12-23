@@ -395,10 +395,12 @@ async function historyPage(saved=null) {
     ${rows?'<label class="field inline-field snapshot-filter"><input id="snapshot-filter" type="search" placeholder="筛选快照名称或日期" aria-label="筛选快照"></label>':''}
     <div class="toolbar">${button('保存临时计划快照','create-snapshot','primary small')}</div>`;
   $('#app').innerHTML=pageHeading('history')+`<section class="history-archive" aria-label="快照档案">${backupWarning}
-    <div class="history-archive-body"><div class="history-archive-nav"><section class="card" aria-label="快照列表">
+    <div class="history-archive-body"><div class="history-archive-nav">
+    ${committeeHistory(committees.items,decisionId)}
+    <section class="card" aria-label="快照列表">
       <div class="panel-head"><h2>计划快照</h2><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled title="至少需要两份快照"':''}>比较快照</button></div>
       ${rows?`<div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
-    </section>${committeeHistory(committees.items,decisionId)}</div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
+    </section></div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
   $('#open-snapshot-comparison').onclick=openSnapshotComparison;
   const filterInput=$('#snapshot-filter');
   if(filterInput){

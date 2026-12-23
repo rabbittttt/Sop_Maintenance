@@ -91,6 +91,10 @@ async function checkCommitteeComparison(page,state) {
   const check=detail.getByRole('button',{name:'同次计委决策核对'});
   for(const width of [1440,375]){
     await page.setViewportSize({width,height:900});
+    const panels=page.locator('.history-archive-nav > .card');
+    await panels.nth(1).waitFor();
+    assert.deepEqual(await panels.locator('h2').allTextContents(),['计委记录','计划快照']);
+    assert.ok(await panels.evaluateAll(([committee,plans])=>committee.getBoundingClientRect().bottom<plans.getBoundingClientRect().top));
     await page.locator('[data-committee-decision="2"]').click();
     await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
     assert.equal(await detail.getByText('数量冲突').count(),0);
