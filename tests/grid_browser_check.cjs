@@ -75,9 +75,17 @@ function matchingFixture(params) {
 
 async function checkCommitteeComparison(page,state) {
   state.committee={amounts:[]};
-  const items=[1,2,3].map(id=>({id,level:3,period:'2026-10',meeting_no:id===3?2:1,
-    scope:'all',model_count:1,owner:'测试',recorded_at:'2026-10-22T08:00:00+08:00'}));
-  const rows=items.map(({id})=>({decision_id:id,month:'2026-11',model_key:'享界|S9',sop:id===1?null:0}));
+  const items=[1,2,3,4].map(id=>({id,level:3,period:'2026-10',meeting_no:id===3?2:1,
+    scope:'all',model_count:2,owner:'测试'+id,recorded_at:'2026-10-22T08:00:00+08:00'}));
+  const amounts=(model_key,month,values)=>values.map((sop,i)=>({decision_id:[1,2,4][i],model_key,month,sop}));
+  const rows=[
+    ...amounts('享界|S9','2026-10',[0,0]),
+    ...amounts('享界|S9','2026-11',[null,0]),
+    ...amounts('智界|R7','2026-11',[10500,12500,11700]),
+    ...amounts('智界|R7','2026-12',[9500]),
+    ...amounts('智界|R7','2027-01',[null,null]),
+    {decision_id:3,month:'2026-11',model_key:'享界|S9',sop:9000}
+  ];
   await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items}}));
   for(const decision of items){
     const batch_amounts=rows.filter(row=>items[row.decision_id-1].meeting_no===decision.meeting_no);
@@ -103,9 +111,25 @@ async function checkCommitteeComparison(page,state) {
     assert.ok(await check.evaluate(el=>Math.abs(el.getBoundingClientRect().right-el.closest('.panel-head').getBoundingClientRect().right)<20));
     await check.click();
     const dialog=page.getByRole('dialog',{name:'同次计委决策核对'});
-    await dialog.getByText('数量冲突').waitFor();
-    assert.match(await dialog.innerText(),/#1 · 未填写\s+#2 · 0/);
+    await dialog.waitFor();
+    const body=dialog.locator('tbody tr');
+    const statuses=dialog.locator('.check-status');
+    assert.deepEqual(await statuses.allTextContents(),['数量冲突','数量冲突','一致','单条记录','未填写']);
+    assert.deepEqual(await body.first().locator('.check-amount > span:last-child').allTextContents(),['未填写','0','未覆盖']);
+    assert.deepEqual(await dialog.locator('.check-spread').evaluateAll(cells=>cells.map(c=>c.lastChild.textContent)),['—','2,000','0','—','—']);
+    assert.match(await dialog.locator('thead').textContent(),/#2 · 已选.*测试2/);
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    if(width===375)assert.ok(await dialog.locator('.table-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await dialog.getByRole('button',{name:'仅看冲突 2'}).click();
+    assert.equal(await body.count(),2);
+    await dialog.getByLabel('车型',{exact:true}).selectOption('享界|S9');
+    assert.equal(await body.count(),1);
+    await dialog.getByLabel('目标月',{exact:true}).selectOption('2026-10');
+    assert.ok(await dialog.getByText('所选范围内没有数量冲突').isVisible());
+    await dialog.getByRole('button',{name:'全部 1'}).click();
+    assert.equal(await statuses.innerText(),'一致');
+    await dialog.getByLabel('目标月',{exact:true}).selectOption('2026-12');
+    assert.ok(await dialog.getByText('所选车型在该月没有记录').isVisible());
     await dialog.press('Escape');
     assert.ok(await detail.getByRole('button',{name:'补填决议日期'}).isVisible());
     await page.locator('[data-committee-decision="3"]').click();

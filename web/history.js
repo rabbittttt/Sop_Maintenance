@@ -59,6 +59,7 @@ function committeeHistoryMonths({start_month,end_month}){
 function committeeBatchTitle(item){
   return `${item.period} · ${committeeLevels[item.level]} · 第 ${item.meeting_no??1} 次`;
 }
+let committeeHistoryById=new Map();
 function committeeHistory(items,selectedId){
   if(!state.committee)return '';
   const batches=new Map();
@@ -279,23 +280,84 @@ async function adjustmentsPage(){
     if(page==='adjustments'&&request===activeRequest)host.innerHTML=`<div class="empty-state" role="alert">${esc(error.message)}</div>`;
   }
 }
-function openCommitteeComparison(decision,rows){
+function committeeComparisonRows(rows){
   const groups=new Map();
   for(const row of rows){
     const key=JSON.stringify([row.model_key,row.month]);
-    if(!groups.has(key))groups.set(key,[]);
-    groups.get(key).push(row);
+    if(!groups.has(key))groups.set(key,{model:row.model_key,month:row.month,amounts:new Map()});
+    groups.get(key).amounts.set(row.decision_id,row.sop);
   }
-  const body=[...groups.values()].map(entries=>{
-    const first=entries[0], conflict=new Set(entries.map(row=>row.sop)).size>1;
-    const values=entries.map(row=>`#${esc(row.decision_id)} · ${row.sop==null?'未填写':fmt(row.sop)}`).join('　');
-    return `<tr><td>${esc(committeeModelName(first.model_key))}</td><td>${esc(first.month)}</td>
-      <td>${values}</td><td>${conflict?'<span class="badge warn">数量冲突</span>':'—'}</td></tr>`;
-  }).join('');
+  return [...groups.values()].map(group=>{
+    const values=[...group.amounts.values()];
+    const conflict=new Set(values).size>1;
+    const status=conflict?'数量冲突':values[0]==null?'未填写':values.length===1?'单条记录':'一致';
+    const spread=values.length>1&&values.every(Number.isFinite)?Math.max(...values)-Math.min(...values):null;
+    return {...group,conflict,status,spread};
+  }).sort((a,b)=>Number(b.conflict)-Number(a.conflict));
+}
+function openCommitteeComparison(decision,rows){
+  const groups=committeeComparisonRows(rows);
+  const models=[...new Set(rows.map(row=>row.model_key))];
+  const months=[...new Set(rows.map(row=>row.month))].sort();
+  const records=[...new Set(rows.map(row=>row.decision_id))].sort((a,b)=>a-b).map(id=>{
+    const item=committeeHistoryById.get(id);
+    const recorded=item?.recorded_at?dateText(item.recorded_at):'';
+    const info=esc([item?.owner,recorded.slice(5,16)].filter(Boolean).join(' · '));
+    const title=esc([item?.owner,recorded&&'录入 '+recorded].filter(Boolean).join(' · '));
+    const label=`<span${id===decision.id?' class="check-selected"':''}>#${esc(id)}${id===decision.id?' · 已选':''}</span>`;
+    return {id,header:`<th scope="col" class="number" title="${title}">记录 ${label}<small>${info}</small></th>`,
+      mobile:`<span class="check-mobile">${label}　${info}</span>`};
+  });
   openDialog(`<section id="committee-comparison"><h2>同次计委决策核对</h2>
-    <p class="subtitle">${esc(committeeBatchTitle(decision))}</p>
+    <p class="subtitle">${esc(committeeBatchTitle(decision))} · ${records.length} 条记录 · 计委量（台）</p>
+    <div class="check-toolbar">
+      <div class="segmented" role="group" aria-label="核对范围">
+        <button type="button" aria-pressed="true">全部 <span></span></button>
+        <button type="button" aria-pressed="false">仅看冲突 <span></span></button>
+      </div>
+      <select class="control" aria-label="车型">${opt('','全部车型','')}${models.map(key=>opt(key,committeeModelName(key),'')).join('')}</select>
+      <select class="control" aria-label="目标月">${opt('','全部目标月','')}${months.map(m=>opt(m,m,'')).join('')}</select>
+    </div>
     <div class="table-scroll" tabindex="0" aria-label="同次计委决策核对"><table class="detail-table">
-    <thead><tr><th>品牌 / 车型</th><th>目标月</th><th>记录编号 · 计委量</th><th>核对结果</th></tr></thead><tbody>${body}</tbody></table></div></section>`);
+      <thead><tr><th scope="col">品牌 / 车型</th><th scope="col">目标月</th><th scope="col">核对结果</th>
+        <th scope="col" class="number">最大差额</th>${records.map(r=>r.header).join('')}</tr></thead>
+      <tbody></tbody></table>
+      <div class="empty-state compact" role="status" hidden></div>
+    </div></section>`);
+  const panel=$('#committee-comparison');
+  const [model,month]=$$('select',panel);
+  const [all,conflicts]=$$('.segmented button',panel);
+  const renderRow=group=>{
+    const cells=records.map(({id,mobile})=>{
+      const value=group.amounts.get(id);
+      const text=!group.amounts.has(id)?'未覆盖':value==null?'未填写':fmt(value);
+      return `<td class="number check-amount${value==null?' check-missing':''}">${mobile}<span>${text}</span></td>`;
+    }).join('');
+    return `<tr${group.conflict?' class="check-conflict"':''}>
+      <th scope="row">${esc(committeeModelName(group.model))}</th><td class="check-month">${esc(group.month)}</td>
+      <td class="check-status">${group.conflict?`<span class="badge warn">${group.status}</span>`:group.status}</td>
+      <td class="number check-spread"><span class="check-mobile">最大差额 </span>${fmt(group.spread)}</td>${cells}</tr>`;
+  };
+  function render(){
+    const filtered=groups.filter(g=>(!model.value||g.model===model.value)&&(!month.value||g.month===month.value));
+    const issues=filtered.filter(g=>g.conflict);
+    const onlyConflicts=conflicts.getAttribute('aria-pressed')==='true';
+    const visible=onlyConflicts?issues:filtered;
+    $('span',all).textContent=filtered.length;
+    $('span',conflicts).textContent=issues.length;
+    $('tbody',panel).innerHTML=visible.map(renderRow).join('');
+    const empty=$('.empty-state',panel);
+    empty.hidden=visible.length>0;
+    if(!visible.length)empty.textContent=filtered.length?'所选范围内没有数量冲突':'所选车型在该月没有记录';
+    $('.table-scroll',panel).scrollTop=0;
+  }
+  for(const button of [all,conflicts])button.onclick=()=>{
+    all.setAttribute('aria-pressed',String(button===all));
+    conflicts.setAttribute('aria-pressed',String(button===conflicts));
+    render();
+  };
+  model.onchange=month.onchange=render;
+  render();
 }
 function renderCommitteeDecision(detail){
   const {decision,amounts,products=[],plans=[]}=detail;
@@ -382,7 +444,8 @@ async function historyPage(saved=null) {
     currentSnapshot=saved;
     currentCommitteeDecision=null;
   }
-  const selectedDecision=committees.items.find(item=>item.id===currentCommitteeDecision?.decision.id);
+  committeeHistoryById=new Map(committees.items.map(item=>[item.id,item]));
+  const selectedDecision=committeeHistoryById.get(currentCommitteeDecision?.decision.id);
   const decisionId=selectedDecision?.id??(!snapshotList.length?committees.items[0]?.id:null);
   const snapshotId=decisionId==null?(snapshotList.find(item=>item.id===currentSnapshot?.snapshot.id)??snapshotList[0])?.id:null;
   const rows=snapshotList.map(s=>`<button type="button" class="snapshot-item${s.id===snapshotId?' active':''}" data-snapshot="${esc(s.id)}">
