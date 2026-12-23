@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 import hashlib
 
 from .order_reports import iter_series
+from .order_identity import clean_text, eligible, subject_names, version_id
 from .order_source import report_snapshot
 from .option_mix import _share_display
 
@@ -22,7 +23,8 @@ def _table(series):
     table = {"source_sheet": f"{series['name']}by{suffix}", "columns": columns, "rows": [],
              "latest_date": None, "covered_days": 0, "range_counts": grain in ("day", "month"),
              "subject_key": series["subject_key"], "scope": series["scope"], "brand": series["brand"],
-             "member_keys": [m["member_key"] for m in series["member"]]}
+             "member_keys": [m["member_key"] for m in series["member"]],
+             "members": [m["name"] for m in series["member"]]}
     items = sorted(series["mix_item"], key=lambda item: item["item_no"])
     facts = {(r["period_no"], r["item_no"]): r for r in series["mix"]}
     if {item for _, item in facts}.difference(item["item_no"] for item in items):
@@ -63,19 +65,29 @@ def _table(series):
     return table
 
 
-def option_tables(ref):
+def option_tables(ref, secondary=()):
     sheets = {}
     with report_snapshot([ref]) as (db, current):
         for series in iter_series(db, current[ref.name]):
             if series["scope"] not in ("generation", "combined"):
                 continue
+            if not eligible(series["name"], secondary) or any(
+                    not eligible(member["name"], secondary) for member in series["member"]):
+                continue
             tables = sheets.setdefault(series["name"], {"tables": {}})["tables"]
             if series["grain"] in tables:
                 raise ValueError("锁单报表存在重复代际或多个无法区分的期次")
             tables[series["grain"]] = _table(series)
-    if not sheets:
+    names = subject_names(sheets, secondary)
+    selected = {}
+    for raw, name in names.items():
+        tables = selected.setdefault(name, {"tables": {}})["tables"]
+        if tables.keys() & sheets[raw]["tables"].keys():
+            raise ValueError(f"锁单报表存在重复代际和周期：{name}")
+        tables.update(sheets[raw]["tables"])
+    if not selected:
         raise ValueError("未找到车型代际的锁单数据")
-    return sheets
+    return selected
 
 
 def _month_coverage(p, cutoff):
@@ -99,13 +111,9 @@ def lock_data(ref, sheets, observation, basis):
     products, sales, models, sources = [], [], [], []
     last_month = observation.strftime("%Y-%m")
     monthly = {name: info["tables"]["month"] for name, info in sheets.items() if "month" in info["tables"]}
-    individual = {table["subject_key"] for table in monthly.values() if table["scope"] == "generation"}
+    seen = set()
     for name, table in monthly.items():
-        # The SOP model catalog already derives its own summaries from the members.
-        if individual.intersection(table["member_keys"]):
-            continue
         product = _product(name, "", table["brand"])
-        stable = table["subject_key"].removeprefix("gen:") if table["scope"] == "generation" else name
         source_id = "src_" + hashlib.sha256((ref.name + "|" + table["source_sheet"]).encode()).hexdigest()[:12]
         sources.append({"id": source_id, "file": ref.name, "sheet": table["source_sheet"],
                         "range": table["subject_key"], "revision": ref.revision, "metric": "delivery_reference"})
@@ -116,16 +124,19 @@ def lock_data(ref, sheets, observation, basis):
                 continue
             months[i] = {"source_id": source_id, "month": month, **_month_coverage(p, cutoff)}
             if "month_locks" in table:
-                models.append({**months[i], "brand": product["brand"], "model": product["model"],
+                models.append({**months[i], "subject_id": product["id"], "brand": product["brand"], "model": product["model"],
                                "generation": name, "model_year": product["version"], "metric": "locked_orders",
                                "value": table["month_locks"][i], "grain": "model_generation",
                                "source_cell": f"{month} / 交车锁单", "is_allocated": False})
         for item in table["rows"]:
             if item["dimension"] != "版本":
                 continue
-            label = item["option"]
-            pid = "v_" + hashlib.sha256((stable + "\x1f" + label).encode()).hexdigest()[:16]
-            products.append({"id": pid, "brand": product["brand"], "model": product["model"],
+            label = clean_text(item["option"])
+            pid = version_id(name, label)
+            if not label or pid in seen:
+                raise ValueError(f"锁单报表版本为空或重复：{name} {label}")
+            seen.add(pid)
+            products.append({"id": pid, "subject_id": product["id"], "brand": product["brand"], "model": product["model"],
                              "version": label, "source_version": f"{product['version']} · {label}",
                              "model_year": product["version"], "configuration": label,
                              "generation": name, "name": f"{name} {label}", "source_backed": True})

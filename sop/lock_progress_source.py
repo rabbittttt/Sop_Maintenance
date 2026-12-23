@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 
 from .source_rules import normalize_generation
+from .order_identity import compact_text, eligible
 from .store import TZ
 
 
@@ -75,7 +76,8 @@ def _observations(table, today):
 
 def _target_locks(target, sources, tables):
     result = {"daily": {}, "covered_dates": set(), "sources": (), "reason": ""}
-    names = {normalize_generation(name) for name in target.get("source_generations", ()) if name}
+    key = compact_text if target.get("order_subject") else normalize_generation
+    names = {key(name) for name in target.get("source_generations", ()) if name}
     if not names or any(name not in sources for name in names):
         result["reason"] = "缺少车型或成员代际的交车锁单日表"
         return result
@@ -83,8 +85,8 @@ def _target_locks(target, sources, tables):
         result["reason"] = "车型关联多个代际，交车锁单口径不唯一"
         return result
 
-    # The model lock total adds distinct standard and BETA sheets. Summaries
-    # use the configured members, never their own redundant summary sheet.
+    # Historical plans can have multiple contributors. Order subjects always
+    # use their own sheet, including when reading an older published batch.
     result["sources"] = tuple(sorted(raw for name in names for raw in sources[name]))
     observations = []
     for raw in result["sources"]:
@@ -110,9 +112,12 @@ def load_daily_locks(published_sheets, targets, today: date):
     covered_dates also includes blank or ambiguous days so a correction can
     supersede an older value without treating a missing observation as zero.
     """
-    sources = defaultdict(list)
+    sources, primary = defaultdict(list), defaultdict(list)
     tables = {}
     for raw, sheet in (published_sheets or {}).items():
         sources[normalize_generation(raw)].append(raw)
+        if eligible(raw):
+            primary[compact_text(raw)].append(raw)
         tables[raw] = _observations(sheet.get("tables", {}).get("day"), today)
-    return {key: _target_locks(target, sources, tables) for key, target in targets.items()}
+    return {key: _target_locks(target, primary if target.get("order_subject") else sources, tables)
+            for key, target in targets.items()}

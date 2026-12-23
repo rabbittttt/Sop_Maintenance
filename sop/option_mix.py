@@ -14,7 +14,8 @@ import openpyxl
 
 from .order_source import Report
 from .paths import PROJECT_ROOT, order_workbook, source_directory
-from .source_rules import load_merge_rules, normalize_generation
+from .source_rules import normalize_generation
+from .order_identity import order_rules, secondary_keys, subjects_from_sheets, workbook_subjects
 
 
 SOURCE_NAME = "鸿蒙智行锁单选配比例分析.xlsx"
@@ -255,18 +256,16 @@ def _range_table(table, grain, start, end):
 
 
 @lru_cache(maxsize=4)
-def _read_cached(path_string, size, modified_ns, changed_ns):
+def _read_cached(path_string, size, modified_ns, changed_ns, secondary):
     path = Path(path_string)
     workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
         sheets = {}
+        names = workbook_subjects(workbook.sheetnames, secondary)
         for sheet in workbook.worksheets:
-            grain = {"by天": "day", "by周": "week", "by月": "month"}.get(sheet.title[-3:])
-            if not grain:
+            if sheet.title not in names:
                 continue
-            generation = sheet.title[:-3].strip()
-            if " " not in generation:  # The workbook also has brand and group totals.
-                continue
+            generation, grain = names[sheet.title]
             sheets.setdefault(generation, {"tables": {}})["tables"][grain] = _period_table(sheet, grain)
         if not sheets:
             raise OptionMixError("锁单选配表没有可识别的车型代际日表、周表或月表。")
@@ -275,16 +274,17 @@ def _read_cached(path_string, size, modified_ns, changed_ns):
         workbook.close()
 
 
-def _source_rows(path):
+def _source_rows(path, source_dir=None):
+    secondary = frozenset(secondary_keys(source_dir or source_directory(PROJECT_ROOT)))
     if isinstance(path, Report):
         from .report_lock import option_tables
-        return option_tables(path), "ready", None
+        return option_tables(path, secondary), "ready", None
     identity = str(path.resolve())
     with _CACHE_LOCK:
         try:
             stat = path.stat()
             cache_key = (identity, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-            sheets = _read_cached(*cache_key)
+            sheets = _read_cached(*cache_key, secondary)
             after = path.stat()
             if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != cache_key[1:]:
                 _read_cached.cache_clear()
@@ -300,7 +300,7 @@ def _source_rows(path):
 def source_sheets(source_dir=None, *, workbook=None):
     """Parse the same source version as monthly locks before it is published."""
     path = workbook or order_workbook(source_dir or source_directory(PROJECT_ROOT))
-    sheets, status, error = _source_rows(path)
+    sheets, status, error = _source_rows(path, source_dir)
     if status != "ready":
         raise OptionMixError(error or "选配来源尚未稳定。")
     return sheets
@@ -310,9 +310,11 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
     """Return shares for the requested period and map summary source names."""
     if published_sheets is None:
         path = order_workbook(source_dir or source_directory(PROJECT_ROOT))
-        sheets, status, error = _source_rows(path)
+        sheets, status, error = _source_rows(path, source_dir)
     else:
         sheets, status, error = published_sheets, "ready", None
+    rules = order_rules(subjects_from_sheets(sheets))
+    sheets = {name: sheet for name, sheet in sheets.items() if name in rules["subjects"]}
     choices = {"near28": "近28天"}
     available = {key for sheet in sheets.values() for table in sheet.get("tables", {}).values()
                  for key in table["columns"]}
@@ -343,33 +345,16 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
         elif basis == "near28":
             selected[name] = sheet
     sheets = selected
-    rules = load_merge_rules()  # Shared generation rules can change without restarting the service.
     groups = rules["groups"]
-    members = {normalize_generation(member) for values in groups.values() for member in values}
-    alias_to_summary = {}
-    for summary in groups:
-        normalized = normalize_generation(summary)
-        alias_to_summary[normalized] = summary
-        short = normalized.removesuffix("汇总").strip()
-        if short not in members:
-            alias_to_summary[short] = summary
-    sources = {}
-    for raw_generation, sheet in sheets.items():
-        normalized = normalize_generation(raw_generation)
-        summary = alias_to_summary.get(normalized)
-        generation = summary or raw_generation
-        priority = 1 if summary and normalized == normalize_generation(summary) else 0
-        if generation not in sources or priority > sources[generation][0]:
-            sources[generation] = (priority, raw_generation, sheet)
     rows, missing_summaries, issues, unclassified_dimensions = [], [], [], set()
     source_coverage = []
     for summary in groups:
-        chosen = sources.get(summary)
+        chosen = sheets.get(summary)
         if chosen is None:
             missing_summaries.append({"generation": summary, "error": f"原始锁单选配表缺少该汇总代际自身的 {suffix} 比例。"})
-        elif chosen[2]["error"] or not any(row["share"] is not None for row in chosen[2]["rows"]):
-            missing_summaries.append({"generation": summary, "error": chosen[2]["error"] or f"汇总代际{label}占比没有可读取数值。"})
-    for generation, (_, raw_generation, sheet) in sources.items():
+        elif chosen["error"] or not any(row["share"] is not None for row in chosen["rows"]):
+            missing_summaries.append({"generation": summary, "error": chosen["error"] or f"汇总代际{label}占比没有可读取数值。"})
+    for generation, sheet in sheets.items():
         if sheet["error"]:
             issues.append({"generation": generation, "source_sheet": sheet["source_sheet"], "error": sheet["error"]})
             continue
@@ -377,7 +362,8 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
             continue
         if sheet["latest_date"]:
             source_coverage.append((sheet["latest_date"], sheet["covered_days"]))
-        brand, _, model = generation.partition(" ")
+        brand = rules["subjects"][generation]["brand"]
+        model = generation.removeprefix(brand).strip()
         for row in sheet["rows"]:
             dimension = row["dimension"]
             classified = True if dimension in VEHICLE_OPTION_DIMENSIONS else False if dimension in NON_VEHICLE_DIMENSIONS else None
@@ -388,7 +374,7 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
                                "source_cell": row["source_cell"], "dimension": dimension,
                                "option": row["option"], "error": row["source_error"]})
             rows.append({"generation": generation, "normalized_generation": normalize_generation(generation),
-                         "source_generation": raw_generation,
+                         "source_generation": generation, "subject_id": rules["subjects"][generation]["id"],
                          "brand": brand, "model": model,
                          "source_sheet": sheet["source_sheet"], "latest_date": sheet["latest_date"],
                          "covered_days": sheet["covered_days"], "is_vehicle_option": classified, **row})

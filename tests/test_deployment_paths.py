@@ -127,4 +127,4 @@ class DeploymentPathsTest(unittest.TestCase):
              patch.object(sop_data, '_model_monthly_locks', return_value=[]), \
              patch.object(sop_data, '_build_lock_data', return_value={'meta': {}}):
             sop_data.extract('/explicit/input', version_lock_basis='unconfirmed')
-            source.assert_called_once_with(Path('/explicit/input'), as_of=None)
+            source.assert_called_once_with(Path('/explicit/input'), as_of=None, secondary=set())

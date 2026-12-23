@@ -15,8 +15,9 @@ from pathlib import Path
 from . import dated_plans, correction_ledger
 from .snapshot_plans import compare_plans, freeze_summary_plans
 from .brand import brand_order_key
+from .order_identity import order_rules, publication_subjects, version_id, subject_id
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan, effective_products, plan_total
-from .source_rules import (MergeRuleError, load_merge_rules, summary_names, project_generation_sources,
+from .source_rules import (MergeRuleError, load_merge_rules, summary_names, project_generation_sources, order_source_view,
                            normalize_generation, product_display_model, catalog_model_input,
                            project_generation_hierarchy, generation_display_model, generation_parent,
                            _generations as source_generations)
@@ -161,6 +162,7 @@ class SOPStore:
     def __init__(self, db_path, sales_path, clock=now_local):
         self.db_path = Path(db_path)
         self.sales_path = Path(sales_path)
+        self._order_rules_cache = None
         self.clock = clock
         self.lock = threading.RLock()
         self.catalog_operation_details = {}
@@ -345,7 +347,12 @@ class SOPStore:
         if not isinstance(data, dict) or not isinstance(data.get("products"), list) or not isinstance(data.get("sales"), list):
             raise ValidationError("销量数据结构无效。")
         from .model_delete import filter_deleted_sources
-        return filter_deleted_sources(self.db, data)
+        data = filter_deleted_sources(self.db, data)
+        rules = self._published_order_rules(data)
+        if rules is not None:
+            data["meta"]["order_subjects"] = rules["subjects"]
+            return order_source_view(data, rules)
+        return data
 
     @staticmethod
     def _catalog_product(row):
@@ -354,7 +361,10 @@ class SOPStore:
         item = dict(source)
         item["version"] = display_version(source.get("version"), source.get("configuration") or "未命名版本")
         item.update({key: value for key, value in overrides.items() if key in {"brand", "model", "version", "plan_level", "summary_generation"}})
-        item["version"] = display_version(item.get("version"))
+        if source.get("subject_id"):
+            item["version"] = overrides.get("version") or source["version"]
+        else:
+            item["version"] = display_version(item.get("version"))
         if is_model_plan(item):
             item.update(plan_level="model", version=MODEL_PLAN_LABEL)
         item.update({"id": row["id"], "active": bool(row["active"]),
@@ -394,13 +404,15 @@ class SOPStore:
 
     def _known_summary_names(self, rules=None):
         rules = rules or self._generation_rules()
+        if "subjects" in rules:
+            return summary_names(rules)
         members = {normalize_generation(member) for group in rules["groups"].values() for member in group}
         known = {normalize_generation(row[0]) for row in self.db.execute("SELECT generation FROM generation_summary_history")}
         return summary_names(rules) | (known - members)
 
     def _remap_sales(self, data, aliases):
         result = dict(data)
-        known = self._known_summary_names() if aliases else set()
+        known = self._known_summary_names() if aliases and "order_subjects" not in data.get("meta", {}) else set()
         excluded_aliases = {p["id"] for p in data.get("products", [])
                             if p["id"] in aliases and source_generations(p)
                             and all(normalize_generation(g) in known for g in source_generations(p))}
@@ -425,8 +437,13 @@ class SOPStore:
         created = False
         recorded = stamp(self.clock())
         for name in rules["groups"]:
-            pid = "summary_plan_" + hashlib.sha256(normalize_generation(name).encode("utf-8")).hexdigest()[:24]
-            labels = {"brand": normalize_generation(name).partition(" ")[0],
+            if "subjects" in rules:
+                pid = subject_id(name)
+                brand = rules["subjects"][name]["brand"]
+            else:
+                pid = "summary_plan_" + hashlib.sha256(normalize_generation(name).encode("utf-8")).hexdigest()[:24]
+                brand = normalize_generation(name).partition(" ")[0]
+            labels = {"brand": brand,
                       "model": generation_display_model(name), "version": MODEL_PLAN_LABEL,
                       "plan_level": "model", "summary_generation": name}
             cursor = self.db.execute("""INSERT OR IGNORE INTO product_catalog
@@ -443,9 +460,24 @@ class SOPStore:
         if created:
             self._record_catalog("汇总规则", "建立或更新汇总代际计划总量；原计划保留")
 
+    def _published_order_rules(self, data=None):
+        """Use the same publication as the quantities. Old snapshots have no subject catalog."""
+        try:
+            stat = self.sales_path.stat()
+        except FileNotFoundError:
+            return None
+        key = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        if self._order_rules_cache is None or self._order_rules_cache[0] != key:
+            if data is None:
+                with self.sales_path.open("r", encoding="utf-8-sig") as stream:
+                    data = json.load(stream)
+            subjects = publication_subjects(data)
+            self._order_rules_cache = (key, order_rules(subjects) if subjects is not None else None)
+        return self._order_rules_cache[1]
+
     def _generation_rules(self):
         try:
-            rules = load_merge_rules()
+            rules = self._published_order_rules() or load_merge_rules()
         except MergeRuleError as error:
             raise ValidationError(str(error)) from error
         self.db.executemany("INSERT OR IGNORE INTO generation_summary_history(generation) VALUES (?)",
@@ -472,9 +504,12 @@ class SOPStore:
             return {key: value for key, value in {**data, "products": catalog}.items() if key != "option_mix_sheets"}
         known = {row[0] for row in self.db.execute("SELECT generation FROM generation_summary_history")}
         mode = self.settings().get("generation_mode", "detail")
-        # Filter raw summary identities before aliases can mix them with real
-        # versions. Both modes use single-generation values as their foundation.
-        source, _ = project_generation_sources(data, "detail", rules, known)
+        # Order summaries have their own lock observations. Older snapshots
+        # derived them from members and excluded summary aliases first.
+        if "subjects" in rules:
+            source = data
+        else:
+            source, _ = project_generation_sources(data, "detail", rules, known)
         result = {**self._remap_sales(source, self.source_aliases()), "products": catalog}
         result.pop("option_mix_sheets", None)
         try:
@@ -564,7 +599,7 @@ class SOPStore:
         """A model reference cannot disambiguate overlapping generations of one ID."""
         if not aliases:
             return
-        known_summaries = self._known_summary_names()
+        known_summaries = (set() if "order_subjects" in data.get("meta", {}) else self._known_summary_names())
         incoming = {p["id"]: p for p in data.get("products", [])}
         catalog = {row["id"]: row for row in self.db.execute("SELECT * FROM product_catalog")}
         for target in set(aliases.values()):
@@ -705,6 +740,27 @@ class SOPStore:
             raise
 
     def _auto_source_bindings(self, data, existing, aliases):
+        if "order_subjects" in data.get("meta", {}):
+            # Only carry an existing ledger row across the ID change when its
+            # original subject and option match exactly. Never join by display
+            # name, campaign alias or a model stripped of its year.
+            previous = defaultdict(set)
+            for pid, row in existing.items():
+                old = json.loads(row["source_json"])
+                if old.get("generation") and old.get("configuration") and not old.get("subject_id"):
+                    previous[version_id(old["generation"], old["configuration"])].add(aliases.get(pid, pid))
+            bindings = {}
+            occupied = {aliases.get(p["id"], p["id"]) for p in data["products"]}
+            for product in data["products"]:
+                pid = product["id"]
+                matches = previous.get(pid, set())
+                if pid in existing or pid in aliases or len(matches) != 1:
+                    continue
+                target = next(iter(matches))
+                if target not in occupied:
+                    bindings[pid] = target
+                    occupied.add(target)
+            return bindings
         incoming = {}
         source_names = defaultdict(list)
         present_targets = {aliases.get(p["id"], p["id"]) for p in data["products"]}

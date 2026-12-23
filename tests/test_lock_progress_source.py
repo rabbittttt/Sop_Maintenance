@@ -101,6 +101,14 @@ class LockProgressSourceTest(unittest.TestCase):
         self.assertFalse(target_row(sheets, MODEL, "未接入", level="summary")["daily"])
         self.assertEqual(target_row(sheets, MODEL)["daily"][date(2026, 4, 2)], 10)
 
+    def test_order_target_never_adds_beta_from_an_old_vintage(self):
+        targets = {"current": {"source_generations": [MODEL], "order_subject": True}}
+        sheets = {"智界R7 2026款": published_days({"2026-04-01": 30}),
+                  MODEL + " BETA": published_days({"2026-04-01": 5})}
+        current = load_daily_locks(sheets, targets, TODAY)["current"]
+        self.assertEqual(current["daily"], {date(2026, 4, 1): 30})
+        self.assertEqual(current["sources"], ("智界R7 2026款",))
+
     def test_legacy_cache_and_unfinished_day_are_not_inferred(self):
         for sheet in ({}, {"tables": {"day": {"rows": [{"counts": [87]}]}}},
                       published_days({}), published_days({"2026-04-21": 15})):

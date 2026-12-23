@@ -1,4 +1,4 @@
-"""Read published generation groups from the vehicle configuration ledger."""
+"""Project order subjects and replay historical vehicle configuration snapshots."""
 from contextlib import closing
 import json
 import sqlite3
@@ -9,6 +9,7 @@ import unicodedata
 from collections import defaultdict
 from pathlib import Path
 from .paths import PROJECT_ROOT, project_path
+from .order_identity import brand_of, clean_text, model_year, YEAR
 
 RULES_DB_PATH = Path("database/vehicle-config/rules/rules.sqlite3")
 MODES = {"detail", "summary"}
@@ -40,7 +41,14 @@ def _product_model_key(product):
 
 def generation_display_model(generation, model=None):
     """Keep year/qualifiers in the visible model; never change source identities."""
-    source_model = normalize_generation(generation).partition(" ")[2].removesuffix("汇总").strip()
+    raw = normalize_generation(generation)
+    brand = brand_of(raw)
+    source_model = raw.removeprefix(brand).removesuffix("汇总").strip()
+    year = YEAR.search(source_model)
+    if year:
+        source_model = clean_text(YEAR.sub(lambda m: " " + m[0][:4] + "款", source_model))
+        if model == model_year(raw, brand)[0]:
+            return source_model
     model = normalize_generation(model) if model is not None else source_model
     suffix = re.search(r"(?:^|\s)(20\d{2}款.*)$", source_model)
     if not suffix:
@@ -164,6 +172,8 @@ def _generations(product):
 
 def summary_names(rules):
     names = {normalize_generation(name) for name in rules["groups"]}
+    if "subjects" in rules:
+        return names
     members = {normalize_generation(member) for group in rules["groups"].values() for member in group}
     # Older source workbooks omit the conventional summary suffix in sheet names.
     names.update(name.removesuffix("汇总").strip() for name in tuple(names)
@@ -229,11 +239,65 @@ def _sum_known(values):
     return sum(known) if known else None
 
 
+def order_source_view(data, rules):
+    """Keep current order subjects, including their own aggregate observations."""
+    subjects = rules["subjects"]
+    removed = set()
+    products = []
+    for product in data.get("products", []):
+        name = product.get("generation") or product.get("source_generation")
+        if (product.get("source_backed") and (name not in subjects or not product.get("source_present", True))
+                or name and "beta" in name.casefold()):
+            removed.add(product["id"])
+            continue
+        if product.get("subject_id") and name:
+            # A persisted plan may still reference an old spelling of the same source.
+            product = {**product, "source_generations": [name]}
+        products.append(product)
+    result = (select_generation_sources(data, rules={"groups": {}, "_excluded_generations": ()}, excluded_ids=removed)
+              if removed else dict(data))
+    result["products"] = products
+    if "option_mix_sheets" in result:
+        result["option_mix_sheets"] = {name: sheet for name, sheet in result["option_mix_sheets"].items()
+                                       if name in subjects}
+    if "model_sales" in result:
+        result["model_sales"] = [row for row in result["model_sales"] if row.get("generation") in subjects]
+    return result
+
+
+def _order_summary(result, raw, groups, owners, products):
+    """Use the combined subject's own versions and quantities, even when members differ."""
+    versions = defaultdict(list)
+    for product in products:
+        if product["id"] in owners:
+            label = product.get("configuration") or product["version"]
+            versions[owners[product["id"]], label].append(product["id"])
+    ids = set()
+    for item in raw.get("products", []):
+        name = item.get("generation")
+        if name not in groups or item.get("summary_generation"):
+            continue
+        label = item.get("configuration") or item["version"]
+        ids.add(item["id"])
+        result["products"].append({**item, "read_only": True, "summary_generation": name,
+                                   "member_generations": groups[name], "member_product_ids": versions[name, label]})
+    result["sales"].extend(row for row in raw.get("sales", []) if row["product_id"] in ids)
+    result["model_sales"].extend(row for row in raw.get("model_sales", []) if row.get("generation") in groups)
+    for field in ("reference", "version_reference"):
+        if isinstance(raw.get(field), dict):
+            result[field] = {**raw[field], "sales": [row for row in raw[field].get("sales", [])
+                                                     if row.get("product_id") not in owners]}
+    return result, []
+
+
 def project_generation_sources(data, mode, rules, known_summaries=()):
-    """Build a read-only summary view from single-generation identities only."""
+    """Project current lock subjects, or derive summaries for pre-order snapshots."""
     from .plan_scope import is_model_plan
     if not isinstance(mode, str) or mode not in MODES:
         raise MergeRuleError("代际视图只能选择单代际或汇总代际。")
+    if "subjects" in rules:
+        data = order_source_view(data, rules)
+        known_summaries = ()
     # History only remembers known summary identities, never old memberships.
     # Current membership always comes from the newly read shared file.
     current_members = {normalize_generation(member) for members in rules["groups"].values() for member in members}
@@ -265,6 +329,8 @@ def project_generation_sources(data, mode, rules, known_summaries=()):
     result["products"] = [p for p in products if p["id"] not in owners]
     result["sales"] = [row for row in detail.get("sales", []) if row.get("product_id") not in owners]
     result["model_sales"] = [row for index, row in enumerate(detail.get("model_sales", [])) if index not in model_owners]
+    if "subjects" in rules:
+        return _order_summary(result, _display_labels(data), groups, owners, products)
     by_id = {p["id"]: p for p in products}
     for summary, members in groups.items():
         selected = [p for p in products if owners.get(p["id"]) == summary]
@@ -346,6 +412,8 @@ def project_generation_hierarchy(data, rules, known_summaries=()):
         ids = [p["id"] for p in grouped[name]]
         present = {generation for product in grouped[name] for generation in _declared_generations(product)}
         missing = [generation for generation in configured_members if normalize_generation(generation) not in present]
+        if "subjects" in rules:
+            parent["subject_id"] = rules["subjects"][name]["id"]
         parent.update(summary_member_product_ids=ids, member_generations=list(configured_members),
                       missing_member_generations=missing, identity_read_only=True, read_only=False)
         result["products"].append(parent)

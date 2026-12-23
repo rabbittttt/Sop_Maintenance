@@ -23,6 +23,13 @@ def _project(catalog, groups, mode, known=()):
 
 def current_scope(store):
     """Use only versions already recorded by SOP's normal catalog refresh."""
+    active = store._published_order_rules()
+    if active is not None:
+        data = {"products": store._catalog_items()}
+        if store.settings().get("generation_mode") == "summary":
+            return project_generation_hierarchy(data, active)[0]
+        data["products"] = [p for p in data["products"] if not p.get("summary_generation")]
+        return project_generation_sources(data, "detail", active)[0]
     rules = store.db.execute("SELECT payload FROM generation_rules_versions ORDER BY id DESC LIMIT 1").fetchone()
     known = {r[0] for r in store.db.execute("SELECT generation FROM generation_summary_history")}
     return _project(store._catalog_items(), json.loads(rules[0]) if rules else {},
@@ -46,7 +53,10 @@ def _targets(sales, month, plans):
         identity = json.dumps([brand, model, parent], ensure_ascii=False, separators=(",", ":"))
         target_id = summary["id"] if summary else "model:" + sha256(identity.encode()).hexdigest()[:24]
         if summary:
-            sources = {normalize_generation(g) for g in summary["member_generations"]}
+            if summary.get("subject_id"):
+                sources = {summary["summary_generation"]}
+            else:
+                sources = {normalize_generation(g) for g in summary["member_generations"]}
         else:
             sources = {g for p in group for g in _declared_generations(p)}
         published = plan_total(contributors, month, plans)
@@ -58,6 +68,7 @@ def _targets(sales, month, plans):
             "id": target_id, "brand": brand, "model": model,
             "label": f"{brand} {model}".strip() + (" · 汇总" if summary else ""),
             "level": "summary" if summary else "model", "product_ids": [p["id"] for p in contributors],
+            "order_subject": any(p.get("subject_id") for p in group),
             "source_generations": sorted(sources), "plan": quantity, "plan_reason": reason,
         }
     return targets

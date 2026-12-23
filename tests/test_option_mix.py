@@ -46,15 +46,15 @@ class OptionMixTest(unittest.TestCase):
             self.add_sheet(book, *generation)
         book.save(self.path)
 
-    def test_source_display_value_summary_alias_and_dimension_types(self):
+    def test_source_display_value_order_members_and_dimension_types(self):
         self.save(("享界 X4 2026款", .7), ("享界 S9 2026款", .2))
         result = read_option_mix(self.root)
         self.assertEqual(result["status"], "ready")
         self.assertEqual((result["latest_date"], result["covered_days"], result["window_days"]),
                          ("2026-08-18", 2, 28))
         self.assertEqual({row["generation"] for row in result["rows"]},
-                         {"享界 X4 2026款汇总", "享界 S9 2026款"})
-        row = next(row for row in result["rows"] if row["generation"] == "享界 X4 2026款汇总"
+                         {"享界 X4 2026款", "享界 S9 2026款"})
+        row = next(row for row in result["rows"] if row["generation"] == "享界 X4 2026款"
                    and row["dimension"] == "动力" and row["option"] == "增程")
         self.assertEqual(row["source_generation"], "享界 X4 2026款")
         self.assertEqual((row["share"], row["share_display"], row["source_cell"]), (.7, "70.00%", "F3"))
@@ -66,8 +66,8 @@ class OptionMixTest(unittest.TestCase):
         self.assertIsNone(next(row for row in result["rows"] if row["dimension"] == "新维度")["is_vehicle_option"])
         self.assertEqual(result["unclassified_dimensions"], ["新维度"])
         self.assertEqual(next(row for row in result["rows"] if row["dimension"] == "版本")["share"], 0)
-        self.assertEqual(result["missing_summaries"], [{"generation": "尊界 X6M 2026款汇总",
-            "error": "原始锁单选配表缺少该汇总代际自身的 by天 比例。"}])
+        self.assertEqual(result["missing_summaries"], [])
+        self.assertEqual(result["merge_groups"], {"享界 X4 2026款": ["享界 S9 2026款", "享界 S9T 2026款"]})
 
     def test_day_range_uses_only_inclusive_date_columns_and_reports_gaps(self):
         book = openpyxl.Workbook()
@@ -149,7 +149,7 @@ class OptionMixTest(unittest.TestCase):
                 self.assertEqual((row["share"], row["source_cell"], row["source_sheet"]),
                                  (value, cell, "智界 R7 2026款by" + grain))
 
-    def test_exact_summary_sheet_wins_and_stale_source_is_obvious(self):
+    def test_distinct_order_subjects_remain_distinct_in_stale_source(self):
         self.save(("享界 X4 2026款", .7))
         original = read_option_mix(self.root)
         self.save(("享界 X4 2026款", .7), ("享界 X4 2026款汇总", .9))
@@ -164,19 +164,18 @@ class OptionMixTest(unittest.TestCase):
         stale = read_option_mix(self.root)
         self.assertEqual(stale["status"], "stale")
         self.assertIn("暂不可读取", stale["error"])
-        self.assertEqual(next(row for row in stale["rows"] if row["dimension"] == "动力"
-                              and row["option"] == "增程")["share"], .9)
+        self.assertEqual({row["generation"]: row["share"] for row in stale["rows"]
+                          if row["dimension"] == "动力" and row["option"] == "增程"},
+                         {"享界 X4 2026款": .7, "享界 X4 2026款汇总": .9})
 
-    def test_missing_source_and_rule_change(self):
+    def test_missing_source_and_independence_from_old_vehicle_rules(self):
         with self.assertRaises(OptionMixError):
             read_option_mix(self.root)
         self.save(("享界 X4 2026款", .7))
-        self.assertFalse(any(row["generation"] == "享界 X4 2026款" for row in read_option_mix(self.root)["rows"]))
+        original = read_option_mix(self.root)
         write_rules(self.rules, {'享界 OTHER 2026款汇总': ['享界 S9 2026款']})
-        result = read_option_mix(self.root)
-        self.assertTrue(any(row["generation"] == "享界 X4 2026款" for row in result["rows"]))
-        self.assertEqual([item["generation"] for item in result["missing_summaries"]],
-                         ["享界 OTHER 2026款汇总"])
+        self.assertEqual(read_option_mix(self.root), original)
+        self.assertEqual(original["missing_summaries"], [])
 
     def test_invalid_and_blank_shares_do_not_turn_into_zero(self):
         self.save(("享界 X4 2026款", .7))

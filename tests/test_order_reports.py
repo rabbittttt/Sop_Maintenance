@@ -93,14 +93,44 @@ class PublishedOrderTests(unittest.TestCase):
         sheets = result["option_mix_sheets"]
         self.assertEqual(sheets[self.model]["tables"]["day"]["daily_locks"],
                          {"2026-12-01": 4, "2026-12-02": 0})
-        with patch("sop.option_mix.load_merge_rules", return_value={"groups": {}}):
-            near = read_option_mix(published_sheets=sheets)
-            self.assertEqual(near["covered_days"], 28)
-            self.assertEqual(near["rows"][0]["share"], .5)
-            self.assertEqual(near["rows"][0]["sample_count"], 10)
-            interval = read_option_mix(published_sheets=sheets, basis="day:2026-12-01..2026-12-02")
-            self.assertEqual(interval["rows"][0]["share"], .25)
+        near = read_option_mix(published_sheets=sheets)
+        self.assertEqual(near["covered_days"], 28)
+        self.assertEqual(near["rows"][0]["share"], .5)
+        self.assertEqual(near["rows"][0]["sample_count"], 10)
+        interval = read_option_mix(published_sheets=sheets, basis="day:2026-12-01..2026-12-02")
+        self.assertEqual(interval["rows"][0]["share"], .25)
         self.assertFalse(list(self.root.rglob(".order-source")))
+
+    def test_order_subject_uses_declared_brand_and_members_and_filters_secondary_and_beta(self):
+        import json
+        from sop.order_identity import subject_id
+        parent = "问界 M8 2025款"
+        child = "问界 M8 2025款 纯电版"
+        (self.input / "小订首销发布.json").write_text(json.dumps({
+            "schemaVersion": 1, "revision": 1, "sheets": [{"name": "阶段汇总",
+            "rows": [["代际名", "二级代际名"], [parent, child]]}]}), encoding="utf-8")
+        with self.writer:
+            self.writer.execute("UPDATE op2_series SET name=?,brand='问界',subject_key='gen:opaque'", (parent,))
+            for sid, name in enumerate((child, "问界 M8 2026款Beta", "问界 测试组合"), 3):
+                self.series(sid, 1, "month")
+                self.writer.execute("UPDATE op2_series SET name=?,brand='问界',subject_key=? WHERE series_id=?",
+                                    (name, "gen:" + str(sid), sid))
+                for suffix in ("period", "mix_item", "mix"):
+                    rows = self.writer.execute(f"SELECT * FROM op2_{suffix} WHERE series_id=2").fetchall()
+                    for row in rows:
+                        self.writer.execute(f"INSERT INTO op2_{suffix} VALUES ({','.join('?' for _ in row)})", (sid, *row[1:]))
+            self.writer.execute("UPDATE op2_series SET scope='combined' WHERE series_id=5")
+            self.writer.executemany("INSERT INTO op2_member VALUES(5,?,?)",
+                                    [("gen:opaque", parent), ("gen:other", "问界 M7 2026款")])
+            self.writer.execute("UPDATE op2_head SET series_count=5,period_count=8,fact_count=14")
+        result = self.publish()
+        subjects = result["meta"]["order_subjects"]
+        self.assertEqual(set(subjects), {parent, "问界 测试组合"})
+        self.assertEqual(subjects[parent]["id"], subject_id(parent))
+        self.assertEqual(subjects["问界 测试组合"]["members"], [parent, "问界 M7 2026款"])
+        self.assertEqual({p["generation"] for p in result["products"]}, set(subjects))
+        self.assertEqual(set(result["option_mix_sheets"]), set(subjects))
+        self.assertEqual([row["value"] for row in result["model_sales"]], [4, 4])
 
     def test_revisions_and_bad_data_keep_last_good(self):
         sales = self.root / "sales.json"

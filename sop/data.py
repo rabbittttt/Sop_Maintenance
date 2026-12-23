@@ -14,6 +14,7 @@ import sys
 
 import openpyxl
 
+from . import order_identity as identity
 from .order_source import Report
 from .paths import PROJECT_ROOT, order_workbook, sales_source_files, source_directory, runtime_data_directory
 
@@ -69,20 +70,14 @@ def _table(workbook, sheet_name, required):
 
 
 def _product(generation, secondary, brand=""):
-    generation, secondary = _text(generation), _text(secondary)
-    key = generation + "\x1f" + secondary
-    brand = _text(brand) or generation.split(" ", 1)[0]
-    model_and_year = generation[len(brand):].strip()
-    match = re.fullmatch(r"(.+?)\s+(20\d{2}款)(.*)", model_and_year)
-    if match:
-        model, version = match.group(1).strip(), (match.group(2) + match.group(3)).strip()
-    else:
-        model, version = model_and_year or generation, "未标年款"
+    generation, secondary = identity.clean_text(generation), identity.clean_text(secondary)
+    brand = identity.clean_text(brand) or identity.brand_of(generation)
+    model, version = identity.model_year(generation, brand)
     if secondary:
         secondary_suffix = secondary[len(generation):].strip() if secondary.startswith(generation) else secondary
         version += " · " + secondary_suffix
     return {
-        "id": "p_" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16],
+        "id": identity.version_id(generation, secondary) if secondary else identity.subject_id(generation),
         "brand": brand, "model": model, "version": version,
         "generation": generation, "secondary_generation": secondary or None,
         "name": secondary or generation,
@@ -344,7 +339,14 @@ def _month(value):
     return None
 
 
-def _extract_version_reference(source_dir=None, *, as_of=None):
+def _monthly_sheets(sheets, secondary):
+    names = identity.workbook_subjects([s.title for s in sheets], secondary)
+    for sheet in sheets:
+        if sheet.title in names and names[sheet.title][1] == "month":
+            yield sheet, names[sheet.title][0]
+
+
+def _extract_version_reference(source_dir=None, *, as_of=None, secondary=()):
     """Read configuration-version monthly quantities from the lock workbook.
 
     Missing cells stay absent. A source month's end day is not fabricated from
@@ -363,13 +365,10 @@ def _extract_version_reference(source_dir=None, *, as_of=None):
             raise FileNotFoundError(f"未找到版本数量来源：{path}")
         workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
         try:
-            for sheet in workbook.worksheets:
-                if not sheet.title.endswith("by月") or " " not in sheet.title:
-                    continue
+            for sheet, generation in _monthly_sheets(workbook.worksheets, secondary):
                 rows = list(sheet.iter_rows(values_only=True))
                 if not rows or tuple(rows[0][:3]) != ("指标", "统计类型", "分类"):
                     continue
-                generation = sheet.title[:-3].strip()
                 base = _product(generation, "")
                 month_columns = [(col, _month(value)) for col, value in enumerate(rows[0]) if col >= 3 and _month(value)]
                 version_rows, controls = [], {}
@@ -392,12 +391,14 @@ def _extract_version_reference(source_dir=None, *, as_of=None):
                                 "range": f"A{min(r for r, _ in version_rows)}:{openpyxl.utils.get_column_letter(len(rows[0]))}{max(r for r, _ in version_rows)}",
                                 "metric": metric["id"], "description": "仅取版本/数量块和年月列；不取占比、总计或其他选配维度。"})
                 for row_num, values in version_rows:
-                    config = _text(values[2])
-                    pid = "v_" + hashlib.sha256((generation + "\x1f" + config).encode("utf-8")).hexdigest()[:16]
-                    products.setdefault(pid, {"id": pid, "brand": base["brand"], "model": base["model"],
-                                             "version": config, "source_version": f"{base['version']} · {config}", "model_year": base["version"],
-                                             "configuration": config, "generation": generation,
-                                             "name": f"{generation} {config}", "source_backed": True})
+                    config = identity.clean_text(values[2])
+                    pid = identity.version_id(generation, config)
+                    if pid in products:
+                        raise ValueError(f"锁单报表存在重复版本：{generation} {config}")
+                    products[pid] = {"id": pid, "subject_id": base["id"], "brand": base["brand"], "model": base["model"],
+                                     "version": config, "source_version": f"{base['version']} · {config}", "model_year": base["version"],
+                                     "configuration": config, "generation": generation,
+                                     "name": f"{generation} {config}", "source_backed": True}
                     for col, month in month_columns:
                         if month > observation.strftime("%Y-%m"):
                             continue
@@ -465,7 +466,7 @@ def _extract_version_reference(source_dir=None, *, as_of=None):
                  "unit": "单", "product_grain": "年款内具体配置版本", "brands": ["问界", "智界", "享界", "尊界", "尚界"],
                  "notes": [
                      "真实版本：仅从车型by月表中“版本/数量”块提取，不把年款或二级代际冒充配置版本。",
-                     "原始来源完整保留；当前展示按车型配置已发布的代际规则选择单代际或派生汇总代际，合计不混用两层数据。",
+                     "代际和汇总成员按订单分析识别，汇总锁单取汇总报表原值。",
                      "不同年款独立；品牌、车型、版本逐级汇总，但不叠加原品牌总计、车型总计及其他选配维度。",
                      "锁单选配表版本数量与交车锁单总行分别读取，不要求合计相等。",
                      "月表最后一列“总计”部分行实际等于最后一个月，未作为跨月总计使用。",
@@ -502,20 +503,17 @@ def _resolve_lock_basis(explicit=None, settings_path=None):
     return basis
 
 
-def _model_monthly_locks(source_dir, *, as_of=None):
+def _model_monthly_locks(source_dir, *, as_of=None, secondary=()):
     """Keep model lock controls at their actual grain; never allocate to versions."""
     path = Path(source_dir) / "鸿蒙智行锁单选配比例分析.xlsx"
     observation = _date(as_of) if as_of else datetime.now(SHANGHAI).date()
     workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
     result = []
     try:
-        for sheet in workbook:
-            if not sheet.title.endswith("by月") or " " not in sheet.title:
-                continue
+        for sheet, generation in _monthly_sheets(list(workbook), secondary):
             rows = list(sheet.iter_rows(values_only=True))
             if not rows or tuple(rows[0][:3]) != ("指标", "统计类型", "分类"):
                 continue
-            generation = sheet.title[:-3].strip()
             product = _product(generation, "")
             source_id = "src_" + hashlib.sha256((path.name + "|" + sheet.title).encode()).hexdigest()[:12]
             lock_rows = [(index, row) for index, row in enumerate(rows, 1)
@@ -528,7 +526,7 @@ def _model_monthly_locks(source_dir, *, as_of=None):
                     if col < 3 or not month or month > observation.strftime("%Y-%m"):
                         continue
                     value = _number(row[col]) if col < len(row) else None
-                    result.append({"brand": product["brand"], "model": product["model"],
+                    result.append({"subject_id": product["id"], "brand": product["brand"], "model": product["model"],
                                    "generation": generation, "model_year": product["version"],
                                    "month": month, "metric": "locked_orders", "value": value,
                                    "grain": "model_generation", "source_id": source_id,
@@ -616,7 +614,7 @@ def _build_lock_data(version_data, model_sales, basis):
         meta["quality"].insert(0, {"level": "warning", "code": "version_locks_unconfirmed", "message": basis_note,
                                    "count": len(locks)})
     meta["notes"] = [
-        "默认指标为锁单，月份和具体配置版本使用与 SOP 相同的产品键；原版本ID保持稳定。",
+        "锁单按订单分析代际和报表版本名称匹配。",
         basis_note,
         "车型月锁单来自“交车锁单/数量”行，版本月锁单来自“版本/数量”明细行；品牌和总计只累加车型数，不与版本数叠加。" if confirmed else
         "车型月锁单来自同页“交车锁单/数量”行，只在车型完整选中时独立显示，不与配置版本数叠加。",
@@ -652,16 +650,21 @@ def extract(source_dir=None, *, as_of=None, version_lock_basis=None, _workbook=N
     source_dir = Path(source_dir) if source_dir is not None else source_directory(ROOT)
     basis = _resolve_lock_basis(version_lock_basis)
     workbook = _workbook or order_workbook(source_dir)
+    secondary = identity.secondary_keys(source_dir)
     if isinstance(workbook, Report):
         from .report_lock import lock_data, option_tables
         observation = _date(as_of) if as_of else datetime.now(SHANGHAI).date()
         if observation is None:
             raise ValueError("as_of 必须是 YYYY-MM-DD 日期")
-        result = lock_data(workbook, option_tables(workbook), observation, basis)
+        result = lock_data(workbook, option_tables(workbook, secondary), observation, basis)
     else:
-        version_data = _extract_version_reference(workbook.parent, as_of=as_of)
-        models = _model_monthly_locks(workbook.parent, as_of=as_of)
+        version_data = _extract_version_reference(workbook.parent, as_of=as_of, secondary=secondary)
+        models = _model_monthly_locks(workbook.parent, as_of=as_of, secondary=secondary)
         result = _build_lock_data(version_data, models, basis)
+    sheets = result.get("option_mix_sheets")
+    if sheets is None:
+        sheets = {p["generation"]: {} for p in result.get("products", []) + result.get("model_sales", [])}
+    result["meta"]["order_subjects"] = identity.subjects_from_sheets(sheets)
     result["meta"]["source_directory"] = str(source_dir.resolve())
     result["meta"]["source_schema_version"] = 2
     return result
