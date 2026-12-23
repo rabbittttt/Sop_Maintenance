@@ -86,7 +86,9 @@ async function checkCommitteeComparison(page,state) {
     ...amounts('智界|R7','2027-01',[null,null]),
     {decision_id:3,month:'2026-11',model_key:'享界|S9',sop:9000}
   ];
-  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items}}));
+  items[0].meeting_date=items[3].meeting_date='2026-10-03';
+  items[2].meeting_date='2026-10-20';
+  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[items[2],items[3],items[0],items[1]]}}));
   for(const decision of items){
     const batch_amounts=rows.filter(row=>items[row.decision_id-1].meeting_no===decision.meeting_no);
     await page.route(origin+'/api/committee-decisions/'+decision.id,route=>route.fulfill({json:{
@@ -103,6 +105,11 @@ async function checkCommitteeComparison(page,state) {
     await panels.nth(1).waitFor();
     assert.deepEqual(await panels.locator('h2').allTextContents(),['计委记录','计划快照']);
     assert.ok(await panels.evaluateAll(([committee,plans])=>committee.getBoundingClientRect().bottom<plans.getBoundingClientRect().top));
+    const meetings=panels.first().locator('.committee-batch');
+    assert.equal(await meetings.count(),2);
+    assert.match(await meetings.first().innerText(),/决议日 2026-10-20/);
+    assert.deepEqual(await meetings.last().locator('strong').allTextContents(),['决议日 2026-10-03','决议日 2026-10-03','决议日 待补填']);
+    assert.match(await page.locator('[data-committee-decision="4"] small').innerText(),/录入 2026-10-22/);
     await page.locator('[data-committee-decision="2"]').click();
     await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
     assert.equal(await detail.getByText('数量冲突').count(),0);

@@ -69,8 +69,8 @@ function committeeHistory(items,selectedId){
     batches.get(title).push(item);
   }
   const records=[...batches].map(([title,batch])=>`<section class="committee-batch"><h3>${esc(title)}</h3>${batch.map(item=>`<button class="snapshot-item${item.id===selectedId?' active':''}" type="button" data-committee-decision="${esc(item.id)}">
-    <div><strong>记录 #${esc(item.id)}</strong><span class="badge neutral">${item.model_count} 个车型</span></div>
-    <p>${esc(committeeScopeName(item)+committeeHistoryMonths(item))}</p><small>${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`).join('')}</section>`).join('');
+    <div><strong>决议日 ${esc(item.meeting_date||'待补填')}</strong><span>记录 #${esc(item.id)}</span><span class="badge neutral">${item.model_count} 个车型</span></div>
+    <p>${esc(committeeScopeName(item)+committeeHistoryMonths(item))}</p><small>录入 ${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`).join('')}</section>`).join('');
   return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2><button type="button" class="button small" id="open-adjustments" data-page="adjustments">计委调整复盘</button></div>${records?`<div class="snapshot-list">${records}</div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
 }
 const adjustmentView={model:'',brand:'',month:''};

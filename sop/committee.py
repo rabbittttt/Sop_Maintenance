@@ -312,11 +312,13 @@ def _metadata(row):
 
 def list_decisions(store):
     # Stored amount rows describe the exact coverage of old and new decisions.
+    # The first occurrence of each meeting sets its group position in History.
+    # Keep undated entries last instead of treating a late entry as a new decision.
     rows = store.db.execute("""SELECT d.id, d.period, d.level, d.meeting_no, d.scope, d.brands, d.model_keys, d.model_count,
         d.owner, d.recorded_at, t.meeting_date, t.date_revision, MIN(a.month) AS start_month, MAX(a.month) AS end_month
         FROM committee_decisions AS d LEFT JOIN committee_amounts AS a ON a.decision_id=d.id
         JOIN committee_dates AS t ON t.id=d.id
-        GROUP BY d.id ORDER BY d.id DESC""")
+        GROUP BY d.id ORDER BY t.meeting_date DESC, d.recorded_at DESC, d.id DESC""")
     return {"items": [_metadata(row) for row in rows]}
 
 

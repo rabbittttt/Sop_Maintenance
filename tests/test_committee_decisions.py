@@ -305,6 +305,23 @@ class CommitteeDecisionsTest(unittest.TestCase):
     def history(self):
         return self.store.committee_decisions()["items"]
 
+    def test_history_orders_by_revised_decision_date_before_entry_time(self):
+        from sop.committee import save_meeting_date
+
+        latest = self.dated("2026-10-20", [], level=1)["committee"]
+        same_day = self.dated("2026-10-20", [], level=2)["committee"]
+        self.now = self.now.replace(hour=13)
+        backfill = self.dated("2026-10-03", [], level=3)["committee"]
+        undated = self.store.save_grid_batch(self.confirm(period=self.current))["committee"]
+
+        def ids():
+            return [item["id"] for item in self.history()]
+
+        self.assertEqual(ids(), [same_day["id"], latest["id"], backfill["id"], undated["id"]])
+        save_meeting_date(self.store, {"id": backfill["id"], "date_revision": backfill["date_revision"],
+                                       "meeting_date": "2026-10-25", "owner": "更正人"})
+        self.assertEqual(ids(), [backfill["id"], same_day["id"], latest["id"], undated["id"]])
+
     def saved_plan(self, pid):
         return self.store.db.execute("SELECT sop FROM plans WHERE product_id=? AND month=?", (pid, self.target)).fetchone()["sop"]
 
