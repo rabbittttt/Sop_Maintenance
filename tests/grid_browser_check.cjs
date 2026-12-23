@@ -300,7 +300,7 @@ async function checkAnnualMatching(page) {
   };
   await page.locator('[data-page="matching"]').click();
   for(const width of [1440,390]) {
-    await page.setViewportSize({width,height:812});
+    await page.setViewportSize({width,height:width===1440?1000:812});
     const scores=page.locator('.match-scores'), weeks=page.locator('.match-weeks');
     await scores.waitFor();
     assert.equal(await weeks.count(),0);
@@ -329,6 +329,13 @@ async function checkAnnualMatching(page) {
     assert.equal(await page.locator('.match-scroll').count(),1);
     assert.equal(await page.locator('.match-key').innerText(),'14 周计分区间');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const weeklyLayout=await weeks.evaluate(table=>{
+      const bottom=table.closest('.match-report').getBoundingClientRect().bottom;
+      const padding=parseFloat(getComputedStyle(table.closest('#app')).paddingBottom);
+      const pane=table.closest('.match-scroll');
+      return {gap:Math.round(innerHeight-bottom-padding),scrollable:pane.scrollHeight>pane.clientHeight};
+    });
+    assert.deepEqual(weeklyLayout,{gap:0,scrollable:true},'Weekly report fits the viewport at '+width+'px');
     assert.equal(await weeks.locator('tbody .match-second').first().innerText(),'2025/09/29');
     assert.equal(await weeks.locator('td.match-window').count(),12*14);
     assert.equal(await weeks.locator('tr').nth(1).locator('[data-match-decision="7"]').count(),1);

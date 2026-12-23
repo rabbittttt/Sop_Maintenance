@@ -954,10 +954,17 @@ dialog:has(#weekly-maintenance) { width: min(500px, calc(100vw - 24px)); }
   border-radius: 3px; background: var(--blue-soft);
 }
 .match-scroll {
-  max-height: min(68dvh,760px); isolation: isolate;
+  max-height: none; isolation: isolate;
   scroll-padding-left: var(--match-first);
 }
-.match-scroll:has(.match-scores) { max-height: none; }
+@media screen {
+  body:has(.match-weeks) { height: 100dvh; min-height: 0; }
+  #app:has(.match-weeks) { min-height: 0; }
+  #app > .match-report:has(.match-weeks) {
+    display: flex; flex-direction: column;
+    min-height: 180px; max-height: 100%; margin-bottom: 0;
+  }
+}
 .match-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .match-table {
   width: max(100%, calc(var(--match-first) + 12 * 74px + var(--match-total) + var(--source-width, 0px)));
