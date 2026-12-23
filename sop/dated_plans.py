@@ -25,27 +25,15 @@ def create_schema(db):
 def _next_days(db, groups, day, start, end):
     # A dated edit that also became current has a normal audit event. Count it
     # once, at the decision date, never again at the time it was typed in.
-    rows = db.execute("""
-        WITH subsequent AS (
-            SELECT e.product_id, e.month, substr(e.recorded_at,1,10) AS day
-            FROM events e
-            WHERE e.entity='plan' AND e.month BETWEEN ? AND ? AND e.recorded_at>?
-              AND (e.action='delete' OR json_extract(e.before_json,'$.sop') IS NOT json_extract(e.after_json,'$.sop'))
-              AND NOT EXISTS (
-                  SELECT 1 FROM committee_decisions d JOIN dated_plan_cells c ON c.decision_id=d.id
-                  WHERE d.operation_id=e.operation_id AND c.product_id=e.product_id AND c.month=e.month)
-            UNION ALL
-            SELECT product_id, month, effective_day FROM dated_plan_cells
-            WHERE month BETWEEN ? AND ? AND effective_day>?
-        )
-        SELECT product_id, month, MIN(day) FROM subsequent WHERE day>? GROUP BY product_id, month
-    """, (start, end, day, start, end, day, day))
+    rows = db.execute("""SELECT product_id,month,MIN(day) FROM plan_input_history
+                         WHERE month BETWEEN ? AND ? AND day>? GROUP BY product_id,month""",
+                      (start, end, day))
     result = {(pid, month): following for pid, month, following in rows}
     # Confirming an unchanged model is also a boundary. History-only tags
     # and matching imports never publish a new current SOP plan.
     confirmations = db.execute("""
         SELECT a.model_key, a.month, MIN(t.effective_day)
-        FROM committee_amounts a JOIN committee_dates t ON t.id=a.decision_id
+        FROM valid_committee_amounts a JOIN committee_dates t ON t.id=a.decision_id
         JOIN committee_decisions d ON d.id=a.decision_id
         WHERE a.month BETWEEN ? AND ? AND t.effective_day>?
           AND d.operation_id NOT LIKE 'history:%'
@@ -137,34 +125,49 @@ def record(db, decision, dated):
 
 
 def annotate(store, items):
-    """Version only affected automatic exports, retaining original Excel backups."""
-    intervals = store.db.execute("""SELECT effective_day, MAX(overlay_end), decision_id FROM dated_plan_cells
-                              WHERE effective_day < overlay_end GROUP BY decision_id, effective_day
-                              ORDER BY decision_id DESC""").fetchall()
+    """Cache counts by snapshot, original decision and correction."""
+    intervals = store.db.execute("""
+        SELECT effective_day, MAX(overlay_end), decision_id, 0 FROM dated_plan_cells
+        WHERE effective_day<overlay_end GROUP BY decision_id,effective_day
+        UNION ALL
+        SELECT effective_day, MAX(overlay_end), 0, correction_id FROM corrected_inputs
+        WHERE effective_day<overlay_end GROUP BY correction_id,effective_day""").fetchall()
     if not intervals:
         return
     for item in items:
-        if item["kind"] in ("daily", "sunday"):
-            for start, end, revision in intervals:
-                if start <= item["business_date"] < end:
-                    # A newly created model total can add an entire plan row.
-                    # Cache counts by immutable snapshot and correction revision.
-                    cached = store.snapshot_plan_counts.get(item["id"])
-                    if not cached or cached["plan_revision"] != revision:
-                        cached = store.get_snapshot(item["id"])["snapshot"]
-                        store.snapshot_plan_counts[item["id"]] = cached
-                    item.update(plan_revision=cached["plan_revision"], plan_count=cached["plan_count"])
-                    break
+        if item["kind"] not in ("daily", "sunday"):
+            continue
+        day = item["business_date"]
+        active = [(d,c) for start,end,d,c in intervals if start<=day<end]
+        if not active:
+            continue
+        key = (max(d for d,_ in active),max(c for _,c in active))
+        cached = store.snapshot_plan_counts.get(item["id"])
+        if not cached or cached[0]!=key:
+            cached = (key, store.get_snapshot(item["id"])["snapshot"])
+            store.snapshot_plan_counts[item["id"]] = cached
+        item.update(cached[1])
 
 
 def project(db, item, payload, *, cutoff=None):
-    """Apply in effective order so an older decision entered last cannot win."""
+    """Apply late entries and their amendments in business order."""
     if item["kind"] not in ("daily", "sunday"):
         return
     day = item["business_date"]
-    rows = db.execute("""SELECT c.* FROM dated_plan_cells c JOIN committee_decisions d ON d.id=c.decision_id
-                         WHERE c.effective_day<=? AND c.overlay_end>? AND (? IS NULL OR d.recorded_at<=?)
-                         ORDER BY c.effective_day, c.decision_id""", (day, day, cutoff, cutoff)).fetchall()
+    rows = db.execute("""
+        SELECT c.product_id,c.month,c.product_json,c.plan_json,c.effective_day,
+               d.recorded_at AS written_at,c.decision_id,0 AS correction_id
+        FROM dated_plan_cells c JOIN committee_decisions d ON d.id=c.decision_id
+        WHERE c.effective_day<=? AND c.overlay_end>? AND (? IS NULL OR d.recorded_at<=?)
+        UNION ALL
+        SELECT c.product_id,c.month,c.product_json,
+               json_object('product_id',c.product_id,'month',c.month,'sop',c.sop,
+                           'owner',r.owner,'reason',r.reason,'updated_at',r.recorded_at),
+               c.effective_day,r.recorded_at,0,c.correction_id
+        FROM corrected_inputs c JOIN plan_corrections r ON r.id=c.correction_id
+        WHERE c.effective_day<=? AND c.overlay_end>? AND (? IS NULL OR r.recorded_at<=?)
+        ORDER BY written_at, correction_id, decision_id, effective_day
+    """, (day, day, cutoff, cutoff)*2).fetchall()
     if not rows:
         return
     plans = {(p["product_id"], p["month"]): p for p in payload["plans"]}
@@ -184,5 +187,10 @@ def project(db, item, payload, *, cutoff=None):
         plans[pid, month] = row
     payload["plans"] = list(plans.values())
     freeze_summary_plans(payload, payload.get("generation_rules", {}).get("groups", {}))
-    item["plan_revision"] = max(change["decision_id"] for change in rows)
+    decision = max(change["decision_id"] for change in rows)
+    correction = max(change["correction_id"] for change in rows)
+    if decision:
+        item["plan_revision"] = decision
+    if correction:
+        item["correction_revision"] = correction
     item["plan_count"] = len(payload["plans"])

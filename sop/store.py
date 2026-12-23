@@ -12,7 +12,7 @@ from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-from . import dated_plans
+from . import dated_plans, correction_ledger
 from .snapshot_plans import compare_plans, freeze_summary_plans
 from .brand import brand_order_key
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan, effective_products, plan_total
@@ -278,6 +278,7 @@ class SOPStore:
                 self.db.execute(f"ALTER TABLE {ledger} ADD COLUMN operation_id TEXT")
             self.db.execute(f"CREATE INDEX IF NOT EXISTS {ledger}_operation ON {ledger}(operation_id) "
                             "WHERE operation_id IS NOT NULL")
+        correction_ledger.create_schema(self.db)
         # Present historical audit entries under the current name without rewriting the ledger.
         self.db.execute("CREATE TEMP VIEW IF NOT EXISTS receipts AS SELECT * FROM main.shipments")
         self.db.execute("""CREATE TEMP VIEW IF NOT EXISTS business_events AS
@@ -1243,7 +1244,7 @@ class SOPStore:
     def data_revision(self):
         with self.lock:
             return ":".join(str(self.db.execute(f"SELECT COALESCE(MAX(id),0) FROM {table}").fetchone()[0])
-                            for table in ("events", "catalog_versions", "settings_versions", "committee_decisions", "committee_meeting_dates"))
+                            for table in ("events", "catalog_versions", "settings_versions", "committee_decisions", "committee_meeting_dates", "plan_corrections"))
 
     def history(self, product_id=None, month=None, entity=None):
         sql, args = "SELECT * FROM business_events WHERE 1=1", []
@@ -1418,7 +1419,7 @@ class SOPStore:
         amounts = actuals(self, sales, months[0] if len(months) == 1 else None)
         # A model entered after its lifecycle began can still have earlier confirmed history.
         backfilled = {(key, month) for key, month in self.db.execute("""
-            SELECT a.model_key,a.month FROM committee_amounts a JOIN committee_decisions d ON d.id=a.decision_id
+            SELECT a.model_key,a.month FROM valid_committee_amounts a JOIN committee_decisions d ON d.id=a.decision_id
             WHERE d.operation_id LIKE 'history:%' AND a.month BETWEEN ? AND ?""", (months[0], months[-1]))}
         products = {month: [p for p in selection if applies(p, month) or (p["id"], month) in existing
                             or (_model_key(p), month) in amounts or (_model_key(p), month) in backfilled]

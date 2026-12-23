@@ -43,7 +43,10 @@ function operationLogRow(item) {
   return `<tr>
     <td>${esc(dateText(item.recorded_at))}</td>
     <td>${esc(item.owner || '—')}</td>
-    <td>${esc(actions.length === 1 ? actions[0] : '批量维护')}${operationDecision(item)}</td>
+    <td>${esc(actions.length === 1 ? actions[0] : '批量维护')}${operationDecision(item)}
+      ${item.correction_status?`<small>${esc(item.correction_status)}</small>`:''}
+      ${item.correction_status==='已作废'?'':item.correction_event?correctionButton('plan',item.correction_event,item.owner,'text-button operation-tag'):
+         item.decision?correctionButton('committee',item.decision.id,item.owner,'text-button operation-tag'):''}</td>
     <td>${esc(subject || '—')}${month ? `<small>${esc(month)}</small>` : ''}</td>
     <td>${visibleDetails}${reason ? `<small>${esc(reason)}</small>` : ''}</td>
   </tr>`;

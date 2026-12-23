@@ -297,19 +297,22 @@ class Reconciliation:
             if not current["due"]:
                 return
             now, friday = stamp(clock), current["friday"]
-            if getattr(self, "_checked_week", None) == current:
+            correction = self.store.db.execute("SELECT MAX(id) FROM plan_corrections").fetchone()[0]
+            check = (current, correction)
+            if getattr(self, "_checked_week", None) == check:
                 return
             existing = self.db.execute("SELECT created_at,payload FROM reconcile_weekly_results WHERE week_of=?",
                                        (friday,)).fetchone()
-            if existing and json.loads(existing["payload"]).get("weekly_maintenance") == current:
-                self._checked_week = current
+            prior = json.loads(existing["payload"]) if existing else {}
+            if prior.get("weekly_maintenance") == current and prior.get("plan_correction") == correction:
+                self._checked_week = check
                 return
             detail = self.detail("workspace", include_baseline=True, first_month=friday[:7])
             sources = {r["source_id"] for r in detail["records"]}
             result = detail["result"]
             result["issues"][:0] = maintenance.issues(current)
             result["stats"]["issue_count"] = len(result["issues"])
-            frozen = {**detail, "id": friday, "week_of": friday, "created_at": now,
+            frozen = {**detail, "plan_correction": correction, "id": friday, "week_of": friday, "created_at": now,
                       "name": friday + " 周对账", "weekly_maintenance": current,
                       "sources": [s for s in detail["sources"] if s["id"] in sources]}
             with self._transaction():
@@ -321,7 +324,7 @@ class Reconciliation:
                         months=excluded.months,payload=excluded.payload""",
                     (friday, now, _encode(frozen["months"]), _encode(frozen)))
 
-            self._checked_week = current
+            self._checked_week = check
 
     def weekly_home(self):
         """Publish only the panel fields. A past week's outstanding reminders stay in its archive."""

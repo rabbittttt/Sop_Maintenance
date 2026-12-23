@@ -69,7 +69,7 @@ function committeeHistory(items,selectedId){
     batches.get(title).push(item);
   }
   const records=[...batches].map(([title,batch])=>`<section class="committee-batch"><h3>${esc(title)}</h3>${batch.map(item=>`<button class="snapshot-item${item.id===selectedId?' active':''}" type="button" data-committee-decision="${esc(item.id)}">
-    <div><strong>决议日 ${esc(item.meeting_date||'待补填')}</strong><span>记录 #${esc(item.id)}</span><span class="badge neutral">${item.model_count} 个车型</span></div>
+    <div><strong>决议日 ${esc(item.meeting_date||'待补填')}</strong><span>记录 #${esc(item.id)}</span><span class="badge neutral">${item.correction_status||item.model_count+' 个车型'}</span></div>
     <p>${esc(committeeScopeName(item)+committeeHistoryMonths(item))}</p><small>录入 ${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`).join('')}</section>`).join('');
   return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2><button type="button" class="button small" id="open-adjustments" data-page="adjustments">计委调整复盘</button></div>${records?`<div class="snapshot-list">${records}</div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
 }
@@ -373,11 +373,11 @@ function renderCommitteeDecision(detail){
   const batch=detail.batch_amounts||[];
   const canCompare=new Set(batch.map(row=>row.decision_id)).size>1;
   $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail">
-    <div class="panel-head"><div><h2>${esc(committeeBatchTitle(decision))} · 记录 #${esc(decision.id)}</h2>
+    <div class="panel-head"><div><h2>${esc(committeeBatchTitle(decision))} · 记录 #${esc(decision.id)}${decision.correction_status?' · '+esc(decision.correction_status):''}</h2>
       <p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>
-      <div class="toolbar">${button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small')}
+      <div class="toolbar">${amounts.length?correctionButton('committee',decision.id,decision.owner)+button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small'):''}
         ${canCompare?'<button type="button" class="button small" id="open-committee-comparison" aria-haspopup="dialog">同次计委决策核对</button>':''}
-      </div></div>${table}${details}</section>`;
+      </div></div>${amounts.length?table+details:''}</section>`;
   if(canCompare)$('#open-committee-comparison').onclick=()=>openCommitteeComparison(decision,batch);
 }
 function editMeetingDate(){

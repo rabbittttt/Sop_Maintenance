@@ -43,7 +43,8 @@ def _page_keys(db, entity, cursor, catalog_details):
                 HAVING COUNT(*) > 1 AND COUNT(DISTINCT entity_key) = COUNT(*)
             ) legacy ON e.operation_id IS NULL AND e.recorded_at = legacy.recorded_at
                     AND e.entity = legacy.entity AND e.owner = legacy.owner"""
-            + (" WHERE e.entity=?" if entity else ""))
+            + " WHERE COALESCE(e.operation_id,'') NOT LIKE 'correct:%'"
+            + (" AND e.entity=?" if entity else ""))
         if entity:
             args.append(entity)
     for kind, table in (("catalog", "catalog_versions"), ("committee", "committee_decisions")):
@@ -58,6 +59,11 @@ def _page_keys(db, entity, cursor, catalog_details):
                 NULL AS operation_id, '' AS owner, 'backfill:' || id AS group_key FROM snapshots WHERE kind='backfill'""")
         sources.append("""SELECT recorded_at, 'plan' AS entity, id AS entry, 'weekly_keep' AS batch,
                 NULL AS operation_id, owner, 'weekly_keep:' || id AS group_key FROM sop_weekly_keeps""")
+    if not entity or entity in ("committee","plan"):
+        sources.append("""SELECT recorded_at, CASE WHEN decision_id IS NULL THEN 'plan' ELSE 'committee' END AS entity,
+                    id AS entry, 'correction' AS batch, NULL AS operation_id, owner, 'correction:'||id AS group_key
+                    FROM plan_corrections""" + (" WHERE decision_id IS NULL" if entity=="plan" else
+                                              " WHERE decision_id IS NOT NULL" if entity else ""))
     # Reconciliation creates its tables only when first used.
     if (not entity or entity == "reconcile") and db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_audit'").fetchone():
@@ -211,6 +217,17 @@ def _reconcile(db, batch, revision):
 
 def _operation(db, key, entity_filter, catalog_at, catalog_details):
     kind, entry = key["entity"], key["entry"]
+    if key["batch"] == "correction":
+        row = db.execute("SELECT * FROM plan_corrections WHERE id=?", (entry,)).fetchone()
+        action = "作废" if row["action"]=="void" else "修改"
+        action += f"计委记录 #{row['decision_id']}" if row["decision_id"] else "历史计划"
+        changes = []
+        for c in json.loads(row["changes"]):
+            old = "空白" if c["sop"] is None else c["sop"]
+            new = "作废" if row["action"]=="void" else c["after"]
+            changes.append({"action":action,"subject":c["label"],"month":c["month"],
+                            "detail":f"{old} → {new}","reason":row["reason"]})
+        return {**changes[0],"entity":kind,"owner":row["owner"],"recorded_at":row["recorded_at"],"changes":changes}
     if kind == "plan" and key["batch"] == "weekly_keep":
         row = db.execute("SELECT brand,week_start FROM sop_weekly_keeps WHERE id=?", (entry,)).fetchone()
         return {"entity": kind, "recorded_at": key["recorded_at"], "owner": key["owner"],
@@ -227,6 +244,7 @@ def _operation(db, key, entity_filter, catalog_at, catalog_details):
     kinds = {kind} if single or not operation_id else ({entity_filter} if entity_filter else ENTITIES)
     values = []
     plan_event = None
+    plan_cells = set()
     if kinds.intersection(EVENT_NAMES):
         if single:
             where, args = "id=?", (entry,)
@@ -243,6 +261,11 @@ def _operation(db, key, entity_filter, catalog_at, catalog_details):
             values.append(_event(row, catalog_at))
             if row["entity"] == "plan" and row["action"] != "delete":
                 plan_event = row["id"]
+                before = json.loads(row["before_json"] or "{}")
+                after = json.loads(row["after_json"])
+                if (after.get("sop") != before.get("sop") and after.get("actual_receipt") is None
+                        and after.get("reason") != "按实际入库量修正"):
+                    plan_cells.add((row["product_id"], row["month"]))
     for member_kind, table in (("catalog", "catalog_versions"), ("committee", "committee_decisions")):
         if member_kind in kinds:
             entries = [entry] if single else [
@@ -265,13 +288,33 @@ def _operation(db, key, entity_filter, catalog_at, catalog_details):
                 item[field] = "批量维护" if field == "action" else ""
         item["detail"] = ""
     if plan_event:
+        amendments = db.execute("""SELECT product_id,month,voided FROM current_input_edits
+                                   WHERE source=?""", (operation_id or f"event:{plan_event}",)).fetchall()
+        if amendments:
+            for pid, month, voided in amendments:
+                if voided:
+                    plan_cells.discard((pid, month))
+                else:
+                    plan_cells.add((pid, month))
+            item["correction_status"] = "已更正" if plan_cells else "已作废"
+        if plan_cells:
+            item["correction_event"] = plan_event
         tagged = db.execute("""SELECT d.id, d.level, d.period, d.meeting_no FROM committee_decisions d
             WHERE d.operation_id=? OR d.id=(SELECT decision_id FROM committee_backfills WHERE event_id=?)""",
             (operation_id, plan_event)).fetchone()
         if tagged:
             item["decision"] = dict(tagged)
-        else:
+        elif item.get("correction_status") != "已作废":
             item["plan_event"] = plan_event
+    if kind=="committee" and not item.get("decision"):
+        tagged = db.execute("SELECT id,level,period,meeting_no FROM committee_decisions WHERE id=?", (entry,)).fetchone()
+        if tagged:
+            item["decision"] = dict(tagged)
+    if item.get("decision") and not item.get("correction_event"):
+        revised = db.execute("SELECT json_array_length(amounts) FROM revised_decisions WHERE decision_id=?",
+                             (item["decision"]["id"],)).fetchone()
+        if revised:
+            item["correction_status"] = "已更正" if revised[0] else "已作废"
     return item
 
 

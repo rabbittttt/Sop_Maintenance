@@ -4,6 +4,7 @@ import json
 from datetime import date
 from functools import lru_cache
 
+from . import correction_ledger
 from .plan_scope import plan_total
 from .store import ConflictError, TZ, ValidationError, month_add, month_range, stamp, text_field, validate_month
 
@@ -64,7 +65,8 @@ def revision(store):
         (SELECT COALESCE(MAX(id), 0) FROM catalog_versions),
         (SELECT COALESCE(MAX(id), 0) FROM settings_versions),
         (SELECT COALESCE(MAX(id), 0) FROM committee_decisions),
-        (SELECT COALESCE(MAX(id), 0) FROM committee_meeting_dates)""").fetchone()
+        (SELECT COALESCE(MAX(id), 0) FROM committee_meeting_dates),
+        (SELECT COALESCE(MAX(id), 0) FROM plan_corrections)""").fetchone()
     return ":".join([store.clock().astimezone(TZ).strftime("%Y-%m"), *map(str, values)])
 
 
@@ -247,7 +249,7 @@ def matching_history(store, products_by_month, cutoffs):
 
     latest = {month: {} for month in products_by_month}
     history = iter(store.db.execute("""
-        SELECT d.id, t.effective_day, a.month, a.model_key, a.sop FROM committee_amounts a
+        SELECT d.id, t.effective_day, a.month, a.model_key, a.sop FROM valid_committee_amounts a
         JOIN committee_decisions d ON d.id=a.decision_id
         JOIN committee_dates t ON t.id=d.id
         WHERE a.month BETWEEN ? AND ? AND t.effective_day < ?
@@ -295,7 +297,7 @@ def state(store, current_period, base_revision, months):
               PARTITION BY d.level, a.model_key, a.month
               ORDER BY t.effective_day DESC, d.period DESC, d.meeting_no DESC, d.recorded_at DESC, d.id DESC
             ) AS rn
-          FROM committee_decisions AS d JOIN committee_amounts AS a ON a.decision_id=d.id
+          FROM committee_decisions AS d JOIN valid_committee_amounts AS a ON a.decision_id=d.id
           JOIN committee_dates AS t ON t.id=d.id
         ) WHERE rn=1 ORDER BY level, model_key, month
         """)
@@ -319,7 +321,12 @@ def list_decisions(store):
         FROM committee_decisions AS d LEFT JOIN committee_amounts AS a ON a.decision_id=d.id
         JOIN committee_dates AS t ON t.id=d.id
         GROUP BY d.id ORDER BY t.meeting_date DESC, d.recorded_at DESC, d.id DESC""")
-    return {"items": [_metadata(row) for row in rows]}
+    items = [_metadata(row) for row in rows]
+    changes = {r[0]: r[1] for r in store.db.execute("SELECT decision_id,json_array_length(amounts) FROM revised_decisions")}
+    for item in items:
+        if item["id"] in changes:
+            item["correction_status"] = "已更正" if changes[item["id"]] else "已作废"
+    return {"items": items}
 
 
 def get_decision(store, decision_id):
@@ -340,9 +347,17 @@ def get_decision(store, decision_id):
         WHERE decision_id=? ORDER BY model_key, month""", (decision_id,))]
     months = {item["month"] for item in amounts}
     metadata.update(start_month=min(months, default=None), end_month=max(months, default=None))
+    revised = correction_ledger.revision(store.db, decision_id)
+    if revised:
+        payload, amounts = json.loads(revised["payload"]), json.loads(revised["amounts"])
+        metadata["correction_status"] = "已更正" if amounts else "已作废"
+        groups = _model_groups(payload)
+        members = contributors(groups, groups)
+        active = {(p["id"], a["month"]) for a in amounts for p in members.get(a["model_key"], ())}
+        payload["plans"] = [p for p in payload["plans"] if (p["product_id"], p["month"]) in active]
     batch_amounts = [dict(item) for item in store.db.execute("""
         SELECT a.model_key, a.month, a.sop, a.decision_id
-        FROM committee_decisions d JOIN committee_amounts a ON a.decision_id=d.id
+        FROM committee_decisions d JOIN valid_committee_amounts a ON a.decision_id=d.id
         WHERE d.period=? AND d.level=? AND d.meeting_no=?
         ORDER BY a.model_key, a.month, d.id""", (metadata["period"], metadata["level"], metadata["meeting_no"]))]
     return {"decision": metadata, "amounts": amounts, "batch_amounts": batch_amounts, **payload}

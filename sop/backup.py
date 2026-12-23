@@ -36,6 +36,8 @@ class SnapshotBackup:
             raise ValidationError("快照类型无效，无法生成 Excel 备份。")
         snapshot_id = int(snapshot["id"])
         suffix = f"_修订{int(snapshot['plan_revision'])}" if snapshot.get("plan_revision") else ""
+        if snapshot.get("correction_revision"):
+            suffix += f"_更正{int(snapshot['correction_revision'])}"
         return self.directory / business_date[:7] / f"SOP快照_{business_date}_{kind}_{snapshot_id:06d}{suffix}.xlsx"
 
     @staticmethod

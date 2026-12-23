@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../web/operation-log.js', import.meta.url), 'utf8');
+const source = ['corrections.js','operation-log.js'].map(file=>
+  readFileSync(new URL('../web/'+file, import.meta.url), 'utf8')).join('\n');
 const elements = new Map();
 const requests = [];
 function node(id) {
@@ -19,7 +20,8 @@ Object.defineProperty(app, 'innerHTML', {set() {
 }});
 const context = vm.createContext({
   page:'operation-log', document:{hidden:false}, pageHeading:()=>'',
-  access:{canWrite:true}, committeeLevels:['普通保存','一级计委','二级计委','三级计委'],
+  button:(label,action,cls,attrs)=>`<button data-action="${action}" ${attrs}>${label}</button>`,
+  access:{canWrite:true,user:'张三'}, committeeLevels:['普通保存','一级计委','二级计委','三级计委'],
   opt:(id, label)=>`<option value="${id}">${label}</option>`,
   URLSearchParams, dateText:v=>v, esc:v=>String(v ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;'),
   $:selector=>elements.get(selector) ?? (selector === '#operation-log-filter' ? null : node(selector)),
@@ -28,7 +30,9 @@ const context = vm.createContext({
 vm.runInContext(source, context);
 const fixture = {recorded_at:'2026-10-22 20:00:00',owner:'张三',action:'修改计划',subject:'智界 R7',month:'2026-12',detail:'SOP计划量 100 → 0',reason:'<test>'};
 const renderTable = vm.runInContext('operationLogTable', context);
-const ordinary = {...fixture, plan_event:25};
+const ordinary = {...fixture, plan_event:25, correction_event:25};
+assert.match(renderTable([ordinary]),/修改 \/ 作废/);
+assert.doesNotMatch(renderTable([{...ordinary,owner:'其他人'}]),/修改 \/ 作废/);
 assert.match(renderTable([ordinary]), /data-action="committee-backfill" data-event="25">补标计委/);
 assert.doesNotMatch(renderTable([fixture]), /补标计委/);
 context.access.canWrite=false;

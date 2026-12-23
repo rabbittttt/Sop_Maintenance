@@ -2,6 +2,7 @@
 from collections import defaultdict
 import json
 
+from .correction_ledger import revised_values
 from .committee import _model_groups
 from .plan_scope import effective_products, is_model_plan, plan_value
 from .reconcile_engine import MAX_SAFE_INTEGER
@@ -86,7 +87,8 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
         if not any(a["month"] in months for a in amounts):
             continue
         raw = db.execute("SELECT payload FROM committee_decisions WHERE id=?", (decision["id"],)).fetchone()
-        frozen = json.loads(raw[0])
+        payload, amounts = revised_values(db, decision["id"], captured_at, raw[0], amounts)
+        frozen = json.loads(payload)
         models = _model_groups(frozen)
         all_products = {p["id"]: p for p in frozen["products"]}
         plans = {(p["product_id"], p["month"]): p for p in frozen["plans"] if p["month"] in months}

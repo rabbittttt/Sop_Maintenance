@@ -11,7 +11,7 @@ const serviceBase = (() => {
 const frameAccount = typeof window === 'undefined' ? null : window.sopFrameAccount;
 const access = {gateway:!!serviceBase,canWrite:!serviceBase && !frameAccount,canManageModels:false,user:'',message:serviceBase?'正在连接业务服务…':''};
 const hasTrustedOperator = () => !!frameAccount || access.gateway || !!access.user;
-const writeActions = new Set(['weekly-keep','weekly-edit','committee-backfill','grid-save','grid-add','manage-products','new-product','rename-model','edit-first','bulk-plan','export-plan','import-plan','detail-edit','edit-receipts','edit-meeting-date','create-snapshot','view-save','view-delete','view-import-local']);
+const writeActions = new Set(['correct-record','weekly-keep','weekly-edit','committee-backfill','grid-save','grid-add','manage-products','new-product','rename-model','edit-first','bulk-plan','export-plan','import-plan','detail-edit','edit-receipts','edit-meeting-date','create-snapshot','view-save','view-delete','view-import-local']);
 const readOnlyMessage = '当前服务暂停写入或连接校验未通过，请稍后重试或联系维护人员。';
 function serviceUrl(path) {
   if (typeof path !== 'string' || !path.startsWith('/api/') || /[\\\r\n]/.test(path)) throw new Error('无效的业务接口地址');
@@ -39,7 +39,7 @@ async function serviceFetch(path, options = {}, writeProbe = false) {
     error.connection = true; error.cause = cause; throw error;
   }
   if (mutating && response.status === 403 && access.gateway) {
-    if (!writeProbe && (await response.clone().json().catch(() => null))?.code === 'model_admin_required') return response;
+    if (!writeProbe && ['model_admin_required','correction_forbidden'].includes((await response.clone().json().catch(() => null))?.code)) return response;
     access.canManageModels = false;
     access.canWrite = false; access.message = readOnlyMessage; applyAccessControls();
     if (!writeProbe) {const error = new Error(readOnlyMessage);error.definite = true;throw error;}
@@ -1614,6 +1614,7 @@ async function renderPage({showResults = false} = {}) {
 async function handleAction(action,el) {
   if(writeActions.has(action))requireWrite();
   if(['weekly-open','weekly-keep','weekly-edit'].includes(action))return maintainWeek(action,el);
+  if(action==='correct-record')return openCorrection(el);
   if(action==='committee-backfill')return openOperationTag(el.dataset.event);
   if(action==='edit-meeting-date')return editMeetingDate();
   if(action==='grid-save')return saveGrid();

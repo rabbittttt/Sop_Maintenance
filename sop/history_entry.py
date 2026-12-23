@@ -61,7 +61,7 @@ def _decision(store, body, products, plans, cells, owner, now, request_id):
         store, sales, now[:7], months[-1], historical={"months": months, "base_revision": committee.revision(store)})
     previous = store.db.execute("""SELECT t.meeting_date,a.model_key,a.month
         FROM committee_decisions d JOIN committee_dates t ON t.id=d.id
-        JOIN committee_amounts a ON a.decision_id=d.id
+        JOIN valid_committee_amounts a ON a.decision_id=d.id
         WHERE d.period=? AND d.level=? AND d.meeting_no=?""",
         (req["period"], req["level"], req["meeting_no"]))
     for day, key, month in previous:

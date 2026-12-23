@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from sop.paths import runtime_data_directory, service_log_directory, source_directory
 from sop.store import ConflictError, ModelAdminRequired, SOPStore, ValidationError, stamp
+from sop.corrections import CorrectionDenied
 from sop.lock_progress import LockProgress
 from sop.model_admin import can_manage_models
 from sop.backup import SnapshotBackup
@@ -370,7 +371,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             return can_manage_models(self.headers, self.identity.get("account"))
 
         def _handle_error(self, error):
-            if isinstance(error, ModelAdminRequired):
+            if isinstance(error, CorrectionDenied):
+                self._json({"code":"correction_forbidden","error":"仅原维护人或管理员可以更正这笔记录。"}, 403)
+            elif isinstance(error, ModelAdminRequired):
                 self._json({"code": "model_admin_required", "error": str(error)}, 403)
             elif isinstance(error, GatewayError):
                 self._json({"error": str(error)}, error.status)
@@ -448,6 +451,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 elif path == "/api/operations/committee":
                     from sop.committee_backfill import preview
                     self._json(preview(store, query.get("event")))
+                elif path == "/api/corrections":
+                    from sop.corrections import preview
+                    self._json(preview(store, query.get("kind"), query.get("id"), self.actor, self._can_manage_models()))
                 elif path == "/api/operations":
                     from sop.operations import list_operations
                     self._json(list_operations(store, query.get("entity"), query.get("cursor")))
@@ -634,6 +640,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 elif path == "/api/operations/committee":
                     from sop.committee_backfill import confirm
                     result = confirm(store, body, actor or body.get("owner"))
+                elif path == "/api/corrections":
+                    from sop.corrections import save
+                    result = save(store, body, actor or ("本地调试" if local_debug else None), self._can_manage_models())
                 elif path == "/api/weekly-maintenance/keep":
                     result = weekly_maintenance.keep(store, body, actor or body.get("owner"))
                 elif path == "/api/history-entries":
@@ -664,7 +673,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     return
                 if reconcile_service_instance is not None and path in {
                         "/api/weekly-maintenance/keep", "/api/plans", "/api/plans/batch-edit",
-                        "/api/plans/import-xlsx"}:
+                        "/api/plans/import-xlsx", "/api/corrections"}:
                     # The plan is already committed. Reporting failures must not replay a user's save.
                     try:
                         reconcile_service_instance.ensure_weekly()

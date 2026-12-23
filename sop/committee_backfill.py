@@ -19,6 +19,8 @@ def _source(store, event_id):
     if not event:
         raise ValidationError("未找到可追溯的 SOP 保存批次。")
     op, saved_at = event["operation_id"], event["recorded_at"]
+    if (op or "").startswith("correct:"):
+        raise ValidationError("请在原计划记录上补标计委。")
     if op:
         where, args = "operation_id=?", (op,)
     else:
@@ -75,12 +77,27 @@ def _source(store, event_id):
         SELECT e.after_json FROM latest JOIN events e ON latest.id=e.id
         WHERE e.action!='delete' ORDER BY e.product_id, e.month""", (last,))
     plans = [json.loads(row[0]) for row in rows]
+    # Replaying an amended save must use the corrected quantities, never the
+    # immutable input that was identified as erroneous.
+    source = op or f"event:{last}"
+    edits = db.execute("SELECT product_id,month,sop,voided FROM current_input_edits WHERE source=?",
+                       (source,)).fetchall()
+    if edits:
+        adjusted = {(e["product_id"],e["month"]):e["sop"] for e in edits}
+        for plan in plans:
+            key = plan["product_id"],plan["month"]
+            if key in adjusted:
+                plan["sop"] = adjusted[key]
+        active = db.execute("""SELECT 1 FROM plan_input_history WHERE source=? LIMIT 1""", (source,)).fetchone()
+        if not active:
+            raise ValidationError("这笔计划已作废。")
     if not plans or any(not {"product_id", "month", "sop"} <= row.keys() for row in plans):
         raise ValidationError("该次保存的历史计划明细不完整。")
     month = saved_at[:7]
     months = committee.plan_months(month, horizon(month, settings.get("bridge_m6", True)), sales, plans)
     meta = {"event": last, "owner": event["owner"], "recorded_at": saved_at,
-            "base_revision": f"{last}:{catalog_id}:{rules_id}:{settings_id}", "months": months,
+            "base_revision": f"{last}:{catalog_id}:{rules_id}:{settings_id}:" + str(
+                db.execute("SELECT MAX(id) FROM plan_corrections WHERE source=?", (source,)).fetchone()[0] or 0), "months": months,
             "start_month": first_month, "end_month": last_month}
     return meta, sales, plans
 

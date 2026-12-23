@@ -466,3 +466,28 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   #receipt-preview .detail-table td:first-child { overflow-wrap: anywhere; }
   #receipt-preview .detail-table td:not(:first-child) { white-space: nowrap; }
 }
+
+dialog:has(#correction-form) { width:min(690px,calc(100vw - 20px)); }
+#correction-form { display:grid; gap:12px; min-width:0; }
+#correction-form h2 { margin:0; }
+.fix-meta,.fix-count { color:var(--muted); font-size:var(--type-note); }
+.fix-count { margin-right:auto; }
+.fix-actions { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+.fix-actions label,#correction-form th label { display:flex; align-items:center; gap:5px; white-space:nowrap; }
+.fix-actions input[type=search] { margin-left:auto; width:180px; }
+#correction-form .table-scroll { max-height:42vh; }
+#correction-form table { min-width:0; width:100%; }
+#correction-form th { position:sticky; top:0; z-index:1; background:var(--surface,#fff); }
+#correction-form :is(td,th) { padding:7px 8px; white-space:nowrap; }
+#correction-form td:first-child { white-space:normal; min-width:80px; }
+#correction-form td:nth-child(n+3) { text-align:right; }
+#correction-form input[type=text] { width:92px; text-align:right; }
+#correction-form input[aria-invalid=true] { border-color:var(--red); }
+#correction-form:not(.voiding) .fix-void,#correction-form.voiding .fix-edit { display:none; }
+#correction-form.voiding [type=submit] { background:var(--red); border-color:var(--red); }
+@media(max-width:550px) {
+  dialog:has(#correction-form) { padding:14px; }
+  #correction-form :is(td,th) { padding:6px 3px; font-size:12px; }
+  #correction-form input[type=text] { width:70px; }
+  .fix-actions input[type=search] { width:100%; }
+}

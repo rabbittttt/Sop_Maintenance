@@ -9,7 +9,7 @@ from .plan_scope import effective_products, plan_total
 from .receipt_actuals import actuals, confirmed_quantity
 from .reconcile_baseline import _restore_legacy_receipts
 from .reconcile_committee import _frozen_values
-from . import dated_plans
+from . import dated_plans, correction_ledger
 from .snapshot_plans import snapshot_catalog
 from .source_rules import MergeRuleError, _generations, normalize_generation
 from .store import TZ, stamp
@@ -66,7 +66,14 @@ def _ledger(store, cutoff):
     amounts = defaultdict(list)
     for row in store.db.execute("SELECT decision_id,model_key,month,sop FROM committee_amounts"):
         amounts[row["decision_id"]].append(row)
-    return [(dict(row), amounts[row["id"]]) for row in decisions]
+    ledger = []
+    for original in decisions:
+        row = dict(original)
+        row["payload"], values = correction_ledger.revised_values(
+            store.db, row["id"], cutoff, row["payload"], amounts[row["id"]])
+        if values:
+            ledger.append((row, values))
+    return ledger
 
 
 def _collect(store, ledger):

@@ -47,6 +47,9 @@ def _activity(store, start, now):
         FROM events e LEFT JOIN plan_save_versions v ON v.operation_id=e.operation_id
         WHERE e.recorded_at>=? AND e.recorded_at<=? AND e.entity='plan' AND e.action!='delete'
           AND e.month>=substr(e.recorded_at,1,7)
+          AND COALESCE(e.operation_id,'') NOT LIKE 'correct:%'
+          AND NOT EXISTS (SELECT 1 FROM current_input_edits x WHERE x.voided=1
+                AND x.source=COALESCE(e.operation_id,'event:'||e.id) AND x.product_id=e.product_id AND x.month=e.month)
           AND json_extract(e.before_json,'$.sop') IS NOT json_extract(e.after_json,'$.sop')
         ORDER BY e.id""", (start, now))
     for event, product, at, owner, catalog in rows:
@@ -71,7 +74,7 @@ def status(store, now=None):
         advance_notice = not due and current[:10] >= thursday.isoformat()
         # Polling is frequent. Replay this week's changes only after a write or boundary.
         revisions = tuple(store.db.execute("""SELECT (SELECT MAX(id) FROM events),
-                        (SELECT MAX(id) FROM sop_weekly_keeps), (SELECT MAX(id) FROM catalog_versions)""").fetchone())
+                        (SELECT MAX(id) FROM sop_weekly_keeps), (SELECT MAX(id) FROM plan_corrections), (SELECT MAX(id) FROM catalog_versions)""").fetchone())
         cache = getattr(store, "_weekly_status", None)
         key = (start, advance_notice, due, revisions)
         if cache and cache[0] == key and cache[1] <= current:
