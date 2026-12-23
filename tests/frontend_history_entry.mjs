@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import {importRows} from '../web/receipt-editor.mjs';
+import {entryMonthCount,importRows} from '../web/receipt-editor.mjs';
+
+for (const tier of [1,2]) {
+  assert.deepEqual(Array.from({length:12},(_,i)=>entryMonthCount('2026-'+String(i+1).padStart(2,'0'),tier)),
+    [12,11,10,9,8,7,7,7,16,15,14,13]);
+}
+for (let m=1;m<=12;m++)assert.equal(entryMonthCount('2026-'+String(m).padStart(2,'0'),3),7);
 
 const models = [{key:'r',brand:'智界',model:'R 2026款'}, {key:'m',brand:'智界',model:'M 2026款',parent_generation:'X'}];
 const sheet = (metric, ...rows) => ({name:'补录', rows:[['品牌','车型','月份',metric,'所属汇总代际'], ...rows]});
@@ -25,6 +31,14 @@ for (const [kind,metric] of Object.entries({receipt:'实际入库量',committee:
   assert.throws(()=>importRows([wide('2026-01','2026.01')],models,kind),/重复/);
   assert.throws(()=>importRows([wide('2026-01','2026-13')],models,kind),/月份表头/);
   assert.deepEqual(importRows([wide('1月','2月')],models,kind,'2026'),[expected[0],{model_key:'r',month:'2026-02',quantity:25}]);
+  const rolling=['2025-12','2026-01','2026-02'];
+  assert.deepEqual(importRows([wide('12月','1月')],models,kind,rolling),[
+    {model_key:'r',month:'2025-12',quantity:0},{model_key:'r',month:'2026-01',quantity:25}]);
+  assert.deepEqual(importRows([sheet(metric,['智界','R 2026款','1月',0,'—'])],models,kind,rolling),[expected[0]]);
+  assert.throws(()=>importRows([wide('12月','2026-01'),sheet(metric,a)],models,kind,rolling),/重复/);
+  assert.throws(()=>importRows([wide('12月','1月')],models,kind,[...rolling,'2026-12']),/多个年份/);
+  assert.throws(()=>importRows([wide('2025-01','2025-12')],models,kind,rolling),/超出补录范围/);
+  assert.throws(()=>importRows([sheet(metric,['智界','R 2026款','2026-03',0])],models,kind,rolling),/超出补录范围/);
 }
 assert.equal(importRows([sheet('计委决策量',[...a.slice(0,3),74.99999999999996])],models,'committee')[0].quantity,75);
 assert.throws(()=>importRows([sheet('SOP计划量',a)],models,'sop'),/仅支持补录/);

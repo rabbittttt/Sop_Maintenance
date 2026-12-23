@@ -6,13 +6,26 @@ const sources = ['SP','IoC'];
 const clean = value => String(value ?? '').trim();
 const cellKey = (key,month) => JSON.stringify([key,month]);
 
-function monthKey(value,year) {
+function monthKey(value,period) {
   const text = clean(value);
   // Keep January intact. Excel may also return an explicit first-of-month date.
   const parts = /^(\d{4})[-./年](\d{1,2})(?:月|[-./]01)?$/.exec(text);
-  const month = parts?.[2] || (year && /^(\d{1,2})月$/.exec(text)?.[1]);
+  const month = parts?.[2] || (period && /^(\d{1,2})月$/.exec(text)?.[1]);
   if (!month || +month<1 || +month>12) return '';
-  return (parts?.[1] || year)+'-'+month.padStart(2,'0');
+  const suffix='-'+month.padStart(2,'0');
+  if (parts) return parts[1]+suffix;
+  if (!Array.isArray(period)) return period+suffix;
+  const matches=period.filter(m=>m.endsWith(suffix));
+  if (matches.length>1) throw new Error(`${text} 对应多个年份，请使用 YYYY-MM`);
+  return matches[0] || '';
+}
+
+// A plan starts at M. Levels 1 and 2 also cover the annual horizon in store.horizon.
+export function entryMonthCount(start, level) {
+  const m=Number(start.slice(5));
+  if (level!==1 && level!==2) return 7;
+  const annualEnd=m>=9?24:12;
+  return Math.max(7,annualEnd-m+1);
 }
 
 function quantity(raw) {
@@ -23,7 +36,7 @@ function quantity(raw) {
   return /^\d+$/.test(text) && Number(text)<=1e12 ? Number(text) : null;
 }
 
-export function importRows(sheets,models,kind='receipt',year) {
+export function importRows(sheets,models,kind='receipt',period) {
   if (!Object.hasOwn(metrics,kind)) throw new Error('仅支持补录计委决策量和实际入库量');
   const result = [], seen = new Set(), metric = metrics[kind];
   for (const sheet of sheets) {
@@ -45,7 +58,7 @@ export function importRows(sheets,models,kind='receipt',year) {
       for (const [index,name] of names.entries()) {
         if (['品牌','车型','所属汇总代际','补录类型'].includes(name)) continue;
         if (!name && sheet.rows.every(row=>!clean(row[index]))) continue;
-        const month = monthKey(name,year);
+        const month = monthKey(name,period);
         if (!month || columns.some(col=>col.month===month))
           throw new Error(`工作表“${sheet.name}”第 ${index+1} 列月份表头无效或重复`);
         columns.push({index,month});
@@ -63,8 +76,10 @@ export function importRows(sheets,models,kind='receipt',year) {
       for (const col of columns) {
         const raw=row[col.index];
         if (!clean(raw)) continue;
-        const month=col.month || monthKey(get('月份'),year);
+        const month=col.month || monthKey(get('月份'),period);
         if (!month) fail('月份需为 YYYY-MM');
+        if (Array.isArray(period) && !period.includes(month))
+          fail(`${month} 超出补录范围 ${period[0]} 至 ${period.at(-1)}`);
         const qty=quantity(raw);
         if (qty==null) fail(`${month} ${metric}需为非负整数且不超过一万亿`);
         const key=cellKey(choices[0].key,month);
@@ -92,7 +107,7 @@ async function readEntryFile(file) {
   return readWorkbook(new File(['\ufeff',text],file.name));
 }
 
-async function template(kind,models,months) {
+async function template(kind,models,months,scope) {
   await loadWorkbookParser();
   const {utils,writeFile}=globalThis.XLSX;
   const book=utils.book_new(), metric=metrics[kind];
@@ -100,10 +115,12 @@ async function template(kind,models,months) {
     ...models.map(p=>[p.brand,p.model,p.parent_generation||'—',metric])]);
   sheet['!cols']=[12,30,24,18,...months.map(()=>13)].map(wch=>({wch}));
   utils.book_append_sheet(book,sheet,metric);
-  writeFile(book,`${metric}补录模板_${months[0].slice(0,4)}.xlsx`);
+  const name=scope?`${scope}_${months[0]}至${months.at(-1)}`:months[0].slice(0,4);
+  writeFile(book,`${metric}补录模板_${name}.xlsx`);
 }
 
-export function openReceiptEditor({host,actions,models,records,initial,month,months,kind,owner,esc,opt,icon,save,cancel,today,requestId,canWrite,identified}) {
+export function openReceiptEditor({host,actions,models,records,initial,month,yearMonths,shift,kind,owner,esc,opt,icon,save,cancel,today,requestId,canWrite,identified}) {
+  const year=month.slice(0,4);
   const baseline = new Map(records.map(r=>[cellKey(r.model_key,r.month),r]));
   const labels = new Map(models.map(p=>[p.key,[p.brand,p.model,p.parent_generation].filter(Boolean).join(' · ')]));
   const record = (key,m)=>baseline.get(cellKey(key,m));
@@ -111,6 +128,15 @@ export function openReceiptEditor({host,actions,models,records,initial,month,mon
     <div class="panel-head">
       <div class="segmented entry-tabs" role="group" aria-label="补录类型">${Object.entries(metrics).map(([id,title])=>
         `<button type="button" data-kind="${id}">${title}</button>`).join('')}</div>
+      <div class="entry-range">
+        <label class="field inline-field" data-for="committee">计委级别<select id="receipt-level" required><option value="">选择级别</option>
+          ${['一级计委','二级计委','三级计委'].map((l,i)=>opt(String(i+1),l)).join('')}</select></label>
+        <label class="field inline-field" data-for="receipt">补录周期<select id="receipt-range">
+          <option value="annual">${esc(year)}年全年</option><option value="rolling">M+6</option>
+        </select></label>
+        <label class="field inline-field"><span id="receipt-start-label">计划起月</span><input id="receipt-start" type="month" min="1900-01" max="2199-06" required></label>
+        <output class="sheet-meta" id="receipt-end" for="receipt-start receipt-level"></output>
+      </div>
       <div class="toolbar">
         <button type="button" class="button small" id="receipt-template">${icon('export')}下载模板</button>
         <button type="button" class="button primary small" id="receipt-import">${icon('import')}批量导入</button>
@@ -118,8 +144,6 @@ export function openReceiptEditor({host,actions,models,records,initial,month,mon
       </div>
     </div>
     <div class="entry-fields">
-      <label class="field" data-for="committee">计委级别<select id="receipt-level" required><option value="">选择级别</option>
-        ${['一级计委','二级计委','三级计委'].map((l,i)=>opt(String(i+1),l)).join('')}</select></label>
       <label class="field" data-for="committee">实际决议日期<input type="date" id="receipt-day" required max="${esc(today)}"></label>
       <label class="field" data-for="committee">决策期次<input type="month" id="receipt-period" required max="${esc(today.slice(0,7))}"></label>
       <label class="field" data-for="committee">会议次数<input id="receipt-number" type="number" min="1" step="1" required value="1"></label>
@@ -139,6 +163,10 @@ export function openReceiptEditor({host,actions,models,records,initial,month,mon
   const submit=actions.querySelector('#receipt-save'), back=actions.querySelector('#receipt-cancel');
   const error=form.querySelector('#form-error'), grid=el('grid'), preview=el('preview'), file=el('file');
   const tabs=[...form.querySelectorAll('[data-kind]')];
+  const range=el('range'), start=el('start'), period=el('period'), level=el('level');
+  const useStart=()=>kind==='committee' || range.value==='rolling';
+  const chosenStarts={};
+  let months=[], suggestedPeriod='';
   let imported=null, reading=false, busy=false, lastRequest='', token='', selectedInput=null;
   const current=initial && record(initial.key,month);
   const edits=new Map();
@@ -146,7 +174,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,mon
   // A status correction can keep the original quantity. Only the explicitly
   // selected cell may be submitted without a quantity edit.
   function metadataChange() {
-    return kind==='receipt' && !file.files.length && !edits.size && current?.quantity!=null &&
+    return kind==='receipt' && selectedInput!=null && !file.files.length && !edits.size && current?.quantity!=null &&
       (el('source').value!==sourceBefore || el('status').value!==statusBefore || el('batch').value.trim()!==batchBefore);
   }
   function sync() {
@@ -154,13 +182,18 @@ export function openReceiptEditor({host,actions,models,records,initial,month,mon
     const count=imported?.length ?? (metadataOnly?1:edits.size);
     selectedInput?.classList.toggle('changed',metadataOnly || edits.has(selectedInput));
     const locked=busy || reading;
+    const keepRange=locked || !!count || !!file.files.length;
+    range.disabled=keepRange || kind!=='receipt';
+    level.disabled=kind!=='committee' || (keepRange && !!level.value);
+    start.disabled=keepRange || !useStart();
     const invalid=grid.querySelector('[aria-invalid="true"]');
     el('count').textContent=reading?'正在读取文件…':`待保存 ${count} 条`;
     tabs.forEach(b=>{
       b.setAttribute('aria-pressed',b.dataset.kind===kind);
-      b.disabled=locked || !!count || !!file.files.length;
+      b.disabled=keepRange;
     });
-    el('import').disabled=locked || !!edits.size;
+    el('template').disabled=locked || !months.length;
+    el('import').disabled=locked || !!edits.size || !months.length;
     submit.disabled=locked || !canWrite() || !count || !!invalid;
     submit.textContent=imported?'确认导入':'保存修改';
     back.disabled=busy;
@@ -172,9 +205,27 @@ export function openReceiptEditor({host,actions,models,records,initial,month,mon
       field.hidden=field.dataset.for!==kind;
       field.querySelector('input,select').disabled=field.hidden;
     }
-    grid.innerHTML=`<table class="match-table entry-table" aria-label="${metrics[kind]}补录">
+    start.closest('label').hidden=!useStart();
+    el('start-label').textContent=kind==='committee'?'计划起月':'入库起月';
+    start.value=chosenStarts[kind] ?? ((kind==='committee' && period.value) || month);
+    const end=el('end');
+    end.hidden=!useStart();
+    grid.scrollLeft=0;
+    if (useStart() && (!start.value || start.value<start.min || start.value>start.max)) {
+      months=[];
+      grid.replaceChildren();
+      end.textContent='';
+      selectedInput=null;
+      error.textContent='请选择有效的补录起月';
+      sync();
+      return;
+    }
+    const tier=kind==='committee'?Number(level.value):0;
+    months=useStart()?Array.from({length:entryMonthCount(start.value,tier)},(_,i)=>shift(start.value,i)):yearMonths(year);
+    end.textContent=`至 ${months.at(-1).replace('-','.')}${tier===3?'（M+6）':''}`;
+    grid.innerHTML=`<table class="match-table entry-table" style="--entry-months:${months.length}" aria-label="${metrics[kind]}补录">
       <thead><tr><th scope="col" class="match-first">品牌 / 车型</th>
-      ${months.map(m=>`<th scope="col">${m.replace('-','.')}</th>`).join('')}</tr></thead>
+      ${months.map(m=>`<th scope="col"${useStart() && m===start.value?' class="is-current"':''}>${m.replace('-','.')}</th>`).join('')}</tr></thead>
       <tbody>${models.map((p,i)=>`<tr><th class="match-first" scope="row">${esc(p.brand)} · ${esc(p.model)}
         ${p.parent_generation?`<small>${esc(p.parent_generation)}</small>`:''}</th>
         ${months.map((m,j)=>{
@@ -235,13 +286,40 @@ export function openReceiptEditor({host,actions,models,records,initial,month,mon
     kind=tab.dataset.kind;
     renderGrid();
   };
-  el('day').onchange=()=>{el('period').value=el('day').value.slice(0,7);};
+  range.onchange=renderGrid;
+  start.oninput=()=>{chosenStarts[kind]=start.value;renderGrid();};
+  level.onchange=()=>{
+    // A first level selection can extend the seven visible months after a paste.
+    const draft=[...edits.keys()];
+    if (draft.length) chosenStarts.committee=start.value;
+    edits.clear();
+    renderGrid();
+    for (const old of draft) {
+      const input=grid.querySelector(`[data-row="${old.dataset.row}"][data-col="${old.dataset.col}"]`);
+      input.value=old.value;
+      update(input);
+    }
+    if (draft.length) checkEdits();
+  };
+  function followPeriod() {
+    if (chosenStarts.committee==null && !start.disabled) renderGrid();
+  }
+  period.oninput=followPeriod;
+  el('day').onchange=()=>{
+    if (!period.value || period.value===suggestedPeriod) {
+      suggestedPeriod=el('day').value.slice(0,7);
+      period.value=suggestedPeriod;
+      followPeriod();
+    }
+  };
   back.onclick=()=>{if(!busy)cancel();};
   el('template').onclick=async()=>{
-    try {await template(kind,models,months);}
+    if (kind==='committee' && !level.reportValidity())return;
+    const scope=kind==='committee'?level.selectedOptions[0].textContent:useStart()?'M+6':'';
+    try {await template(kind,models,months,scope);}
     catch(err){error.textContent=err.message;}
   };
-  el('import').onclick=()=>file.click();
+  el('import').onclick=()=>{if(kind!=='committee'||level.reportValidity())file.click();};
   file.onchange=async()=>{
     const source=file.files[0];
     if(!source || busy || reading || edits.size)return;
@@ -259,7 +337,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,mon
     };
     sync();
     try {
-      const rows=importRows(await readEntryFile(source),models,kind,month.slice(0,4));
+      const rows=importRows(await readEntryFile(source),models,kind,useStart()?months:year);
       const periods=rows.map(r=>r.month).sort();
       preview.querySelector('strong').textContent+=` · ${new Set(rows.map(r=>r.model_key)).size} 款 · ${periods[0]}${periods[0]===periods.at(-1)?'':' — '+periods.at(-1)}`;
       const pageSize=50;
@@ -298,8 +376,9 @@ export function openReceiptEditor({host,actions,models,records,initial,month,mon
         source:el('source').value,status:el('status').value,batch:el('batch').value.trim()}));
     }else{
       body.kind='committee';
-      body.committee={level:Number(el('level').value),meeting_date:el('day').value,
-        period:el('period').value,meeting_no:Number(el('number').value)};
+      body.plan_start=months[0];
+      body.committee={level:Number(level.value),meeting_date:el('day').value,
+        period:period.value,meeting_no:Number(el('number').value)};
       const fingerprint=JSON.stringify(body);
       if(lastRequest!==fingerprint){token=requestId();lastRequest=fingerprint;}
       body.request_id=token;

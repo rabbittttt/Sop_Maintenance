@@ -5,7 +5,7 @@ import uuid
 
 from . import committee
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan
-from .store import TZ, ValidationError, quantity, stamp, text_field, validate_month
+from .store import TZ, ValidationError, horizon, month_add, quantity, stamp, text_field, validate_month
 
 
 def _freeze(sales, changes, owner, now):
@@ -59,6 +59,11 @@ def _decision(store, body, products, plans, cells, owner, now, request_id):
         **fields, "scope": "models", "model_keys": list(cells), "base_revision": body["base_revision"],
         "start_month": months[0], "end_month": months[-1]},
         store, sales, now[:7], months[-1], historical={"months": months, "base_revision": committee.revision(store)})
+    # The selected calendar can start before the first nonblank cell.
+    start = validate_month(body.get("plan_start", req["period"]))
+    end = month_add(start, 6) if req["level"] == 3 else horizon(start)
+    if months[0] < start or months[-1] > end:
+        raise ValidationError(f"补录的计划月份须在 {start} 至 {end} 内。")
     previous = store.db.execute("""SELECT t.meeting_date,a.model_key,a.month
         FROM committee_decisions d JOIN committee_dates t ON t.id=d.id
         JOIN valid_committee_amounts a ON a.decision_id=d.id
@@ -81,7 +86,7 @@ def save(store, body, actor):
         raise ValidationError("计划量仅支持补录计委决策量。")
     if not owner:
         raise ValidationError("请填写维护人。")
-    allowed = {"owner", "kind", "request_id", "changes", "base_revision", "generation_signature", "committee"}
+    allowed = {"owner", "kind", "request_id", "changes", "base_revision", "generation_signature", "committee", "plan_start"}
     if set(body) - allowed or not isinstance(changes, list) or not 1 <= len(changes) <= 20000:
         raise ValidationError("请核对补录字段并提供 1 至 20000 条数量。")
     try:

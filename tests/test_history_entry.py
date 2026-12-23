@@ -120,6 +120,29 @@ class HistoricalEntriesTest(unittest.TestCase):
         self.submit(self.body(changes=[dict(model_key=self.model, month="2026-12", quantity=75)]))
         self.assertEqual(len(self.store.committee_decisions()["items"]), 2)
 
+    def test_backfill_bounds_follow_selected_start_and_committee_level(self):
+        def cell(month):
+            return dict(model_key=self.model, month=month, quantity=0)
+
+        for i, (level, start, end, outside) in enumerate([
+            (1, "2025-03", "2025-12", "2026-01"),
+            (2, "2025-07", "2026-01", "2026-02"),
+            (1, "2025-08", "2026-02", "2026-03"),
+            (2, "2025-09", "2026-12", "2027-01"),
+            (3, "2025-09", "2026-03", "2026-04"),
+            (3, "2025-12", "2026-06", "2026-07"),
+        ], 1):
+            with self.subTest(level=level, start=start):
+                meeting = dict(period="2025-10", meeting_date="2025-11-09", level=level, meeting_no=i)
+                body = self.body(plan_start=start, committee=meeting, changes=[cell(end)])
+                for bad in ("2025-02", outside):
+                    with self.assertRaisesRegex(ValidationError, "计划月份须在"):
+                        self.submit(dict(body, changes=[cell(end), cell(bad)]))
+                saved = self.submit(body)
+                detail = self.store.get_committee_decision(saved["decision_id"])
+                self.assertEqual([(row["month"], row["sop"]) for row in detail["amounts"]], [(end, 0)])
+        self.assertEqual(len(self.store.committee_decisions()["items"]), 6)
+
     def test_original_snapshot_wins_over_later_backfill(self):
         self.store.manual_snapshot("原留档")
         self.f.now += timedelta(days=2)
