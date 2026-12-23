@@ -278,12 +278,16 @@ export function createReconcilePage({
     return '';
   }
 
+  function filteredRecords(scope) {
+    return scope.records.filter(record =>
+      (!status || record.status === status) && (!sourceFilter || record.source_id === sourceFilter));
+  }
+
   function recordsView(scope) {
     if (!detail?.records.length) return {content:emptyState('暂无待确认记录', action('view', '打开收件箱', {id:'sources'}))};
     const byId = new Map(detail.sources.map(source => [source.id, source]));
     const byTarget = new Map(detail.targets.map(target => [target.id, target.label]));
-    const records = scope.records.filter(record =>
-      (!status || record.status === status) && (!sourceFilter || record.source_id === sourceFilter));
+    const records = filteredRecords(scope);
     const rows = visiblePage(records).map(record => {
       const source = byId.get(record.source_id);
       const name = byTarget.get(record.target_id) || [record.model, record.variant].filter(Boolean).join(' / ');
@@ -811,7 +815,7 @@ export function createReconcilePage({
 
   function showPanel(toolbar, head, panel) {
     if (tools) tools.innerHTML = toolbar;
-    host.innerHTML = (tools ? '' : toolbar) + '<section class="card rec-card"><div class="rec-head">' +
+    host.innerHTML = '<h1 class="visually-hidden">资料对账</h1>' + (tools ? '' : toolbar) + '<section class="card rec-card"><div class="rec-head">' +
       '<strong class="rec-batch-title">批次对账</strong>' + head + '</div>' + panel + '</section>';
   }
 
@@ -876,6 +880,7 @@ export function createReconcilePage({
       currentDate = index.current_date;
       const next = await api(roundPath());
       if (ticket !== request || !isActive()) return;
+      clearSelection();
       detail = next;
       nextDraftCheck = Date.now() + 60_000;
       render();
@@ -896,6 +901,7 @@ export function createReconcilePage({
       const next = await api(roundPath());
       if (ticket !== request || !isActive() || !canUpdate() ||
           (next.status === detail.status && next.review_token === detail.review_token)) return;
+      clearSelection();
       detail = next;
       const entry = monthly.find(item => item.month === next.month_of);
       if (entry) entry.status = next.status;
@@ -1018,6 +1024,7 @@ export function createReconcilePage({
     }
     const difficultyRule = row('plan_difficulty', difficultyLabel,
       [difficultyFormula(latestPlanLabel), '所需提速 = 剩余日均所需 ÷ 近7天日均（不足时取近28天）− 1'], true);
+    const originalExpressions = new Map();
     const formulaRows = difficultyRule + Object.entries(formulas).map(([key, rule]) => {
       if (rule.basis === 'committee_plans') {
         return row(key, rule.label, planComparisons.map(([,label]) => '本次' + labels.sop_plan + ' − ' + label + '结论计划量'), true);
@@ -1025,6 +1032,7 @@ export function createReconcilePage({
       const fixed = !!forecastPrefix(rule);
       const expression = rule.terms.map((term, i) => (i === 0 && term[0] === '+' ? '' : term[0] + ' ') +
         (i === 0 ? forecastPrefix(rule) : '') + labels[term.slice(1)]).join(' ');
+      originalExpressions.set(key, expression);
       return row(key, rule.label, expression, fixed);
     }).join('');
     const group = (id, title, rows) => '<fieldset class="rec-rule-group"><legend>' + title +
@@ -1056,7 +1064,17 @@ export function createReconcilePage({
           continue;
         }
         const label = item.querySelector('[data-label]').value.trim();
-        let expression = item.querySelector('[data-expr]').value.trim().replaceAll('＋', '+').replaceAll('－', '-');
+        let expression = item.querySelector('[data-expr]').value.trim();
+        // Unedited expressions keep their original IDs even when a different
+        // metric takes over an old label in the same submission.
+        if (expression === originalExpressions.get(key)) {
+          if (formulas[key].terms.some(term => !Object.hasOwn(metrics, term.slice(1)))) {
+            throw new Error(label + '引用的基础指标已移除，请更新公式。');
+          }
+          nextFormulas[key] = {...formulas[key], label};
+          continue;
+        }
+        expression = expression.replaceAll('＋', '+').replace(/[－−]/g, '-');
         if (!/^[+-]/.test(expression)) expression = '+' + expression;
         const parts = [...expression.matchAll(/([+-])([^+-]+)/g)];
         if (!parts.length || parts.map(part => part[0]).join('') !== expression ||
@@ -1135,7 +1153,12 @@ export function createReconcilePage({
   function bulk(nextStatus) {
     if (!selectedRecords.size) return toast('请选择记录', true);
     const confirming = nextStatus === 'confirmed';
-    const selected = detail.records.filter(record => selectedRecords.has(record.id));
+    const selected = filteredRecords(brandScope()).filter(record => selectedRecords.has(record.id));
+    if (selected.length !== selectedRecords.size) {
+      clearSelection();
+      render();
+      return toast('记录已变化，请重新选择', true);
+    }
     const eligible = confirming ? selected.filter(record => !record.confirmation_errors?.length) : selected;
     const skipped = selected.length - eligible.length;
     if (!eligible.length) return toast('所选记录均有待补齐字段', true);

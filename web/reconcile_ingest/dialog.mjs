@@ -1,7 +1,7 @@
 import {
   MAX_POST_BYTES, MAX_RAW_TEXT, MAX_RECORDS, checkFileSize, columnLabel, extractRows, extractText,
   fileBase64, metricFromHeader, readLegacyBackup, readWorkbook, recognizeImage, suggestMapping,
-} from './index.mjs?v=2';
+} from './index.mjs';
 import {historicalFlow, monthlyRecords} from './monthly.mjs';
 
 const kinds = [['excel', '本地 Excel'], ['text', '消息'], ['image', '截图'], ['backup', '旧版备份']];
@@ -239,8 +239,7 @@ export function openImportDialog({ openDialog, closeDialog, api, metrics, getRou
       draft.busy = false;
       draft.saving = false;
       draft.progress = '';
-      if (closeButton) closeButton.disabled = false;
-      render();
+      if (active()) render();
     }
   }
 
@@ -278,11 +277,16 @@ export function openImportDialog({ openDialog, closeDialog, api, metrics, getRou
     } else {
       if (!sourceReady()) return;
       if (draft.kind === 'image' && !draft.text.trim()) {
+        draft.saving = false;
+        render();
         try { await recognizeScreenshot(); }
         catch (error) {
           if (!active()) throw error;
           ocrFailed = true;
         }
+        if (!active() || draft.controller?.signal.aborted) return;
+        draft.saving = true;
+        render();
       }
       const records = extractRecords();
       if (records.length > MAX_RECORDS) throw new Error('单次导入最多 10,000 条记录。');
@@ -314,6 +318,7 @@ export function openImportDialog({ openDialog, closeDialog, api, metrics, getRou
     if (new Blob([JSON.stringify(body)]).size > MAX_POST_BYTES) throw new Error('导入内容超过 26 MB，请分批导入。');
     const roundPath = '/api/reconcile/' + encodeURIComponent(round.id);
     const updated = await api(roundPath + (isBackup ? '/restore' : '/import'), body);
+    if (!active()) return;
     if (isWorkbook()) rememberMapping(sheet(), draft.mapping, draft.context.metric);
     closeDialog();
     await onImported(updated, draft.owner);
@@ -383,6 +388,7 @@ export function openImportDialog({ openDialog, closeDialog, api, metrics, getRou
       draft.context = { ...contextDefaults, metrics, currentMonth };
       draft.error = '';
       render();
+      query('[data-import-kind="' + draft.kind + '"]')?.focus();
     } else if (button.dataset.importCommand === 'ocr' && draft.file) {
       void run(recognizeScreenshot, { progress: '识别截图…' });
     }
@@ -393,8 +399,8 @@ export function openImportDialog({ openDialog, closeDialog, api, metrics, getRou
     syncInputs();
     void run(saveImport, { saving: true, progress: '保存资料…' });
   });
-  host.addEventListener('paste', event => {
-    if (draft.kind !== 'image' || draft.busy) return;
+  function pasteImage(event) {
+    if (!active() || draft.kind !== 'image' || draft.busy) return;
     const clipboardImage = Array.from(event.clipboardData?.files || []).find(file => Object.hasOwn(imageExtensions, file.type));
     if (!clipboardImage) return;
     event.preventDefault();
@@ -402,13 +408,16 @@ export function openImportDialog({ openDialog, closeDialog, api, metrics, getRou
     resetContent();
     const name = '截图.' + imageExtensions[clipboardImage.type];
     void run(() => useFile(new File([clipboardImage], name, { type: clipboardImage.type })), { progress: '读取截图…' });
-  });
+  }
+  dialog.addEventListener('paste', pasteImage);
+
   function preventCancel(event) {
-    if (draft.saving) event.preventDefault();
+    if (active() && draft.saving) event.preventDefault();
   }
   dialog.addEventListener('cancel', preventCancel);
   dialog.addEventListener('close', () => {
     dialog.removeEventListener('cancel', preventCancel);
+    dialog.removeEventListener('paste', pasteImage);
     draft.controller?.abort();
   }, { once: true });
   render();

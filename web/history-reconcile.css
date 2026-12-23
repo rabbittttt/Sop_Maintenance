@@ -93,7 +93,7 @@ dialog:has(#snapshot-comparison) { width: min(900px, calc(100vw - 32px)); }
 .adjustment-matrix tbody:hover :is(th,td) { background: var(--hover-row); }
 .adjustment-matrix tbody :is([rowspan], .adjustment-gain > *) { border-bottom-color: var(--border-strong); }
 .adjustment-matrix tbody:last-child :is([rowspan], .adjustment-gain > *) { border-bottom: 0; }
-.adjustment-missing { color: #8791a0; font-weight: 400; }
+.adjustment-missing { color: #546173; font-weight: 400; }
 .adjustment-matrix .adjustment-alert { color: var(--amber); }
 .adjustment-better { color: var(--teal); }
 .adjustment-worse { color: var(--red); }
@@ -263,7 +263,7 @@ dialog:has(.adjustment-detail) { width: min(1140px, calc(100vw - 24px)); }
 }
 .rec-cell:hover { background: var(--hover-row); }
 .rec-cell:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-.rec-blank .rec-cell { color: #9aa2b1; font-weight: 400; }
+.rec-blank .rec-cell { color: #596677; font-weight: 400; }
 .rec-cell.has-note::after {
   content: ""; position: absolute; top: 0; right: 0;
   border-style: solid; border-width: 0 7px 7px 0; border-color: transparent var(--amber) transparent transparent;
@@ -295,7 +295,7 @@ dialog:has(.adjustment-detail) { width: min(1140px, calc(100vw - 24px)); }
 
 /* Cell detail side panel */
 dialog:has(.rec-detail) {
-  width: min(440px, 100vw); height: 100vh; max-height: 100vh; margin: 0 0 0 auto; padding: 22px 22px 28px;
+  width: min(440px, 100vw); height: 100vh; max-height: 100vh; height: 100dvh; max-height: 100dvh; margin: 0 0 0 auto; padding: 22px 22px 28px;
   border-width: 0 0 0 1px; border-radius: var(--radius) 0 0 var(--radius);
   animation: rec-panel-in .2s ease-out;
 }

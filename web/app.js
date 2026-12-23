@@ -82,7 +82,14 @@ async function initializeAccess() {
     if (frameAccount && (!frameAccount.current || session.user !== frameAccount.current.account))
       throw new Error('门户账号与服务端会话不一致。');
     access.gateway = session.mode === 'gateway';
-    access.user = typeof session.user === 'string' ? session.user.trim() : '';
+    const nextUser=typeof session.user === 'string' ? session.user.trim() : '';
+    if(nextUser!==access.user){
+      viewsRestored=false;
+      tableViews={views:[],active:''};
+      selectedView='';
+      viewNameDraft=null;
+    }
+    access.user=nextUser;
     if (access.user) owner = access.user;
     access.canWrite = !access.gateway && session.canWrite;
     if (access.gateway) {
@@ -157,7 +164,7 @@ let planIndex = new Map(), salesIndex = new Map();
 let modelReceipts = new Map(), versionReceipts = new Map();
 let receiptMonths = new Set(), earliestReceiptMonth = '', planCatalogGroups = new Map();
 let committeeIndex = new Map(), currentCommitteeDecision = null;
-let owner = frameAccount ? '' : localStorage.getItem('sop-owner') || '';
+let owner = frameAccount ? '' : readBrowserPreference('sop-owner') || '';
 let activeRequest = 0;
 let generationSwitchPending = false, generationViewError = '', generationErrorKind = 'rules';
 let gridDraft=null, entryEditing=false, viewsRestored=false, viewNameDraft=null;
@@ -371,6 +378,11 @@ async function importLegacyTableViews(){
   const previousActive=tableViews.active;
   return updateTableViews({action:'import',...legacyTableViews},()=>{
     writeBrowserPreference(migratedTableViewsKey,'true');
+    // Preserve local copies of names that already existed on the server.
+    if(writeBrowserPreference(legacyTableViewKey,JSON.stringify(legacyTableViews))){
+      try{localStorage.removeItem(legacyTableViewKey);}catch{/* The migration marker still prevents another prompt. */}
+    }
+    legacyTableViews={views:[],active:''};
     if(tableViews.active&&tableViews.active!==previousActive){
       applyLoadedView(tableViews.active);
       persistHiddenRows();
@@ -424,6 +436,7 @@ function gridRemoveModel(id){
   if(!access.canManageModels||!group||group.summary_generation||gridLocked())return;
   function mark(deleted){
     group.deleted=deleted;
+    pruneCommitteeSelection();
     gridDraft.request=null;
     gridRender();
   }
@@ -438,7 +451,9 @@ function gridRemoveModel(id){
 function gridChangeModel(id,field,value){
   const group=gridDraft?.groups.get(id);if(!access.canManageModels||!group?.editingName||group.summary_generation||group.deleted||gridLocked()||!['brand','model'].includes(field))return;
   group[field]=value;
-  for(const row of gridDraft.rows.values())if(row.group===id||row.anchor===id)row[field]=value;
+  for(const row of gridDraft.rows.values())if(row.group===id||row.anchor===id){
+    row[field]=field==='model'&&row.original&&value.trim()===group.originalModel?catalogModel(row.original):value;
+  }
   gridDraft.request=null;
 }
 function toggleModel(id){
@@ -466,7 +481,8 @@ function gridBaseline(row,month){
   return confirmedReceipt(gridReceipt(row,month))??row.baselines[month]?.sop??null;
 }
 function gridCellChanged(row,month,value){
-  if(String(value??'')!==String(gridBaseline(row,month)??''))return true;
+  try{value=gridQuantity(value);}catch{return true;}
+  if(value!==gridBaseline(row,month))return true;
   return !!(gridDraft.historicalReceiptCorrection && month<state.current_month && value!=null && value!==''
     && confirmedReceipt(gridReceipt(row,month))==null);
 }
@@ -500,6 +516,16 @@ function committeeScopeOptions(scope,models=committeeScopeModels()){
   return models.map(({value,brand,model,parent,summary})=>({
     value,label:[brand,model,parent?`单代际 · ${parent}`:summary?'汇总代际':''].filter(Boolean).join(' · '),
   }));
+}
+function pruneCommitteeSelection(){
+  const decision=gridDraft?.committee;
+  if(!decision)return;
+  const models=committeeScopeModels();
+  for(const scope of ['brands','models']){
+    const field=scope==='brands'?'brands':'model_keys';
+    const choices=new Set(committeeScopeOptions(scope,models).map(item=>item.value));
+    decision[field]=decision[field].filter(value=>choices.has(value));
+  }
 }
 function committeeSelectionControls(draft=gridDraft.committee,models=null){
   if(!draft?.level&&!models)return '';
@@ -573,7 +599,7 @@ function gridDraftStats(){
     if(gridModelPendingDeletion(row))continue;
     if(row.isNew&&!row.virtual){
       newRows++;
-      for(const v of Object.values(row.values))if(v!==''&&v!=null)editedCells++;
+      for(const v of Object.values(row.values))if(String(v??'').trim())editedCells++;
       continue;
     }
     if(!row.virtual&&row.original){
@@ -622,16 +648,18 @@ function gridNewRows(anchor,visible){
 function gridAddRow(b=brand,m='',anchor=''){if(!gridDraft||gridLocked()||gridDraft.groups.get(anchor)?.deleted)return;const group=gridDraft.groups.get(anchor);if(group){b=group.brand;m=group.model;}const id='new_'+gridUUID(),isModel=!anchor;gridDraft.rows.set(id,{id,isNew:true,isModel,brand:b||'',model:m||'',version:isModel?modelPlanLabel:'',anchor,parent_generation:group?.parent_generation,values:{},baselines:{}});if(anchor)rowExpansion.set(anchor,true);gridDraft.request=null;gridRender();$(`[data-grid-id="${id}"][data-grid-field="${isModel?'model':'version'}"]`)?.focus();}
 function gridRemoveRow(id){
   const row=gridRow(id);if(!row?.isNew||row.virtual||gridLocked()||gridModelPendingDeletion(row))return;
-  gridDraft.rows.delete(id);gridDraft.request=null;gridRender();
+  gridDraft.rows.delete(id);pruneCommitteeSelection();gridDraft.request=null;gridRender();
 }
-function gridQuantity(value){if(value===''||value==null)return null;if(!/^\d+$/.test(String(value).trim()))throw new Error('计划量只能填写非负整数，留空表示待维护');const number=Number(value);if(!Number.isSafeInteger(number)||number>1e12)throw new Error('计划量超出允许范围');return number;}
+function gridQuantity(value){if(value==null||String(value).trim()==='')return null;if(!/^\d+$/.test(String(value).trim()))throw new Error('计划量只能填写非负整数，留空表示待维护');const number=Number(value);if(!Number.isSafeInteger(number)||number>1e12)throw new Error('计划量超出允许范围');return number;}
 function gridPayload(){
   const changes=[],catalog_changes=[],entries=[],model_deletions=[];const fail=(row,field,message)=>{const element=$(`[data-grid-id="${row.id}"][${field.startsWith('20')?'data-grid-month':'data-grid-field'}="${field}"]`);element?.setAttribute('aria-invalid','true');element?.focus();throw new Error(message);};
   if(!gridDraft.owner.trim())throw new Error('请填写维护人');
   for(const group of gridDraft.groups.values()){
     if(group.deleted)continue;
+    const sameModel=group.model.trim()===group.originalModel;
+    if(sameModel&&group.brand.trim()===group.originalBrand)continue;
     const suffix=(group.originalModel||group.id).match(/(?:^|\s)(20\d{2}款.*)$/)?.[1];
-    if(!group.brand.trim()||!group.model.trim()||(suffix&&(!group.model.trim().endsWith(' '+suffix)||!group.model.trim().slice(0,-suffix.length).trim()))){
+    if(!group.brand.trim()||!group.model.trim()||(!sameModel&&suffix&&(!group.model.trim().endsWith(' '+suffix)||!group.model.trim().slice(0,-suffix.length).trim()))){
       const field=!group.brand.trim()?'brand':'model';$$('[data-grid-group]').find(el=>el.dataset.gridGroup===group.id&&el.dataset.gridGroupField===field)?.focus();
       throw new Error(suffix?`请填写品牌和车型名称，并保留年款“${suffix}”；其他年款请新增车型`:'请填写品牌和车型名称');
     }
@@ -688,7 +716,7 @@ async function saveGrid(){
     for(const addedBrand of new Set(addedModels.map(entry=>entry.brand))){
       if(!brandIncluded(addedBrand,showWenjie,showShangjie))setOptionalBrandVisibility(addedBrand,true);
     }
-    try{localStorage.setItem('sop-owner',owner);}catch{/* Business save already succeeded; storage failure must not trigger a retry. */}
+    writeBrowserPreference('sop-owner',owner);
     await load();
     const summary=[];
     if(result.saved_count)summary.push(`已保存计划${result.saved_count}项`);
@@ -700,14 +728,36 @@ async function saveGrid(){
     if(payload.model_deletions?.length)summary.push(`删除${payload.model_deletions.length}个车型`);
     if(result.committee)summary.push(committeeLevels[result.committee.level]+'已留存');
     toast(summary.join(' · ')||'已保存');
-  }catch(error){if(!gridDraft){toast('已保存，页面刷新失败，请点击刷新数据',true);return;}gridDraft.saving=false;gridDraft.uncertain=!error.definite;gridDraft.error=error.message+(error.definite?'；修改仍保留，可取消后刷新核对。':'；保存结果尚未确认，请重试原请求，避免重复新增。');if(error.definite)gridDraft.request=null;gridRender();}
+  }catch(error){
+    if(!gridDraft){
+      showGenerationError('已保存，页面刷新失败，请点击刷新数据','connection');
+      return;
+    }
+    gridDraft.saving=false;
+    gridDraft.uncertain=!error.definite;
+    gridDraft.error=error.message+(error.definite?'；修改仍保留，可取消后刷新核对。':'；保存结果尚未确认，请重试原请求，避免重复新增。');
+    if(error.definite)gridDraft.request=null;
+    gridRender();
+  }
 }
 const committeeKey = (level,modelKey,month) => JSON.stringify([level,modelKey,month]);
 const key = (id, month) => `${id}|${month}`;
 function shift(month, n) { const [y,m] = month.split('-').map(Number); const d = new Date(Date.UTC(y,m-1+n,1)); return d.toISOString().slice(0,7); }
 function shortMonth(m) { return `${m.slice(0,4)}.${m.slice(5)}`; }
 function dateText(t) { return t ? String(t).replace('T',' ').replace(/\.\d+/,'').replace(/\+08:00|Z/g,'').slice(0,19) : '尚未维护'; }
-function toast(msg, error = false) { const el = $('#toast'); el.textContent = msg; el.className = `toast visible ${error?'error':''}`; clearTimeout(toast.timer); toast.timer = setTimeout(()=>el.className='toast',5000); }
+function toast(msg, error = false) {
+  const el=$('#toast'),dialog=$('#edit-dialog');
+  const parent=dialog?.open?dialog:document.body;
+  if(el.parentNode!==parent)parent.append(el);
+  el.textContent=msg;
+  el.className='toast visible'+(error?' error':'');
+  el.showPopover?.();
+  clearTimeout(toast.timer);
+  toast.timer=setTimeout(()=>{
+    el.hidePopover?.();
+    el.className='toast';
+  },5000);
+}
 async function api(path, body) {
   const response = await serviceFetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   let data;
@@ -746,11 +796,18 @@ function indexData() {
     committeeKey(r.level,r.model_key||modelGroupKey(r),r.month),r.sop,
   ]));
 }
+let loadSequence=0;
 async function load(render = true) {
   if(gridDraft||entryEditing)throw new Error('请先保存或取消表内修改，再刷新数据');
+  const ticket=++loadSequence;
   const freshState=await api('/api/state');
+  if(ticket!==loadSequence)return;
   if (!Array.isArray(freshState?.products)) throw new Error('未能读取车型数据，请刷新重试。');
-  if(gridDraft||entryEditing)throw new Error('请先保存或取消表内修改，再刷新数据');state=freshState;optionRequestId++;optionMix=null;optionMixError='';generationViewError=state.generation_view?.error||'';generationErrorKind='rules';indexData();
+  if(gridDraft||entryEditing)throw new Error('请先保存或取消表内修改，再刷新数据');
+  await applyState(freshState,render);
+}
+async function applyState(freshState,render=true) {
+  state=freshState;optionRequestId++;optionMix=null;optionMixError='';generationViewError=state.generation_view?.error||'';generationErrorKind='rules';indexData();
   const headerDates = $('#source-dates');
   if (headerDates) headerDates.innerHTML = sourceDates();
   await restoreInitialView();
@@ -862,7 +919,10 @@ function planMonths() {
   for(let month=first;month<=last;month=shift(month,1))result.push(month);
   return result;
 }
-function isPlanMonthOpen(month) { return (!state.plan_end||month<=state.plan_end)&&planMonths().includes(month); }
+let renderIndexes=null;
+function isPlanMonthOpen(month) {
+  return (!state.plan_end||month<=state.plan_end)&&(renderIndexes?renderIndexes.months.has(month):planMonths().includes(month));
+}
 function productApplies(p,month) { return (!p.start_month||month>=p.start_month)&&(!p.end_month||month<=p.end_month); }
 function productPlanAvailable(p,month) {
   if(p.read_only)return false;
@@ -896,19 +956,24 @@ function sourceDates() {
 function latestVersionLockMonth() {
   return (state.sales||[]).filter(r=>r.metric==='locked_orders'&&r.value!=null).map(r=>r.month).sort().at(-1)||'';
 }
+function modelSale(generation,month){
+  if(renderIndexes)return renderIndexes.modelSales.get(JSON.stringify([generation,month,metric]));
+  return allModelSales().find(r=>r.generation===generation&&r.month===month&&r.metric===metric);
+}
 function sumSales(ps,month, data=salesIndex,allowModelTotals=ps.length>1) {
   let value=0,modelReference=false,referenceConflict=false,summaryKnown=0,summaryTotal=0;
   const parents=allowModelTotals?ps.filter(p=>isModelPlan(p)&&p.summary_generation):[];
   const parentKeys=new Set(parents.map(modelGroupKey));
-  for(const parent of parents){summaryTotal++;const ref=allModelSales().find(r=>r.generation===parent.summary_generation&&r.month===month&&r.metric===metric);if(ref?.value!=null){value+=ref.value;summaryKnown++;modelReference=true;}}
+  for(const parent of parents){summaryTotal++;const ref=modelSale(parent.summary_generation,month);if(ref?.value!=null){value+=ref.value;summaryKnown++;modelReference=true;}}
   ps=ps.filter(p=>!isModelPlan(p)&&!parentKeys.has(modelGroupKey(p)));
   const groups=new Map(),modelScoped=new Set(),known=new Set(),references=[];
   ps.forEach(p=>productGenerations(p).forEach(g=>{if(!groups.has(g))groups.set(g,[]);groups.get(g).push(p);}));
   for(const [generation,group] of groups){
-    const all=allProducts().filter(p=>!isModelPlan(p)&&productGenerations(p).includes(generation));
-    const complete=allowModelTotals&&metric==='locked_orders'&&group.length===all.length;
+    const complete=allowModelTotals&&metric==='locked_orders'&&group.length===(renderIndexes
+      ?renderIndexes.generationSizes.get(generation)
+      :allProducts().filter(p=>!isModelPlan(p)&&productGenerations(p).includes(generation)).length);
     if(complete)group.forEach(p=>modelScoped.add(p.id));
-    const ref=complete?allModelSales().find(r=>r.generation===generation&&r.month===month&&r.metric==='locked_orders'):null;
+    const ref=complete?modelSale(generation,month):null;
     if(ref?.value!=null)references.push({group,ref});
   }
   for(const entry of references){
@@ -949,7 +1014,7 @@ function displayedSop(ps,month,includeModelTotals=true,draft=null){
     const ids=new Set(group.map(p=>p.id)),catalog=planCatalogGroups.get(id);
     const complete=catalog?.length&&catalog.every(pid=>ids.has(pid));
     if(draft?.deleted.has(id))continue;
-    const actual=draft?.models.has(id)?draft.models.get(id)
+    const actual=complete&&draft?.models.has(id)?draft.models.get(id)
       :useReceipts&&complete?confirmedReceipt(modelReceipts.get(key(id,month))):null;
     if(actual!=null){
       quantities.push({value:actual,known:1,total:1});
@@ -962,8 +1027,9 @@ function displayedSop(ps,month,includeModelTotals=true,draft=null){
       if(parent.missing_member_generations?.length)q.partial=true;
       quantities.push(q);
     }else{
-      const included=complete||!useReceipts?group:group.filter(p=>!isModelPlan(p));
-      quantities.push(sumPlan(included.concat(draft?.added.get(id)||[]),month,'sop',displayPlans));
+      const included=complete?group.concat(draft?.added.get(id)||[]):
+        useReceipts?group.filter(p=>!isModelPlan(p)):group;
+      quantities.push(sumPlan(included,month,'sop',displayPlans));
     }
   }
   const known=quantities.filter(q=>q.value!=null);
@@ -980,7 +1046,7 @@ function opt(value,label,current) { return `<option value="${esc(value)}" ${valu
 function clearPageTools() {
   for (const panel of [$('#page-tools'), $('#primary-actions'), $('#plan-options')]) {
     if (!panel) continue;
-    if (panel.matches(':popover-open')) panel.hidePopover();
+    if (panel.hidePopover && panel.matches(':popover-open')) panel.hidePopover();
     panel.replaceChildren();
   }
 }
@@ -1024,7 +1090,7 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
   let detailKind=null;
   let labelContent=`<strong>${esc(label)}</strong>`;
   if(one){
-    labelContent=`<button class="row-link" data-detail="${p.id}">${esc(label)}</button>${p.read_only?'<small>自动汇总 · 只读</small>':p.active===false?'<small>已停用</small>':''}${p.name_conflict?'<small class="catalog-alert">同名待区分</small>':''}`;
+    labelContent=`<button class="row-link" data-detail="${esc(p.id)}">${esc(label)}</button>${p.read_only?'<small>自动汇总 · 只读</small>':p.active===false?'<small>已停用</small>':''}${p.name_conflict?'<small class="catalog-alert">同名待区分</small>':''}`;
   } else if(showName && level==='model'){
     labelContent=`<span class="model-name"><span>${esc(label)}</span></span>`;
     const kind=planChildKind(ps);
@@ -1089,10 +1155,12 @@ function committeeRows(modelKey,visibleMonths,levels=visibleCommitteeLevels()) {
 function demandQuantity(ps,month) {
   const groups=new Map();for(const p of ps){const id=modelGroupKey(p);if(!groups.has(id))groups.set(id,[]);groups.get(id).push(p);}
   const valueFor=group=>{
-    const p=group[0],row=(state.demand_plans||[]).find(r=>r.brand===p.brand&&r.model===p.model&&r.month===month);
+    const lookup=p=>renderIndexes?renderIndexes.demand.get(JSON.stringify([p.brand,p.model,month])):
+      (state.demand_plans||[]).find(r=>r.brand===p.brand&&r.model===p.model&&r.month===month);
+    const row=lookup(group[0]);
     if(row?.quantity!=null)return row.quantity;
     const children=childProducts(group),members=new Map();for(const child of children){const id=modelGroupKey(child);if(!members.has(id))members.set(id,[]);members.get(id).push(child);}
-    const values=[...members.values()].map(items=>(state.demand_plans||[]).find(r=>r.brand===items[0].brand&&r.model===items[0].model&&r.month===month)?.quantity).filter(v=>v!=null);
+    const values=[...members.values()].map(items=>lookup(items[0])?.quantity).filter(v=>v!=null);
     return values.length?values.reduce((sum,v)=>sum+v,0):null;
   };
   const values=[...groups.values()].map(valueFor).filter(v=>v!=null);
@@ -1142,6 +1210,25 @@ function planChildrenRows(ps,visibleMonths){
   return rows;
 }
 function planning() {
+  // Keep the indexes local to one render so refreshed data and edits can't reuse stale values.
+  renderIndexes={
+    months:new Set(planMonths()),
+    demand:new Map((state.demand_plans||[]).map(r=>[JSON.stringify([r.brand,r.model,r.month]),r])),
+    modelSales:new Map(),
+    generationSizes:new Map(),
+  };
+  try{
+    for(const row of allModelSales()){
+      const id=JSON.stringify([row.generation,row.month,row.metric]);
+      if(!renderIndexes.modelSales.has(id))renderIndexes.modelSales.set(id,row);
+    }
+    for(const p of allProducts())if(!isModelPlan(p))for(const g of new Set(productGenerations(p))){
+      renderIndexes.generationSizes.set(g,(renderIndexes.generationSizes.get(g)||0)+1);
+    }
+    renderPlanning();
+  }finally{renderIndexes=null;}
+}
+function renderPlanning() {
   if(generationViewError)return showGenerationError(generationViewError);
   normalizePlanningFilters();
   syncProductScope();
@@ -1175,7 +1262,7 @@ function planning() {
   rows+=planRow(ps,brand?`${brand}合计`:showWenjie&&showShangjie?'鸿蒙智行合计':'合计'+excludedBrandNote(showWenjie,showShangjie),'total','',visible);
   const actions = gridDraft
     ? button(gridDraft.saving?'正在保存…':gridDraft.uncertain?'重试确认保存':'保存修改','grid-save','primary small',gridDraft.saving?'disabled':'')
-      + button('取消','grid-cancel','small',gridLocked()?'disabled':'')
+      + button(gridDraft.uncertain?'退出并核对':'取消','grid-cancel','small',gridDraft.saving?'disabled':'')
     : (state.weekly_maintenance ? weeklyProgress(state.weekly_maintenance) : '')
       + button(`${planToolIcon('edit')}维护`,'bulk-plan','primary small');
   const secondary = gridDraft ? '' :
@@ -1194,7 +1281,17 @@ function planning() {
   if(gridDraft)updateGridTotals();
   if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=import-plan],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand],[data-action=toggle-locks]').forEach(el=>el.disabled=true);}
 }
-function openDialog(html) { $('#edit-dialog').classList.toggle('catalog-dialog',html.includes('id="catalog-manager"')); $('#edit-dialog').classList.toggle('export-dialog',html.includes('id="export-plan-form"')||html.includes('id="import-plan-form"')); $('#dialog-content').innerHTML=html; const title=$('h2',$('#dialog-content'));if(title)title.id='dialog-title';applyAccessControls();$('#edit-dialog').showModal(); }
+function openDialog(html) {
+  const dialog=$('#edit-dialog'),content=$('#dialog-content');
+  dialog.classList.toggle('catalog-dialog',html.includes('id="catalog-manager"'));
+  dialog.classList.toggle('export-dialog',html.includes('id="export-plan-form"')||html.includes('id="import-plan-form"'));
+  $('[data-close]',dialog).disabled=false;
+  content.innerHTML=html;
+  const title=$('h2',content);
+  if(title)title.id='dialog-title';
+  applyAccessControls();
+  if(!dialog.open)dialog.showModal();
+}
 function closeDialog() { $('#edit-dialog').close(); }
 function catalogSourceLookup() {
   const sheetBySource=new Map((state.sources||[]).map(source=>[source.id,source.sheet||'']));
@@ -1316,7 +1413,7 @@ async function saveCatalog(changes,newOwner,modelGroups) {
   if(changes.some(change=>allProducts().find(p=>p.id===change.id)?.read_only))throw new Error('自动汇总的版本行只读，请展开单代际维护成员计划');
   changes=changes.map(change=>{const p=allProducts().find(p=>p.id===change.id);return p&&change.model===p.model?{...change,model:catalogModel(p)}:change;});
   const result=await api('/api/products',{changes,owner:newOwner,...(modelGroups?{model_groups:modelGroups}:{})});
-  owner=newOwner;localStorage.setItem('sop-owner',owner);
+  owner=newOwner;writeBrowserPreference('sop-owner',owner);
   closeDialog();brand='';model='';query='';
   try {await load();productManager();}
   catch(err){toast('目录已保存，页面刷新暂未完成；请点击“刷新数据”，无需重复提交。',true);return;}
@@ -1419,7 +1516,7 @@ function editPlan(id,month=target) {
     try {const pid=$('#edit-product').value,m=$('#edit-month').value,r=planIndex.get(key(pid,m));const newOwner=$('#edit-owner').value.trim();
       const parse=id=>$(id).value===''?null:Number($(id).value);
       await api('/api/plans',{changes:[{product_id:pid,month:m,forecast:parse('#edit-forecast'),sop:parse('#edit-sop'),revision:r?.revision||0}],owner:newOwner,reason:$('#edit-reason').value,notes:$('#edit-notes').value});
-      owner=newOwner;localStorage.setItem('sop-owner',owner);closeDialog();await load();toast('计划已保存，修改记录已留存');
+      owner=newOwner;writeBrowserPreference('sop-owner',owner);closeDialog();await load();toast('计划已保存，修改记录已留存');
     } catch(err) {$('#form-error').textContent=err.message;save.disabled=false;}
   };
 }
@@ -1432,7 +1529,7 @@ async function showDetail(id) {
   openDialog(`<h2>${esc(p.model)} · ${esc(p.version)}</h2><p class="subtitle">${esc(p.brand)} · 关注月份 ${shortMonth(target)}</p><h3>版本结构对照</h3><div class="table-scroll"><table class="detail-table"><thead><tr><th>版本</th><th>${lm}版本锁单占比</th><th>${target}计划占比</th></tr></thead><tbody>${relevant.map(v=>{const a=sumSales([v],lm).value,b=sumPlan([v],target,'sop').value;return `<tr><td>${esc(v.version)}</td><td>${a!=null&&versionSalesTotal.value>0&&versionSalesTotal.known===versionSalesTotal.total?pct(a/versionSalesTotal.value*100):'—'}</td><td>${b!=null&&planTotal.value>0&&planTotal.known===planTotal.total?pct(b/planTotal.value*100):'待维护齐全'}</td></tr>`}).join('')}</tbody></table></div><h3>同月修订记录</h3>${history.items.length?`<div class="activity">${history.items.map(h=>`<article><strong>${esc(h.owner||h.after?.owner||'维护人')}</strong><span>${dateText(h.recorded_at||h.updated_at||h.created_at||h.at)}</span><p>${esc(h.reason||h.after?.reason||'计划更新')} · ${esc(h.notes||h.after?.notes||'')}</p><p class="muted">计划代表预测销量 ${fmt(h.forecast_before??h.before?.forecast)} → ${fmt(h.forecast_after??h.after?.forecast??h.forecast)} ｜ SOP ${fmt(h.sop_before??h.before?.sop)} → ${fmt(h.sop_after??h.after?.sop??h.sop)}</p></article>`).join('')}</div>`:'<div class="empty-state compact">这个版本的目标月份尚无修订记录。</div>'}<div class="dialog-actions">${button('关闭','close-dialog')}${button('维护此版本','detail-edit','primary',`data-product="${id}"`)}</div>`);
 }
 function exportCSV(name,header,rows) {
-  const quote=v=>{let s=String(v??''); if(/^[=+@\-]/.test(s)&&!/^\-?\d+(\.\d+)?$/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+  const quote=v=>{let s=String(v??''); if(/^\s*[=+@\-]/.test(s)&&!/^\-?\d+(\.\d+)?$/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
   const blob=new Blob(['\uFEFF'+[header,...rows].map(r=>r.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
 }
@@ -1475,7 +1572,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
       const saved=body.kind==='committee'?await api('/api/history-entries',{...body,...context}):await api('/api/receipts',body);
       if(!hasTrustedOperator()){
         owner=body.owner;
-        try{localStorage.setItem('sop-owner',owner);}catch{}
+        writeBrowserPreference('sop-owner',owner);
       }
       exit();
       const label=body.kind==='committee'?`计委决策 #${saved.decision_id}`:'入库实绩';
@@ -1494,7 +1591,7 @@ async function renderReconcilePage(showResults) {
       rememberOwner: value => {
         if (hasTrustedOperator() || !value) return;
         owner = value;
-        try { localStorage.setItem('sop-owner', owner); } catch { /* Keep the current operator in memory. */ }
+        writeBrowserPreference('sop-owner',owner);
       },
     });
   }
@@ -1519,7 +1616,24 @@ async function handleAction(action,el) {
   if(action==='committee-backfill')return openOperationTag(el.dataset.event);
   if(action==='edit-meeting-date')return editMeetingDate();
   if(action==='grid-save')return saveGrid();
-  if(action==='grid-cancel'){if(gridLocked())return;gridDraft=null;planning();return;}
+  if(action==='grid-cancel'){
+    if(!gridDraft||gridDraft.saving)return;
+    if(!gridDraft.uncertain){gridDraft=null;planning();return;}
+    if(!window.confirm('保存结果尚未确认，已提交的修改不会撤销。放弃本地草稿并重新读取计划？'))return;
+    const draft=gridDraft;
+    draft.saving=true;gridRender();
+    try{
+      const fresh=await api('/api/state');
+      if(!Array.isArray(fresh?.products))throw new Error('未能读取车型数据');
+      gridDraft=null;
+      await applyState(fresh);
+    }catch(error){
+      if(gridDraft===draft){
+        draft.saving=false;draft.error='未能核对保存结果，草稿已保留。'+error.message;gridRender();
+      }else showGenerationError(error.message,'connection');
+    }
+    return;
+  }
   if(action==='grid-add')return gridAddRow(el?.dataset?.newModelBrand??brand);
   if(action==='view-save')return saveTableView();
   if(action==='view-delete')return deleteTableView();
@@ -1599,7 +1713,8 @@ async function pollDataStatus() {
       showGenerationError(view.error,'rules');
       return;
     }
-    if(sync.weekly_maintenance&&JSON.stringify(sync.weekly_maintenance)!==JSON.stringify(state.weekly_maintenance)){
+    const reload=generationViewError||generationStatusChanged(view)||sync.demand_revision!==state.demand_revision||sync.data_revision!==state.data_revision||JSON.stringify(sync.source_refresh||{})!==JSON.stringify(state.source_refresh||{});
+    if(!reload&&sync.weekly_maintenance&&JSON.stringify(sync.weekly_maintenance)!==JSON.stringify(state.weekly_maintenance)){
       state.weekly_maintenance=sync.weekly_maintenance;
       if(page==='planning'){
         const pane=$('.plan-card .table-scroll'),left=pane?.scrollLeft||0,top=pane?.scrollTop||0;
@@ -1607,7 +1722,7 @@ async function pollDataStatus() {
         const next=$('.plan-card .table-scroll');if(next){next.scrollLeft=left;next.scrollTop=top;}
       }
     }
-    if(generationViewError||generationStatusChanged(view)||sync.demand_revision!==state.demand_revision||sync.data_revision!==state.data_revision||JSON.stringify(sync.source_refresh||{})!==JSON.stringify(state.source_refresh||{})) {
+    if(reload) {
       const scrolls=$$('.table-scroll').map(el=>({left:el.scrollLeft,top:el.scrollTop}));
       await load();$$('.table-scroll').forEach((el,i)=>{if(scrolls[i]){el.scrollLeft=scrolls[i].left;el.scrollTop=scrolls[i].top;}});
     } else if (page === 'reconcile') await reconcilePage?.pollDraft(canPollDataStatus);
@@ -1716,6 +1831,7 @@ document.addEventListener('change',async e=>{
     if(control.dataset.gridId||control.dataset.gridGroup){
       const options=$('#grid-committee-options');
       if(decision?.level&&options&&(control.dataset.gridGroup||['brand','model'].includes(control.dataset.gridField))){
+        pruneCommitteeSelection();
         options.innerHTML=committeeSelectionControls();
       }
       return;
@@ -1744,13 +1860,25 @@ document.addEventListener('change',async e=>{
     if(e.target.id==='metric-filter'){metric=e.target.value;planning();}
   }catch(err){toast(err.message,true);}
 });
-if(typeof MutationObserver!=='undefined'){const accessObserver=new MutationObserver(()=>applyAccessControls());for(const selector of ['#app','#dialog-content']){const region=$(selector);if(region)accessObserver.observe(region,{childList:true,subtree:true});}}
+function changesLayout(records){
+  return records.some(({target})=>!target.closest?.('#grid-draft-summary,.grid-editing .sop-cell,.grid-editing .annual-total'));
+}
+if(typeof MutationObserver!=='undefined'){
+  const observer=new MutationObserver(records=>{
+    if(changesLayout(records)&&records.some(r=>[...r.addedNodes].some(node=>node.nodeType===1)))applyAccessControls();
+  });
+  for(const selector of ['#app','#dialog-content']){
+    const region=$(selector);
+    if(region)observer.observe(region,{childList:true,subtree:true});
+  }
+}
 document.addEventListener('input',e=>{
   if(gridDraft){
     if(gridLocked())return;
     const input=e.target,{gridGroup,gridGroupField,gridId,gridMonth,gridField}=input.dataset;
     if(gridGroup){
       gridChangeModel(gridGroup,gridGroupField,input.value);
+      if(gridGroupField==='brand')updateGridTotals();
       const group=gridDraft.groups.get(gridGroup);
       const original=gridGroupField==='brand'?group?.originalBrand:group?.originalModel;
       input.classList.toggle('changed',!!group&&input.value!==original);
@@ -1786,7 +1914,7 @@ $('#edit-dialog')?.addEventListener('click',e=>{
 // Keep one set of page controls, inline when there is room and in a popover on smaller screens.
 const pageTools = $('#page-tools'), toolsButton = $('#tools-btn');
 function fitPageTools() {
-  if (pageTools.matches(':popover-open')) return;
+  if (pageTools.showPopover && pageTools.matches(':popover-open')) return;
   // Measure the current controls, including optional year and date range fields.
   toolsButton.hidden = true;
   pageTools.removeAttribute('popover');
@@ -1837,7 +1965,7 @@ function trackTableHeaders() {
   }
   window.addEventListener('scroll', schedule, {passive:true});
   app.addEventListener('scroll', schedule, {passive:true});
-  new MutationObserver(schedule).observe(app, {childList:true, subtree:true});
+  new MutationObserver(records=>{if(changesLayout(records))schedule();}).observe(app, {childList:true, subtree:true});
   const resize = new ResizeObserver(schedule);
   resize.observe(header);
   resize.observe(app);
@@ -1851,6 +1979,7 @@ function startDashboard() {
 }
 $('#refresh-btn')?.addEventListener('click',async()=>{
   if(gridDraft||entryEditing)return toast('请先保存或取消表内修改，再刷新数据',true);
+  if($('#edit-dialog').open)return;
   try {await startDashboard();toast('已载入最新计划');}
   catch(err){toast(err.message,true);}
 });

@@ -12,7 +12,8 @@ function gridMonthDrafts(visible,annualMonths){
     if(!drafts.has(month))drafts.set(month,{cells:new Map(),models:new Map(),added:new Map(),deleted});
     return drafts.get(month);
   }
-  if(deleted.size)for(const month of new Set([...visible,...annualMonths]))forMonth(month);
+  const reassigned=[...gridDraft.groups.values()].some(group=>group.brand.trim()!==group.originalBrand);
+  if(deleted.size||reassigned)for(const month of new Set([...visible,...annualMonths]))forMonth(month);
   for(const row of gridDraft.rows.values()){
     if(gridModelPendingDeletion(row))continue;
     for(const [month,value] of Object.entries(row.values)){
@@ -55,10 +56,12 @@ function gridLineAmount(line,month,draft){
     const value=draft?.cells.get(key(id,month))?.sop??null;
     return {value,known:value==null?0:1,total:1};
   }
-  const added=draft?.added.get('');
-  if(added&&(level==='total'||level==='brand')){
-    const ps=added.filter(p=>level==='total'||p.brand===id||(!products.length&&!p.brand));
-    return displayedSop(products.concat(ps),month,true,draft);
+  if(level==='total'||level==='brand'){
+    const include=brand=>level==='total'?brandIncluded(brand,showWenjie,showShangjie):brand===id||(!products.length&&!brand);
+    const source=level==='total'?products:gridDraft.totalLines.find(item=>item.level==='total')?.products||products;
+    const ps=source.filter(p=>include(gridDraft.groups.get(modelGroupKey(p))?.brand.trim()??p.brand));
+    const added=(draft?.added.get('')||[]).filter(p=>include(p.brand));
+    return displayedSop(ps.concat(added),month,true,draft);
   }
   return displayedSop(products,month,level!=='version',draft);
 }
@@ -68,7 +71,8 @@ function updateGridTotals(editedRow,editedMonth){
   const visible=months(),year=range==='rolling'?visible.find(m=>m.endsWith('-12'))?.slice(0,4):planYear;
   const annualMonths=year?yearMonths(year):[];
   const drafts=gridMonthDrafts(visible,annualMonths);
-  if(!editedRow&&!drafts.size)return;
+  if(!editedRow&&!drafts.size&&!gridDraft.totalsEdited)return;
+  gridDraft.totalsEdited=true;
   const touched=editedMonth?[editedMonth]:visible;
   for(const tr of $$('.grid-editing tr[data-grid-line]')){
     const line=gridDraft.totalLines[tr.dataset.gridLine];
@@ -77,7 +81,7 @@ function updateGridTotals(editedRow,editedMonth){
       if((level==='version'||level==='new')&&id!==editedRow.id)continue;
       if(level==='brand'&&line.products.length){
         const group=gridDraft.groups.get(editedRow.group||editedRow.anchor);
-        if(id!==(group?.originalBrand??editedRow.brand.trim()))continue;
+        if(id!==(group?.brand.trim()??editedRow.brand.trim()))continue;
       }
       if(level==='model'&&id!==(editedRow.group||editedRow.anchor)&&
           !(editedRow.parent_generation&&row?.original?.summary_generation===editedRow.parent_generation))continue;

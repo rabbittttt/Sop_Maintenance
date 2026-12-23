@@ -20,6 +20,22 @@ for (const [label, metric] of [['实际销量', 'locked_orders'], ['要货计划
   assert.equal(records[0].metric, metric);
   assert.equal(records[0].quantity, 50);
 }
+for (const [text, expected] of [
+  ['2026年4月 500台', 500], ['4月 500台', 500], ['2026-04 120台',120],
+  ['2026年4月', null], ['4月1日至4月15日 500台',null],
+  ['0.07万',700], ['0.14万',1400], ['0.57万',5700], ['1.13万',11300],
+  ['1.00001万',null], ['0.0001万',1], ['0.00010万',1],
+]) {
+  const [record] = extractText('问界M9 供应计划 ' + text,{...context,currentMonth:'2026-04'});
+  assert.equal(record.quantity,expected,text);
+}
+assert.equal(extractText('周三例会 问界M9 2026年4月 供应计划 500台',context)[0].period,'2026-04');
+const merged = [['车型','版本','月份','供应计划'],['M9','Max','2026-04',90],[null,'合计','2026-04',110]];
+const mergedMap = {...suggestMapping(merged),merges:[{s:{r:1,c:0},e:{r:2,c:0}}]};
+const mergedTotal = extractRows(merged,mergedMap,context);
+assert.deepEqual(mergedTotal.map(r=>[r.model,r.variant,r.quantity]),[['M9','Max',90],['M9','',110]]);
+assert.equal(extractRows(merged,mergedMap,{...context,scope:'detail'}).length,1);
+assert.equal(extractRows(merged,suggestMapping(merged),context).length,1);
 const rows = [['车型', '版本', '月份', '供应计划'], ['R7 2027款', '合计', '2026-11', 2600]];
 const mapping = suggestMapping(rows);
 const totals = extractRows(rows, mapping, context);
@@ -54,6 +70,9 @@ const stockRows = [['车型','日期','库存'], ['R7','2026-11-30 12:00',10], [
 const stockMapping = suggestMapping(stockRows);
 const stockRecords = extractRows(stockRows, stockMapping, {...importContext,metric:stockMapping.suggestedMetric});
 assert.equal(monthlyRecords(stockRecords,today)[0].quantity,15);
+for (const invalid of [{quantity:null},{source_clock:'invalid'}]) {
+  assert.equal(monthlyRecords([stockRecords[0], {...stockRecords[1], ...invalid}],today)[0].quantity,null);
+}
 assert.ok(monthlyRecords(stockRecords,today)[0].warnings.some(w => w.includes('23:30')));
 const firstDay = daily[0];
 assert.equal(monthlyRecords([firstDay, firstDay],today,'confirmed')[0].quantity,null);

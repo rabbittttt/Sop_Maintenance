@@ -167,7 +167,7 @@ async function readPlanImportFile(file) {
 }
 async function submitPlanImport(payload,choice,confirmationToken,receiptToken,skipHistory=false) {
   if(choice!==undefined&&!['db','workbook'].includes(choice))throw new Error('请选择冲突项的处理方式');
-  const body={filename:payload.filename,content_base64:payload.content_base64,...(skipHistory?{skip_history:true}:{}),...(receiptToken?{receipt_token:receiptToken}:{}),...(choice?{choice,confirmation_token:confirmationToken}:{})};
+  const body={filename:payload.filename,content_base64:payload.content_base64,...(skipHistory?{skip_history:true}:{}),...(!skipHistory&&receiptToken?{receipt_token:receiptToken}:{}),...(choice?{choice,confirmation_token:confirmationToken}:{})};
   const response=await serviceFetch('/api/plans/import-xlsx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   let data;
   try{data=await response.json();}catch{throw new Error('未能确认导入结果，请刷新看板检查后重试');}
@@ -193,20 +193,24 @@ function exportDemandPlans(){
       if(start>end)throw new Error('结束月份不能早于开始月份');
       const months=available.filter(m=>m>=start&&m<=end),models=$('#demand-filtered').checked?[...new Map(products().map(p=>[modelGroupKey(p),{brand:p.brand,model:p.model}])).values()]:undefined;
       const response=await serviceFetch('/api/demand/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({months,include_inactive:$('#demand-inactive').checked,...(models?{models}:{})})});
-      if(!response.ok){const error=await response.json();throw new Error(error.error||'导出失败');}
-      const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');link.href=url;link.download=`要货计划_${start}_${end}.xlsx`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);closeDialog();toast('要货计划已导出');
-    }catch(error){$('#demand-error').textContent=error.message;}finally{save.disabled=false;}
+      if(!response.ok){const error=await response.json().catch(()=>({}));throw new Error(error.error||'导出失败');}
+      const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');link.href=url;link.download=`要货计划_${start}_${end}.xlsx`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);if($('#export-plan-form')===form)closeDialog();toast('要货计划已导出');
+    }catch(error){
+      if($('#export-plan-form')===form)$('#demand-error',form).textContent=error.message;
+      else toast(error.message,true);
+    }finally{save.disabled=!access.canWrite;}
   };
 }
 function importPlans() {
   openDialog(`<form id="import-plan-form"><h2>导入 SOP 计划</h2><div id="import-error" class="inline-error" role="alert" tabindex="-1"></div><label class="field import-file-field">Excel文件（.xlsx，最大 12 MB）<input id="import-plan-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required></label><p id="import-progress" class="import-progress" role="status" aria-live="polite"></p><div id="import-conflicts"></div><div class="dialog-actions">${button('取消','close-dialog')}<button id="import-save" type="submit" class="button primary" disabled>导入计划</button></div></form>`);
   const form=$('#import-plan-form'),input=$('#import-plan-file'),save=$('#import-save'),error=$('#import-error'),progress=$('#import-progress'),conflicts=$('#import-conflicts'),dialog=$('#edit-dialog'),close=$('[data-close]',dialog);
   let prepared=null,pending=false,valid=false,hasConflicts=false,confirmationToken=null,receiptToken=null,skipHistory=false;
-  const cancel=e=>{if(pending)e.preventDefault();};
+  const active=()=>$('#import-plan-form')===form&&dialog.open;
+  const cancel=e=>{if(pending&&active())e.preventDefault();};
   dialog.addEventListener('cancel',cancel);
   dialog.addEventListener('close',()=>dialog.removeEventListener('cancel',cancel),{once:true});
   const showError=message=>{error.textContent=message;error.focus();};
-  const setBusy=busy=>{pending=busy;form.setAttribute('aria-busy',String(busy));$$('input,select,button',form).forEach(el=>el.disabled=busy);close.disabled=busy;save.disabled=busy||!valid;save.hidden=hasConflicts;save.textContent=busy?'正在导入…':'导入计划';progress.textContent=busy?'正在检查表格并合并计划，请稍候…':'';};
+  const setBusy=busy=>{pending=busy;form.setAttribute('aria-busy',String(busy));$$('input,select,button',form).forEach(el=>el.disabled=busy);if(active())close.disabled=busy;save.disabled=busy||!valid||!access.canWrite;save.hidden=hasConflicts;save.textContent=busy?'正在导入…':'导入计划';progress.textContent=busy?'正在检查表格并合并计划，请稍候…':'';};
   input.onchange=()=>{
     prepared=null;confirmationToken=null;receiptToken=null;skipHistory=false;valid=false;hasConflicts=false;conflicts.innerHTML='';error.textContent='';
     try{validatePlanImportFile(input.files[0]);valid=true;}catch(err){if(input.files.length)showError(err.message);}
@@ -218,7 +222,7 @@ function importPlans() {
     try{
       prepared||=await readPlanImportFile(input.files[0]);
       const result=await submitPlanImport(prepared,choice,confirmationToken,receiptToken,skipHistory);
-      closeDialog();
+      if(active())closeDialog();
       const message=result.skipped_months?.length?`已跳过历史月份，已导入 ${result.imported} 项当月及以后计划`:result.imported||result.created||result.catalog_updated?`已导入 ${result.imported||0} 项计划${result.created?`，新增 ${result.created} 行`:''}${result.catalog_updated?`，更新 ${result.catalog_updated} 个版本`:''}`:'计划已核对，没有需要导入的新修改';
       try{await load();toast(result.warning?`${message}；${result.warning}`:message,!!result.warning);}catch{toast(`${message}；页面刷新失败，请点击刷新查看${result.warning?`。${result.warning}`:''}`,true);}
     }catch(err){
@@ -230,7 +234,7 @@ function importPlans() {
       if(err.status===409&&err.data?.status==='confirm_receipts'){
         hasConflicts=true;confirmationToken=null;receiptToken=null;
         conflicts.innerHTML=`<p>历史月份　${err.data.months.map(esc).join('、')}</p><div class="dialog-actions import-conflict-actions"><button type="button" class="button" id="receipt-skip">过时计划，仅导入当月及以后</button><button type="button" class="button primary" id="receipt-confirm">确认是实际入库量，继续导入</button></div>`;
-        $('#receipt-skip').onclick=()=>{if(pending)return;skipHistory=true;return submit();};
+        $('#receipt-skip').onclick=()=>{if(pending)return;skipHistory=true;receiptToken=null;return submit();};
         $('#receipt-confirm').onclick=()=>{if(pending)return;skipHistory=false;receiptToken=err.data.confirmation_token;return submit();};
       }else if(err.status===409&&Array.isArray(err.data?.conflicts)&&err.data.conflicts.length){
         hasConflicts=true;confirmationToken=err.data.confirmation_token;conflicts.innerHTML=planImportConflictsHtml(err.data.conflicts);

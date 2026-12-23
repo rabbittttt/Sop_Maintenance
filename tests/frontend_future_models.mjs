@@ -3,7 +3,7 @@ import {randomUUID,randomFillSync} from 'node:crypto';
 import vm from 'node:vm';
 
 const nodes=new Map(),storage=new Map(),requests=[];
-const element=()=>({innerHTML:'',textContent:'',value:'',focus(){},setAttribute(){},removeAttribute(){},open:false});
+const element=()=>({innerHTML:'',textContent:'',value:'',focus(){},setAttribute(){},removeAttribute(){},replaceChildren(){this.innerHTML='';},open:false});
 for(const selector of ['#app','#page-tools','#grid-error','#current-time','#page-title','#owner-btn','#edit-dialog'])nodes.set(selector,element());
 const initial={current_month:'2026-10',plan_end:'2027-12',now:'2026-10-30T12:00:00+08:00',meta:{},
  settings:{generation_mode:'summary'},generation_view:{mode:'summary',hierarchy:true,rule_signature:'rule'},

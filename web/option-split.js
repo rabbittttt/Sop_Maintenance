@@ -116,6 +116,7 @@ function optionManualVersionRows(group,generation,items,visible,rolling) {
     manual.get(id).products.push(p);
   }
   const valueAt=(entry,month,unlisted)=>{
+    if(group.parent&&optionPlanQuantity(group,month)==null)return null;
     const override=group.products.some(p=>isModelPlan(p)&&planValue(p,month,'sop')!=null);
     if(!unlisted&&!override)return null;
     const values=entry.products.map(p=>planValue(p,month,'sop')).filter(value=>value!=null);
@@ -132,6 +133,7 @@ function optionManualVersionRows(group,generation,items,visible,rolling) {
   return html;
 }
 function optionPageRender() {
+  if(!optionMix&&!optionMixError)return;
   if(optionMixError){
     clearPageTools();
     const reset=optionBasis==='near28'?'':button('返回近28天','reset-option-basis','small');

@@ -129,6 +129,8 @@ run("gridRow('a').values['2026-10']='-1'");
 assert.throws(()=>run('gridPayload()'),/非负整数/);
 run("gridRow('a').values['2026-10']='0'");
 
+assert.equal(run("gridCellChanged(gridRow('a'),'2026-10',' 010 ')"),false);
+assert.equal(run("gridQuantity('   ')"),null);
 // An uncertain request locks the draft and retries exactly the same payload.
 response=async()=>{throw new Error('network lost');};
 await run('saveGrid()');
@@ -202,4 +204,18 @@ run("state={...initial,products:[],plans:[]};gridDraft=null;hiddenRows={};brand=
 assert.equal(run('gridDraft.rows.size'),1,'An empty catalog must allow adding the first row without a workbook');
 assert.match(nodes.get('#app').innerHTML,/data-new-row=/);
 assert.equal(requests.some(r=>r.path.startsWith('/api/plan-workbook/')),false);
+run(`
+  gridDraft=null;brand='';model='';query='';hiddenRows={};access.canManageModels=false;
+  state={...initial,products:[...initial.products,
+    {...initial.products[0],id:'prefix',model:'2026款 M9'},
+    {...initial.products[0],id:'other',version:'Pro'}]};
+  indexData();bulkPlan();gridRow('a').values['2026-10']='110';
+`);
+assert.equal(run('gridPayload().changes[0].sop'),110,'An unrelated year-first model must not block edits');
+run(`
+  gridDraft=null;query='Max';model='S9 2025款';bulkPlan();
+  gridRow(gridDraft.modelRows.get('享界|S9 2025款')).values['2026-10']='600';
+`);
+assert.equal(run("displayedSop(products(),'2026-10',true,gridMonthDrafts(['2026-10'],[]).get('2026-10')).value"),10);
+assert.equal(run('gridPayload().entries[0].plans[0].sop'),600);
 console.log('PASS: direct webpage maintenance without Excel, empty-catalog row creation, inline edits, atomic payloads, uncertain retry, readonly rows, persistent hiding and saved views.');

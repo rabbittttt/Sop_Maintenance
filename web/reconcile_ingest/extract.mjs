@@ -93,22 +93,28 @@ function periodFrom(value, context = {}) {
     if (thursday.getUTCFullYear() !== year) return { ...result, warnings: ['该年份不存在此 ISO 周；请核对'] };
     return { period: iso(start), granularity: 'week', warnings: match[1] ? [] : ['周编号年份来自资料截止日期，请确认'] };
   }
-  if (/(?:第?\d+周|周[一二三四五六日末]|[上中下]旬|上半月|下半月|月中)/.test(text) && !/本周|下周|上周/.test(text)) {
+  if (/\d{1,2}(?:月\d{1,2}[日号]?|[日号]|月)\s*(?:~|～|至|到|—|-)\s*\d{1,4}(?:月|年|日|号)/.test(text)) {
+    return {...result, granularity:'range', warnings:['检测到日期范围，请核对所属月与数量。']};
+  }
+  const explicitMonth = /(?:19|20|21)\d{2}\s*[-/.年]\s*\d{1,2}|\d{1,2}月/.test(text);
+  const partialPeriod = /(?:第?\d+周|周末|[上中下]旬|上半月|下半月|月中)/.test(text) ||
+    (!explicitMonth && /周[一二三四五六日]/.test(text));
+  if (partialPeriod && !/本周|下周|上周/.test(text)) {
     return { ...result, granularity:'week', warnings: ['原资料为月内分段，需复核月度数量'] };
   }
-  match = text.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})(?:日|号)?(?!\d|辆|台|单)/)
+  match = text.match(/(?<!\d)((?:19|20|21)\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})(?:日|号)?(?!\d|\s*(?:万|辆|台|单)|\.\d)/)
     || text.match(/^(19\d{2}|20\d{2}|21\d{2})(\d{2})(\d{2})$/);
   if (match) {
     const date = dateParts(match[1], match[2], match[3]);
     if (!date) return { ...result, warnings: ['日期无效，请核对'] };
-    const grain = /周|week/i.test(text) ? 'week' : 'day';
-    if (/\d\s*(?:日|号)?\s*(?:~|～|至|—)\s*\d/.test(text)) {
+    const grain = /周(?![一二三四五六日])|week/i.test(text) ? 'week' : 'day';
+    if (/^\s*(?:~|～|至|到|—)\s*\d/.test(text.slice(match.index + match[0].length))) {
       return {...result, granularity:'range', warnings:['检测到日期范围，请核对所属月与数量。']};
     }
     if (grain === 'week') result.warnings.push('明确日日期按所选周粒度归属到周一，请确认此数量确为整周口径（即使原日期恰为周一）');
     return { period: iso(grain === 'week' ? monday(date) : date), granularity: grain, clock:clockAfterDate(text,match), warnings: result.warnings };
   }
-  match = text.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})(?:月)?(?!\d)/)
+  match = text.match(/(?<!\d)((?:19|20|21)\d{2})\s*[-/.年]\s*(\d{1,2})(?:月)?(?!\d)/)
     || text.match(/^(19\d{2}|20\d{2}|21\d{2})(0[1-9]|1[0-2])$/);
   if (match) {
     if (+match[2] < 1 || +match[2] > 12) return { ...result, warnings: ['月份无效，请核对'] };
@@ -117,7 +123,7 @@ function periodFrom(value, context = {}) {
   const asOf = contextDate(context);
   const year = asOf?.getUTCFullYear() || Number(context.currentMonth?.slice(0, 4));
   const yearHint = asOf ? '年份取自资料截止日期，请核对' : '年份取自当前业务年度，请核对';
-  match = text.match(/(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})(?:日|号)?(?!\d|辆|台|单)/);
+  match = text.match(/(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})(?:日|号)?(?!\d|\s*(?:万|辆|台|单)|\.\d)/);
   if (match) {
     if (!year) return { ...result, warnings: ['日期缺少年份，请补全日期'] };
     const date = dateParts(year, match[1], match[2]);
@@ -152,7 +158,11 @@ function parseQuantity(value, metric) {
   const match = text.replace(/，/g, ',').match(/^([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(万)?\s*(辆|台|台车|单)?$/);
   if (!match) return { quantity: null, warnings: ['数量格式无法可靠识别，请手动确认'] };
   if (match[3] === '单' && metric !== 'locked_orders') return { quantity: null, warnings: ['原数量以订单为单位，请确认指标口径'] };
-  const quantity = Number(match[1].replaceAll(',', '')) * (match[2] ? 10000 : 1);
+  // Scale the decimal before converting to Number so e.g. 0.07万 is exactly 700.
+  const [whole, fraction = ''] = match[1].replaceAll(',', '').split('.');
+  const places = match[2] ? 4 : 0;
+  const quantity = /[1-9]/.test(fraction.slice(places)) ? NaN :
+    Number(whole + fraction.slice(0, places).padEnd(places, '0'));
   if (!Number.isSafeInteger(quantity) || quantity < 0) return { quantity: null, warnings: ['数量须为非负整数'] };
   return { quantity, warnings: match[2] ? ['数量已按明确“万”单位换算为辆，请确认'] : [] };
 }
@@ -252,10 +262,8 @@ function isSubtotal(row, columns) {
   return values.some(value => /^(?:(?:.*[\s:：])?)(?:总计|合计|小计|汇总|subtotal|grand\s*total|total)$/i.test(value) || /(?:小计|合计|总计)$/.test(value));
 }
 
-function isModelTotal(row, columns, scope) {
-  if (scope !== 'total' || !Number.isInteger(columns.model) || !Number.isInteger(columns.variant)) return false;
-  const model = clean(row[columns.model]);
-  const variant = clean(row[columns.variant]);
+function isModelTotal(model, variant, scope) {
+  if (scope !== 'total') return false;
   return !!model && !/(?:小计|合计|总计|汇总)$/.test(model) && /^(?:总计|合计|汇总|grand\s*total|total)$/i.test(variant);
 }
 
@@ -268,8 +276,7 @@ export function extractRows(rows, mapping = {}, context = {}) {
   const selectedPeriods = unique((mapping.periodColumns || []).map(Number).filter(index => Number.isInteger(index) && index >= 0));
   for (let r = headerRow + 1; r < rows.length; r++) {
     const row = rows[r] || [];
-    const modelTotal = isModelTotal(row, columns, context.scope);
-    if (!row.some(value => !blank(value)) || isSubtotal(row, modelTotal ? { ...columns, variant: undefined } : columns)) continue;
+    if (!row.some(value => !blank(value))) continue;
     const rowWarnings = [], refs = [];
     function field(key) {
       const c = columns[key];
@@ -285,7 +292,10 @@ export function extractRows(rows, mapping = {}, context = {}) {
       if (key === 'model') rowWarnings.push('空白车型未自动沿用上一行；请核对合并范围或手动填写');
       return '';
     }
-    const model = field('model') || clean(context.model), sourceVariant = field('variant');
+    const sourceModel = field('model'), sourceVariant = field('variant');
+    const modelTotal = isModelTotal(sourceModel, sourceVariant, context.scope);
+    if (isSubtotal(row, modelTotal ? { ...columns, variant: undefined } : columns)) continue;
+    const model = sourceModel || clean(context.model);
     const variant = modelTotal ? '' : sourceVariant, location = field('location') || clean(context.location), batch = field('batch');
     const metricValue = field('metric');
     const metric = metricValue ? metricFrom(metricValue, context.metrics) : context.metric || mapping.suggestedMetric || '';
@@ -415,11 +425,15 @@ export function extractText(text, context = {}) {
           warnings.push('计划/预计入出库与实际发生分开记录；请人工确认口径');
         }
         if (['inbound_actual', 'locked_orders'].includes(metric) && !/实际|实绩|已|完成/.test(hit.text)) warnings.push('原文未明确“实际”，请确认口径后再使用');
-        const after = fragment.slice(hit.text.length).replace(/^\s*(?:(?:数量|台数|辆数|数|量)\s*)?[:：为是=]?\s*/, '');
+        let after = fragment.slice(hit.text.length).replace(/^\s*(?:(?:数量|台数|辆数|数|量)\s*)?[:：为是=]?\s*/, '');
+        // A period may sit between the metric and the quantity. Never consume a
+        // calendar component as a count, even if the rest of the date is invalid.
+        const datePrefix = after.match(/^(?:(?:(?:19|20|21)\d{2}\s*年\s*)?\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?|(?:19|20|21)\d{2}[-/]\d{1,2}(?:[-/]\d{1,2})?)(?=[\s:：]|$|[0-9])/);
+        if (datePrefix && hitPeriod.period && linePeriodSafe) after = after.slice(datePrefix[0].length).replace(/^\s*[:：]?\s*/, '');
         const amount = after.match(/^((?:约|大概|至少|至多)?\s*[+-]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?\s*(?:[-~～至到—/]\s*\d+(?:\.\d+)?)?\s*(?:万)?\s*(?:辆|台车|台|单)?\s*(?:左右|以上|以下|待确认)?)/);
         const quantity = parseQuantity(amount?.[1] || '', metric);
         const remainder = amount ? after.slice(amount[0].length).trim() : '';
-        if (/^(?:多|余|来|到|至|~|～|—|±|\/|%|％|元|件|套|吨|万|千|百)/.test(remainder)) { quantity.quantity = null; warnings.push('数量后存在范围、模糊修饰或非车辆单位，请手动确认'); }
+        if (hitPeriod.granularity === 'range' || /^(?:年|月|日|号|周|点|时|:|：|多|余|来|到|至|~|～|—|±|\/|%|％|元|件|套|吨|万|千|百)/.test(remainder)) { quantity.quantity = null; warnings.push('数量后存在范围、模糊修饰或非车辆单位，请手动确认'); }
         if (/可能|暂估|估计|待确认|左右|大概|约/.test(fragment)) { quantity.quantity = null; warnings.push('原数量带不确定表述，未当作明确数值'); }
         if (/盘亏/.test(hit.text) && quantity.quantity != null && quantity.quantity > 0) { quantity.quantity = null; warnings.push('盘亏需确认负向调整数，未自动改变符号'); }
         if (localModels.length > 1) quantity.quantity = null;

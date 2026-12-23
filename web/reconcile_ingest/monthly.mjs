@@ -79,12 +79,12 @@ function summarizeDays(rows) {
   let quantity = null;
   if (first.metric === 'monthly_stock') {
     const required = new Date(Date.UTC(+month.slice(0,4), +month.slice(5), 0)).toISOString().slice(0,10);
-    const observations = rows.filter(row => row.period === required && row.source_clock !== 'invalid' &&
-      Number.isSafeInteger(row.quantity) && row.quantity >= 0);
+    const observations = rows.filter(row => row.period === required);
     const observed = observations.at(-1);
     if (last.period !== required) {
       notes.unshift(`缺少 ${required} 的库存观测，最近观测为 ${last.period}（${last.quantity ?? '数量缺失'}）。`);
-    } else if (!observed) {
+    } else if (!observed || observed.source_clock === 'invalid' ||
+               !Number.isSafeInteger(observed.quantity) || observed.quantity < 0) {
       notes.unshift(required + ' 缺少有效的库存数量或时间，请核对原资料。');
     } else if (observations.some(row => (row.source_clock || '24:00:00') === (observed.source_clock || '24:00:00') &&
         row.quantity !== observed.quantity)) {

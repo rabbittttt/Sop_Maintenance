@@ -332,8 +332,13 @@ function editMeetingDate(){
       const detail=await api('/api/committee-decisions/meeting-date',{
         id:decision.id,date_revision:decision.date_revision,meeting_date:form.elements.meeting_date.value,owner:form.elements.owner.value.trim()
       });
-      closeDialog();currentCommitteeDecision=detail;await load();toast('决议日期已保存');
-    }catch(err){$('.inline-error',form).textContent=err.message;save.disabled=false;}
+      if(form.isConnected&&$('#edit-dialog').open)closeDialog();
+      currentCommitteeDecision=detail;await load();toast('决议日期已保存');
+    }catch(err){
+      if(!form.isConnected||!$('#edit-dialog').open)return toast(err.message,true);
+      $('.inline-error',form).textContent=err.message;
+      save.disabled=!access.canWrite;
+    }
   };
 }
 function openSnapshotComparison() {
@@ -360,9 +365,17 @@ function openSnapshotComparison() {
 async function historyPage(saved=null) {
   if(page!=='history')return;
   const request=++activeRequest;
-  const [archive,backups,committees]=await Promise.all([
-    api('/api/snapshots'),api('/api/backups/status'),state.committee?api('/api/committee-decisions'):{items:[]},
-  ]);
+  const app=$('#app');
+  if(!$('.history-archive',app))app.innerHTML='<div class="loading-state" role="status">正在读取快照…</div>';
+  let archive,backups,committees;
+  try{
+    [archive,backups,committees]=await Promise.all([
+      api('/api/snapshots'),api('/api/backups/status'),state.committee?api('/api/committee-decisions'):{items:[]},
+    ]);
+  }catch(error){
+    if(page==='history'&&request===activeRequest)app.innerHTML=`<div class="empty-state" role="alert">${esc(error.message)}</div>`;
+    return;
+  }
   if(page!=='history'||request!==activeRequest)return;
   snapshotList=[...archive.items].sort((a,b)=>String(b.cutoff_at).localeCompare(String(a.cutoff_at))||b.id-a.id);
   if(saved){
@@ -396,7 +409,7 @@ async function historyPage(saved=null) {
       });
     };
   }
-  currentCommitteeDecision=null;
+  if(decisionId==null)currentCommitteeDecision=null;
   if(snapshotId!=null&&snapshotId===currentSnapshot?.snapshot.id){renderSnapshot(currentSnapshot);return;}
   currentSnapshot=null;
   if(snapshotId==null&&decisionId==null)return;

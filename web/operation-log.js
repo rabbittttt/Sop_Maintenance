@@ -168,6 +168,7 @@ async function openOperationTag(eventId) {
     Object.assign(draft, {level:Number(control('committee-level').value),period:control('committee-period').value,
       meeting_date:control('meeting-date').value,meeting_no:Number(control('meeting-no').value),
       scope:control('committee-scope').value,start_month:control('committee-start').value,end_month:control('committee-end').value});
+    if (draft.scope==='all') return;
     const field = draft.scope==='brands'?'brands':'model_keys';
     draft[field] = $$('[data-committee-selection]:checked',form).map(el=>el.value);
   }
@@ -197,12 +198,12 @@ async function openOperationTag(eventId) {
       if(!committee) throw new Error('请选择计委级别');
       await api('/api/operations/committee',{event:source.event,owner:access.user||$('#tag-owner',form).value,committee});
     } catch (err) {
+      if(!form.isConnected||!$('#edit-dialog').open)return toast(err.message,true);
       error.textContent=err.message;
       submit.disabled=!access.canWrite;
       return;
     }
-    if(!form.isConnected)return;
-    closeDialog();
+    if(form.isConnected&&$('#edit-dialog').open)closeDialog();
     toast('已补标'+committeeLevels[draft.level]);
     await operationLogPage();
     try {await load(false);} catch(err){toast(err.message,true);}

@@ -1,4 +1,4 @@
-import {checkFileSize,loadWorkbookParser,readWorkbook} from './reconcile_ingest/index.mjs?v=history-entry-1';
+import {checkFileSize,loadWorkbookParser,readWorkbook} from './reconcile_ingest/index.mjs';
 
 const metrics = {committee:'计委决策量',receipt:'实际入库量'};
 const statuses = {待结算:'pending',已结算:'settled',已更正:'corrected'};

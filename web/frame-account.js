@@ -17,13 +17,14 @@ window.sopFrameAccount = (() => {
     const account = field(data.account);
     const roleCode = Number.isSafeInteger(data.roleCode) ? String(data.roleCode) : field(data.roleCode);
     const roleName = field(data.roleName);
+    if (![account, roleCode, roleName].every(value => value && Array.from(value).length <= 100 && !/[\p{C}\p{Z}]/u.test(value.replaceAll(' ', '')))) return;
     if (identity && (identity.account !== account || identity.roleCode !== roleCode || identity.roleName !== roleName)) {
       // Drop outstanding dialogs, drafts and in-flight callbacks with the old document.
       identity = null;
       location.reload();
       return;
     }
-    if (identity || ![account, roleCode, roleName].every(value => value && value.length <= 100 && !/[\x00-\x1f\x7f]/.test(value))) return;
+    if (identity) return;
     identity = {account, roleCode, roleName};
     resolve(identity);
   });

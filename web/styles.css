@@ -8,9 +8,9 @@
   --muted: #606775;
   --border: #e5e7ed;
   --border-strong: #ccd1dc;
-  --control-border: #d8dee8;
-  --control-hover: #b7c4d8;
-  --control-contrast: #8490a2;
+  --control-border: var(--control-contrast);
+  --control-hover: #586d8a;
+  --control-contrast: #79869a;
   --control-height: 36px;
   --focus: var(--primary);
   --sheet-header: #f4f7fb;
@@ -408,7 +408,7 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 .number { text-align: right; font-variant-numeric: tabular-nums; }
 
 .toast {
-  position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 16px);
+  position: fixed; inset: auto auto 24px 50%; margin: 0; border: 0; transform: translate(-50%, 16px);
   opacity: 0; pointer-events: none; z-index: 100;
   max-width: min(580px, calc(100vw - 32px)); padding: 11px 20px;
   border-radius: var(--radius-small); color: #fff; background: #243b59;
@@ -745,12 +745,12 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .plan-table .row-toggle:focus-visible,
 .annual-sheet .plan-table .edit-cell:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
 .annual-sheet .plan-table .row-link, .annual-sheet .plan-table .row-toggle, .annual-sheet .plan-table .edit-cell { scroll-margin: 12px; }
-.annual-sheet .plan-table .missing, .missing { color: #75808c; font-size: var(--type-note); font-weight: 400; }
+.annual-sheet .plan-table .missing, .missing { color: #566477; font-size: var(--type-note); font-weight: 400; }
 
 /* Closed & Annual Total Columns */
-.annual-sheet .plan-table tbody .closed-month { background: #edf0f4; color: #79828d; }
+.annual-sheet .plan-table tbody .closed-month { background: #edf0f4; color: #526175; }
 .annual-sheet .plan-table tbody .closed-month.past-month { background: #e8ecf1; }
-.annual-sheet .plan-table tbody .closed-month .missing { color: #697482; }
+.annual-sheet .plan-table tbody .closed-month .missing { color: #526175; }
 .annual-sheet .plan-table .annual-total {
   width: var(--plan-total-width); min-width: var(--plan-total-width); max-width: var(--plan-total-width);
   border-left: 1.5px solid #96a5b8; border-right: 0;
@@ -922,7 +922,8 @@ dialog:has(#weekly-maintenance) { width: min(500px, calc(100vw - 24px)); }
 /* Detail Tables & Subpages */
 .detail-table { width: 100%; border-collapse: collapse; font-size: var(--type-table); font-variant-numeric: tabular-nums; }
 .detail-table th, .detail-table td { padding: 10px 14px; border-bottom: 1px solid var(--border); text-align: left; line-height: 1.6; }
-.detail-table th { background: var(--surface-soft); color: var(--muted); font-weight: 600; white-space: nowrap; position: sticky; top: 0; z-index: 2; }
+.detail-table th { background: var(--surface-soft); color: var(--muted); font-weight: 600; white-space: nowrap; }
+.detail-table thead th { position: sticky; top: 0; z-index: 2; }
 .detail-table td { color: var(--text); min-width: 82px; }
 .detail-table td:first-child { min-width: 135px; }
 .detail-table th.number, .detail-table td.number { text-align: right; font-variant-numeric: tabular-nums; }
@@ -1071,7 +1072,7 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 .snapshot-item > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .snapshot-item strong { color: #354c6c; font-size: var(--type-table); }
 .snapshot-item p { font-size: var(--type-note); color: #62748e; margin: 5px 0 2px; }
-.snapshot-item small { font-size: var(--type-note); color: #6b7c93; display: block; margin-top: 2px; }
+.snapshot-item small { font-size: var(--type-note); color: #52647a; display: block; margin-top: 2px; }
 .committee-version-detail > summary { padding: 10px 14px; cursor: pointer; font-weight: 550; }
 
 #operation-log-page-count { font-size: var(--type-note); }
@@ -1163,7 +1164,8 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
 @media (max-width: 768px) {
   #app { padding: var(--dashboard-gap) 12px 8px; }
   .annual-sheet { --plan-name-width: 174px; --plan-metric-width: 78px; }
-  .annual-sheet .plan-table .version-row .sticky-name { padding-left: 23px; }
+  .annual-sheet:not(.grid-editing) .plan-table .version-row .sticky-name { padding-left: 23px; }
+  .annual-sheet:not(.grid-editing) .plan-table .generation-member-row.version-row .sticky-name { padding-left: 32px; }
 }
 
 @media (max-width: 700px) {
@@ -1234,7 +1236,8 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
   .annual-sheet.grid-editing { --plan-name-width: 196px; --plan-metric-width: 64px; }
   .annual-sheet .plan-table th.sticky-name { padding-left: 8px; }
   .annual-sheet .plan-table .model-row .sticky-name { padding-left: 10px; }
-  .annual-sheet .plan-table .version-row .sticky-name { padding-left: 20px; }
+  .annual-sheet:not(.grid-editing) .plan-table .version-row .sticky-name { padding-left: 20px; }
+  .annual-sheet:not(.grid-editing) .plan-table .generation-member-row.version-row .sticky-name { padding-left: 26px; }
   .annual-sheet .plan-table .sticky-name small { display: block; margin-left: 0; }
   .form-grid { grid-template-columns: 1fr; gap: 12px; }
   .detail-table th, .detail-table td { padding: 9px 10px; }
@@ -1276,8 +1279,11 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
   .grid-brand-add, .row-visibility, .toast { display: none !important; }
   body { background: #fff; }
   #app { padding: 0; }
-  .card { box-shadow: none; break-inside: avoid; }
-  .annual-sheet .table-scroll, .table-scroll { max-height: none; overflow: visible; }
+  .card { box-shadow: none; overflow: visible; break-inside: auto; }
+  #app .table-scroll, #app .rec-matrix-scroll { max-height: none !important; overflow: visible; }
+  #app table tr { break-inside: avoid; }
+  #app table thead { display: table-header-group; }
+  #app .table-scroll table th { position: static; }
   .annual-sheet .plan-table { width: 100%; table-layout: auto; }
   .annual-sheet .plan-table th, .annual-sheet .plan-table td { min-width: 0; width: auto; padding: 4px; print-color-adjust: exact; }
   .annual-sheet .plan-table th.sticky-name, .annual-sheet .plan-table th.sticky-metric,

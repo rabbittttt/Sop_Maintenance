@@ -108,6 +108,18 @@ for(const accept of [false,true]){
   if(accept)assert.equal(requests.at(-1).body.receipt_token,'receipt-1');
   assert.equal(receiptUi.dialog.open,false);
 }
+{
+  const retry=setupDialog();
+  retry.input.files=[context.validFile];retry.input.onchange();
+  responseHandler=()=>({ok:false,status:409,json:async()=>({status:'confirm_receipts',months:['2026-10'],confirmation_token:'receipt-2'})});
+  await retry.form.onsubmit(submitEvent);
+  responseHandler=()=>{throw Error('connection lost');};
+  await context.document.querySelector('#receipt-confirm').onclick();
+  responseHandler=()=>({ok:true,json:async()=>({ok:true,imported:1})});
+  await context.document.querySelector('#receipt-skip').onclick();
+  assert.equal(requests.at(-1).body.skip_history,true);
+  assert.equal(requests.at(-1).body.receipt_token,undefined);
+}
 refreshes=0;messages.length=0;
 const chooseFile=(ui,file=context.validFile)=>{ui.input.files=[file];ui.input.onchange();};
 const conflict={product_id:'p1',month:'2026-10',baseline:100,workbook:120,database:110};

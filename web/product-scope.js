@@ -104,10 +104,16 @@ function mountProductScope(host) {
     input.setAttribute('aria-activedescendant',current.id);
     current.scrollIntoView({block:'nearest'});
   };
-  input.onfocus = () => { input.select(); suggest(''); };
+  let previous;
+  input.onfocus = () => {
+    previous = {model, query, optionSearch, selected};
+    input.select();
+    suggest('');
+  };
   input.onclick = () => { if (list.hidden) suggest(''); };
   input.onblur = close;
-  input.oninput = () => {
+  input.oninput = event => {
+    if (event?.isComposing) return;
     editing = true;
     const value = input.value;
     suggest(value);
@@ -141,7 +147,17 @@ function mountProductScope(host) {
       ].some(parts => scopeText(parts.filter(Boolean).join(' ')) === text));
       const choice = index >= 0 ? choices[index] : exact.length === 1 ? exact[0] : choices.length === 1 ? choices[0] : null;
       if (choice) choose(choice); else if (page !== 'matching') close();
-    } else if (e.key === 'Escape') { e.preventDefault(); close(); }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      clearTimeout(scopeRefreshTimer);
+      const restore = editing && previous && page !== 'matching';
+      if (restore) ({model, query, optionSearch, selected} = previous);
+      close();
+      if (restore && !gridDraft) {
+        if (page === 'planning') planning();
+        else if (optionMix) optionPageRender();
+      }
+    }
   };
   list.onmousedown = e => e.preventDefault();
   list.onclick = e => {

@@ -8,7 +8,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..');
 const out = path.join(root, 'output_file/grid-check');
-const origin = process.argv[3] || 'http://127.0.0.1:18877';
+const origin = process.argv[3]?.startsWith('--') ? 'http://127.0.0.1:18877' : process.argv[3] || 'http://127.0.0.1:18877';
 
 function fixture(mode='detail') {
   const product=(id,brand,model,version)=>({id,brand,model,version,catalog_model:model.replace(/ 20\d\d款$/,''),
@@ -520,6 +520,52 @@ async function checkStickyHeaders(page, state) {
   }
 }
 
+async function checkSaveAndImport(page,apiPaths){
+  let saves=0;
+  await page.route('**/api/plans/batch-edit',route=>{
+    saves++;
+    return route.fulfill({status:500,json:{error:'模拟保存异常'}});
+  });
+  await page.locator('[data-action="bulk-plan"]').click();
+  await page.locator('.model-row input[data-grid-month="2026-10"]').first().fill('220');
+  await page.locator('[data-action="grid-save"]').click();
+  const exit=page.getByRole('button',{name:'退出并核对'});
+  await exit.waitFor();
+  const fail=route=>route.fulfill({status:503,json:{error:'模拟读取异常'}});
+  await page.route('**/api/state',fail);
+  page.once('dialog',prompt=>prompt.accept());
+  await exit.click();
+  await page.getByText('未能核对保存结果',{exact:false}).waitFor();
+  assert.equal(await page.locator('.model-row input[data-grid-month="2026-10"]').first().inputValue(),'220');
+  await page.unroute('**/api/state',fail);
+  page.once('dialog',prompt=>prompt.accept());
+  await exit.click();
+  await page.locator('[data-action="bulk-plan"]').waitFor();
+  assert.equal(saves,1);
+
+  // Keep recognition pending until cancellation. No OCR assets or real clipboard needed.
+  await page.evaluate(()=>{
+    window.Worker=class {
+      postMessage(message){if(message.type==='abort')window.cancelled=true;else window.started=true;}
+      terminate(){window.stopped=true;}
+    };
+  });
+  await page.locator('[data-page=reconcile]').click();
+  await page.locator('[data-rec=import]').click();
+  await page.locator('[data-import-kind=image]').click();
+  await page.evaluate(()=>{
+    const data=new DataTransfer();
+    data.items.add(new File(['mock'],'demo.png',{type:'image/png'}));
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+  });
+  await page.locator('[data-reconcile-import] [type=submit]:enabled').click();
+  await page.waitForFunction(()=>window.started);
+  assert.equal(await page.locator('[data-import-command=close]').isEnabled(),true);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(()=>window.cancelled&&window.stopped);
+  assert.equal(apiPaths.some(url=>url.endsWith('/import')),false);
+}
+
 async function main() {
   await fs.mkdir(out,{recursive:true});
   let state=fixture(),failure='',savedRequests=[],exportRequest=null,stateRequests=0,loseResponse=false;
@@ -662,6 +708,13 @@ async function main() {
       return route.fulfill({body:await fs.readFile(path.join(root,'web',name)),contentType});
     };
     await page.route(`${origin}/**`,routeApp);
+    if(process.argv.includes('--check-save-and-import')){
+      await page.goto(origin+'/');
+      await checkSaveAndImport(page,apiPaths);
+      assert.deepEqual(errors,[]);
+      console.log('PASS: save reconciliation, clipboard paste and OCR cancellation.');
+      return;
+    }
     if(process.argv.includes('--check-committee-comparison')){
       await checkCommitteeComparison(page,state);
       assert.deepEqual(errors,[]);

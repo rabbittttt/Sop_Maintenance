@@ -182,8 +182,11 @@ assert.equal(controls.get('count').textContent,'已选 100','Deselecting this pa
 await click('clear-selection');
 assert.equal(controls.get('count').textContent,'已选 0');
 assert.equal(controls.get('confirm-selected').disabled,true);
+await click('select-page');
 detail.records.forEach(record => { record.status = 'confirmed'; });
 await page.load();
+assert.equal(controls.get('count').textContent,'已选 0');
+assert.equal(controls.get('exclude-selected').disabled,true);
 assert.match(markup, /data-rec="show-issues"[^>]*>查看异常结果/);
 await click('show-issues');
 assert.match(markup, /data-rec-change="only-issues" checked/);
@@ -404,13 +407,14 @@ await click('supplement');
 assert.match(markup, /<option value="workspace" selected>/);
 assert.equal(controls.get('import').disabled, false);
 
+let renameLabels={};
 const ruleRow = (key,label,expression) => ({dataset:{rule:key},querySelector:selector => ({
   value:selector === '[data-label]' ? label : expression,
 })});
 const form = {
   addEventListener(type,handler){submits[type]=handler;},closest(){return null;},querySelector(){return null;},
   querySelectorAll(selector){
-    if (selector.startsWith('#rec-base')) return Object.entries(detail.metrics).map(([key,label])=>ruleRow(key,label));
+    if (selector.startsWith('#rec-base')) return Object.entries(detail.metrics).map(([key,label])=>ruleRow(key,renameLabels[key]??label));
     if (selector.startsWith('#rec-formulas')) return Object.entries(detail.formulas).map(([key,rule])=>
       ruleRow(key,rule.label,rule.basis ? '历史周报' : rule.terms.map((term,i)=>
         (i === 0 ? '' : term[0] + ' ') + detail.metrics[term.slice(1)]).join(' ')));
@@ -457,6 +461,12 @@ thresholdInputs = {min_percent:'12'};
 await submit();
 assert.deepEqual(savedRules.formulas, detail.formulas);
 assert.deepEqual(savedRules.alert_thresholds, {min_percent:12});
+await click('metrics');
+renameLabels={sop_plan:'供应计划',supply_plan:'供应量'};
+await submit();
+assert.equal(savedRules.metrics.sop_plan,'供应计划');
+assert.deepEqual(savedRules.formulas.supply_gap.terms,['+sop_plan','-supply_plan']);
+renameLabels={};
 await click('metrics');
 assert.match(dialog,/name="min_percent".*value="12"/);
 
