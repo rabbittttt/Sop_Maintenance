@@ -14,23 +14,39 @@ if ($PythonPath) {
     if (-not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) { throw "Python 不存在：$PythonPath" }
 }
 $sopProbe = "import json,sys; sys.version_info >= (3,11) or sys.exit('Project shared environment requires Python 3.11+'); print(json.dumps({'executable':sys.executable,'prefix':sys.prefix},ensure_ascii=True))"
-if (-not (Test-Path -LiteralPath $sopEnvironment)) {
-    $sopBaseArguments = @()
-    if ($PythonPath) {
-        $sopBasePython = $PythonPath
-    } else {
-        $sopBaseCommand = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $sopBaseCommand) { $sopBaseCommand = Get-Command python3 -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
-        if (-not $sopBaseCommand) {
-            $sopBaseCommand = Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            $sopBaseArguments = @('-3')
+# 仅首次建环境时探测基础解释器。已有共享环境始终独立校验。
+function Find-BasePython([string]$ExplicitPath, [string]$ProbeCode) {
+    $names = if ($ExplicitPath) { @($ExplicitPath) }
+             elseif ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'py', 'python', 'python3' }
+             else { 'python3', 'python' }
+    foreach ($name in $names) {
+        $arguments = @()
+        if ($ExplicitPath) {
+            $paths = @($ExplicitPath)
+        } else {
+            if ($name -eq 'py') { $arguments = @('-3') }
+            $paths = Get-Command $name -CommandType Application -All -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty Source -Unique
         }
-        if (-not $sopBaseCommand) { throw '请先安装 Python 3.11+ 并启用 Python Launcher 或添加到 PATH，再双击启动工作台。也可用 -PythonPath 指定基础解释器。' }
-        $sopBasePython = $sopBaseCommand.Source
+        foreach ($path in $paths) {
+            if (-not $ExplicitPath -and $path -match '\\Microsoft\\WindowsApps\\python3?\.exe$') { continue }
+            try {
+                $output = & $path @arguments -I -X utf8 -c $ProbeCode 2>$null
+                if ($LASTEXITCODE -eq 0) {
+                    $executable = ($output | ConvertFrom-Json).executable
+                    if ($executable -and (Test-Path -LiteralPath $executable -PathType Leaf)) { return $executable }
+                }
+            } catch {
+                Write-Verbose "无法探测 $path，$($_.Exception.Message)"
+            }
+        }
     }
-    $sopBaseInfo = & $sopBasePython @sopBaseArguments -X utf8 -c $sopProbe
-    if ($LASTEXITCODE -ne 0) { throw 'Project 共享环境初始化需要可运行的 Python 3.11+。' }
-    $sopBasePython = ($sopBaseInfo | ConvertFrom-Json).executable
+    if ($ExplicitPath) { throw "指定的基础 Python 无法运行或版本低于 3.11：$ExplicitPath" }
+    throw '找不到可运行的 Python 3.11+。请安装 Python 或使用 -PythonPath 指定基础解释器。'
+}
+
+if (-not (Test-Path -LiteralPath $sopEnvironment)) {
+    $sopBasePython = Find-BasePython $PythonPath $sopProbe
     & $sopBasePython -m venv $sopEnvironment
     if ($LASTEXITCODE -ne 0) { throw '创建 .venv 失败。请检查 Python 的 venv/ensurepip 组件和项目目录权限。' }
 }
