@@ -12,10 +12,49 @@ function weeklyNotice(week) {
     ${gridDraft?'':button('本周进度','weekly-open','small')}</div>`;
 }
 
-function showWeeklyMaintenance() {
+// Keep the daily dismissal separate from the shared weekly sign-off.
+let lastWeeklyReminder = '';
+function activeWeeklyReminder() {
+  if(!$('#edit-dialog').open)return null;
+  const section=$('#weekly-maintenance');
+  return section?.dataset?.reminder==='true'?section:null;
+}
+
+function syncWeeklyReminder(now) {
+  const week=state?.weekly_maintenance;
+  if(page!=='planning'||!week||!access.canWrite||generationViewError||!canPollDataStatus())return;
+  const pending=week.reminders??week.overdue;
+  const section=activeWeeklyReminder();
+  if(section){
+    // Another representative may have completed a brand while the dialog was open.
+    if(week.week_start!==section.dataset.week||!pending?.length)closeDialog();
+    else {
+      for(const row of $$('[data-week-brand]',section)){
+        if(!pending.includes(row.dataset.weekBrand))row.remove();
+        else if(week.due){
+          const label=$('.weekly-state',row);
+          label.textContent='未维护';
+          label.classList.add('late');
+        }
+      }
+      return;
+    }
+  }
+  if(!pending?.length||document.activeElement?.matches?.('input,textarea,select,[contenteditable=true]'))return;
+  const day=now?.slice(0,10);
+  const key='sop-weekly-reminder';
+  const token=accountPreferenceKey(key)+'/'+day;
+  if(!day||lastWeeklyReminder===token||readBrowserPreference(key)===day)return;
+  showWeeklyMaintenance(true);
+  lastWeeklyReminder=token;
+  writeBrowserPreference(key,day);
+}
+
+function showWeeklyMaintenance(reminder=false) {
   const week=state.weekly_maintenance;
   if(!week||gridDraft||page!=='planning')return;
-  const rows=week.items.map(item=>{
+  const items=reminder?week.items.filter(item=>item.action==='pending'):week.items;
+  const rows=items.map(item=>{
     const pending=item.action==='pending', brand=esc(item.brand);
     const label=pending?(week.due?'未维护':'待维护'):item.action==='kept'?'已维持上周':'已修改';
     return `<div class="weekly-row" data-week-brand="${brand}">
@@ -25,8 +64,8 @@ function showWeeklyMaintenance() {
         ${button('修改计划','weekly-edit','small',`data-brand="${brand}" aria-label="修改${brand}计划"`)}</div>
     </div>`;
   }).join('');
-  openDialog(`<section id="weekly-maintenance" data-week="${esc(week.week_start)}">
-    <h2>本周进度</h2><div class="muted">${esc(week.week_start)} 当周 · ${esc(week.friday.slice(5))} 周五 15:00 截止</div>
+  openDialog(`<section id="weekly-maintenance" data-week="${esc(week.week_start)}" data-reminder="${reminder}">
+    <h2>${reminder?'本周计划量未维护':'本周进度'}</h2><div class="muted">${esc(week.week_start)} 当周 · ${esc(week.friday.slice(5))} 周五 15:00 截止</div>
     ${hasTrustedOperator()?'':`<label class="field">维护人<input id="weekly-owner" value="${esc(owner)}" maxlength="100" required></label>`}
     <div class="weekly-rows">${rows}</div><div class="inline-error" role="alert"></div>
   </section>`);

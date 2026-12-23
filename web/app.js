@@ -814,6 +814,7 @@ async function applyState(freshState,render=true) {
   target ||= state.current_month; metric = 'locked_orders';
   if(render) await renderPage();
   applyAccessControls();
+  if(render&&state.weekly_maintenance)syncWeeklyReminder(state.now);
 }
 function generationMode() { return state?.generation_view?.mode||state?.settings?.generation_mode||'detail'; }
 function generationModeLabel(mode=generationMode()) { return mode==='summary'?'汇总代际':'单代际'; }
@@ -1698,7 +1699,10 @@ async function handleAction(action,el) {
 const dashboardFrame=globalThis.window?.frameElement;
 let statusPollBusy=false;
 function canPollDataStatus(){
-  return state&&!document.hidden&&!dashboardFrame?.hidden&&!$('#edit-dialog').open&&!generationSwitchPending&&!gridDraft&&!entryEditing;
+  if(!state||document.hidden||dashboardFrame?.hidden||generationSwitchPending||gridDraft||entryEditing)return false;
+  if(!$('#edit-dialog').open)return true;
+  const reminder=activeWeeklyReminder();
+  return !!reminder&&reminder.getAttribute('aria-busy')!=='true';
 }
 async function pollDataStatus() {
   if(statusPollBusy||!canPollDataStatus())return;
@@ -1725,7 +1729,8 @@ async function pollDataStatus() {
     if(reload) {
       const scrolls=$$('.table-scroll').map(el=>({left:el.scrollLeft,top:el.scrollTop}));
       await load();$$('.table-scroll').forEach((el,i)=>{if(scrolls[i]){el.scrollLeft=scrolls[i].left;el.scrollTop=scrolls[i].top;}});
-    } else if (page === 'reconcile') await reconcilePage?.pollDraft(canPollDataStatus);
+    } else if (page === 'planning' && sync.weekly_maintenance) syncWeeklyReminder(sync.now??state.now);
+    else if (page === 'reconcile') await reconcilePage?.pollDraft(canPollDataStatus);
   } catch { /* Manual refresh reports connection errors; the next poll retries. */ }
   finally { statusPollBusy=false; }
 }
@@ -1760,7 +1765,9 @@ document.addEventListener('click',async e=>{
       if(productScopeControl)productScopeControl.close();
       if(page==='planning'&&previousPage!=='planning'&&!brandIncluded(brand,showWenjie,showShangjie))setOptionalBrandVisibility(brand,true);
       if(page==='option-split'){optionRequestId++;optionMix=null;optionMixError='';optionSearch='';}
-      await renderPage({showResults:page==='reconcile'});return;
+      await renderPage({showResults:page==='reconcile'});
+      if(page==='planning'&&previousPage!=='planning')void pollDataStatus();
+      return;
     }
     if(el.dataset.range){range=el.dataset.range;planning();return;}
     if(el.dataset.edit){requireWrite();await editInGrid(el.dataset.edit,el.dataset.month);return;}

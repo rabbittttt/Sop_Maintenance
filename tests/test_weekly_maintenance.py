@@ -122,6 +122,9 @@ class WeeklyMaintenanceTest(unittest.TestCase):
         http_test.clock = lambda: self.f.now
         with http_test.running() as (http, _):
             self.f.now += timedelta(minutes=2)
+            code, _, data = request(http, "/sop/api/status")
+            self.assertEqual(code, 200, data)
+            self.assertEqual(datetime.fromisoformat(json.loads(data)["now"]), self.f.now)
             path = "/weekly/latest?home=1"
             self.assertEqual(http_test.api(http, path)["result"]["issues"][0]["type"], ISSUE_TYPE)
             code, _, data = request(http, "/sop/api/weekly-maintenance/keep", method="POST",

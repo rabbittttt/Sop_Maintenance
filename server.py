@@ -25,7 +25,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from sop.paths import runtime_data_directory, service_log_directory, source_directory
-from sop.store import ConflictError, ModelAdminRequired, SOPStore, ValidationError
+from sop.store import ConflictError, ModelAdminRequired, SOPStore, ValidationError, stamp
 from sop.lock_progress import LockProgress
 from sop.model_admin import can_manage_models
 from sop.backup import SnapshotBackup
@@ -441,8 +441,9 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                         generation_view = store.generation_view()
                     except (ValidationError, MergeRuleError) as error:
                         generation_view = {"error": str(error)}
+                    now = store.clock()
                     self._json({"data_revision": store.data_revision(), "source_refresh": source_refresh.status(),
-                                "weekly_maintenance": weekly_maintenance.status(store),
+                                "now": stamp(now), "weekly_maintenance": weekly_maintenance.status(store, now),
                                 "generation_view": generation_view, "demand_revision": demand.revision(store)})
                 elif path == "/api/operations/committee":
                     from sop.committee_backfill import preview
