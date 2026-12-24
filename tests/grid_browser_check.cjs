@@ -851,7 +851,8 @@ async function main() {
           state.products.push({...entry,id,active:true,revision:1,start_month:'2026-10'});
           for(const plan of entry.plans||[])state.plans.push({...plan,product_id:id,forecast:null,revision:1});
         }
-        const result={ok:true,entry_ids,created_count:(request.entries||[]).length,saved_count:(request.changes||[]).length};
+        const result={ok:true,entry_ids,created_count:(request.entries||[]).length,saved_count:(request.changes||[]).length,
+          deleted_model_count:request.model_deletions?.length||0};
         completed.set(request.request_id,result);
         if(loseResponse){loseResponse=false;return route.abort('connectionreset');}
         return route.fulfill({json:result});
@@ -1017,7 +1018,10 @@ async function main() {
           if(await page.locator('#tools-btn').isVisible())await page.locator('#tools-btn').click();
           await page.getByRole('button',{name:'车型设置',exact:true}).click();
           const catalog=page.locator('#catalog-manager');
+          const direct=catalog.getByRole('button',{name:'删除车型 享界 S9 2026款'});
+          assert.equal(await direct.count(),admin?1:0);
           if(!admin){
+            assert.equal(await catalog.locator('[data-catalog-delete]').count(),0);
             await catalog.locator('[data-catalog-edit="old"]').click();
             assert.equal(await page.locator('#catalog-active').isDisabled(),true);
             await page.getByRole('button',{name:'返回目录'}).click();
@@ -1050,6 +1054,34 @@ async function main() {
             assert.ok(catalogRequests.at(-1).changes.every(c=>c.active===false&&c.revision===1));
             assert.equal(state.products.find(p=>p.id==='old').active,true);
             assert.equal(await retire.count(),0);
+            // An inactive year remains deletable. Cancel never writes.
+            const savedBefore=savedRequests.length;
+            await direct.click();
+            const deletion=page.locator('#delete-catalog-model');
+            assert.match(await deletion.innerText(),/享界 S9 2026款/);
+            await deletion.getByRole('button',{name:'取消'}).click();
+            assert.equal(savedRequests.length,savedBefore);
+
+            // Search matches one version, but deletion must submit the full year, including inactive versions.
+            await catalog.locator('#catalog-search').fill('Plus');
+            assert.equal(await catalog.locator('tbody tr').count(),1);
+            const removeR7=catalog.getByRole('button',{name:'删除车型 智界 R7 2026款'});
+            await removeR7.click();
+            failure='数据已更新，请刷新后重新确认要删除的车型。';
+            const submit=deletion.getByRole('button',{name:'确认删除'});
+            await submit.click();
+            await deletion.getByRole('alert').filter({hasText:failure}).waitFor();
+            assert.ok(state.products.some(p=>p.id==='x'));
+            failure='';
+            await deletion.getByRole('button',{name:'取消'}).click();
+            await removeR7.click();
+            await submit.click();
+            await catalog.waitFor();
+            const deleted=savedRequests.at(-1);
+            assert.equal(deleted.data_revision,'fixture-1');
+            assert.deepEqual(deleted.model_deletions.map(group=>group.map(p=>p.id).sort()),[['x','x2']]);
+            assert.equal(await removeR7.count(),0);
+            assert.equal(await direct.count(),1);
           }
           assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
           await catalog.getByRole('button',{name:'关闭',exact:true}).click();
@@ -1068,7 +1100,7 @@ async function main() {
         }
       }
       assert.deepEqual(errors,[]);
-      console.log('PASS: desktop/narrow model-admin controls, catalog retirement confirmation and cancellation; member controls remain scoped.');
+      console.log('PASS: desktop/narrow admin controls, direct and staged model deletion, conflict, retirement, cancellation and member permissions.');
       return;
     }
     if(process.argv.includes('--check-snapshot-comparison')){

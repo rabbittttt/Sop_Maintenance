@@ -53,8 +53,8 @@ function applyAccessControls() {
     banner.textContent = access.canWrite ? '' : access.message || readOnlyMessage;
     banner.classList.toggle('read-only', !access.canWrite);
   }
-  $$('[data-action],[data-edit],[data-catalog-edit],[data-catalog-bind],[data-catalog-retire],#generation-filter,#edit-dialog button[type="submit"]').forEach(control => {
-    const mutating = writeActions.has(control.dataset?.action) || control.hasAttribute?.('data-edit') || control.hasAttribute?.('data-catalog-edit') || control.hasAttribute?.('data-catalog-bind') || control.hasAttribute?.('data-catalog-retire') || control.id === 'generation-filter' || control.type === 'submit';
+  $$('[data-action],[data-edit],[data-catalog-edit],[data-catalog-bind],[data-catalog-retire],[data-catalog-delete],#generation-filter,#edit-dialog button[type="submit"]').forEach(control => {
+    const mutating = writeActions.has(control.dataset?.action) || control.hasAttribute?.('data-edit') || control.hasAttribute?.('data-catalog-edit') || control.hasAttribute?.('data-catalog-bind') || control.hasAttribute?.('data-catalog-retire') || control.hasAttribute?.('data-catalog-delete') || control.id === 'generation-filter' || control.type === 'submit';
     const unavailable = mutating && !access.canWrite;
     if (unavailable) {
       if (!control.disabled) control.dataset.accessDisabled = 'true';
@@ -457,7 +457,11 @@ function gridLabel(row){
 function gridModelLabel(id,isOpen,detailKind){
   const group=gridDraft.groups.get(id),disabled=gridLocked()||group.deleted;
   const toggle=detailKind?`<button type="button" class="button small" data-expand="${esc(id)}" aria-expanded="${isOpen}" ${gridLocked()?'disabled':''}>${isOpen?'收起':'展开'}${detailKind==='generations'?'单代际':'版本'}</button>`:'';
-  if(group.summary_generation)return `<strong>${esc(group.model)}</strong>${toggle?`<div class="grid-row-actions">${toggle}</div>`:''}`;
+  if(group.summary_generation){
+    const choose=access.canManageModels&&detailKind==='generations'&&!isOpen
+      ? `<button type="button" class="button small danger" data-grid-choose-model="${esc(id)}" ${gridLocked()?'disabled':''}>删除成员车型</button>`:'';
+    return `<strong>${esc(group.model)}</strong>${toggle?`<div class="grid-row-actions">${toggle}${choose}</div>`:''}`;
+  }
   let label=`<strong>${esc(group.model)}</strong>`;
   if(access.canManageModels){
     if(group.editingName){
@@ -466,7 +470,7 @@ function gridModelLabel(id,isOpen,detailKind){
       label=`<div class="grid-model-title">${label}<button type="button" class="grid-model-edit" data-grid-edit-model="${esc(id)}" aria-label="编辑车型 ${esc(group.brand)} ${esc(group.model)}" title="编辑车型" ${disabled?'disabled':''}>${planToolIcon('edit')}</button></div>`;
     }
   }
-  const remove=access.canManageModels?`<button type="button" class="button small" data-grid-remove-model="${esc(id)}" ${gridLocked()?'disabled':''}>${group.deleted?'撤销删除':'删除车型'}</button>`:'';
+  const remove=access.canManageModels?`<button type="button" class="button small${group.deleted?'':' danger'}" data-grid-remove-model="${esc(id)}" ${gridLocked()?'disabled':''}>${group.deleted?'撤销删除':'删除车型'}</button>`:'';
   return `${label}<div class="grid-row-actions">${toggle}<button type="button" class="button small" data-grid-add-brand="${esc(group.brand)}" data-grid-add-model="${esc(group.model)}" data-grid-anchor="${esc(id)}" ${disabled?'disabled':''}>新增版本</button>${remove}</div>`;
 }
 function gridEditModel(id){
@@ -475,6 +479,23 @@ function gridEditModel(id){
   group.editingName=true;
   gridRender();
   $$('[data-grid-group-field="model"]').find(el=>el.dataset.gridGroup===id)?.focus({preventScroll:true});
+}
+function gridChooseModel(id){
+  const parent=gridDraft?.groups.get(id);
+  if(!access.canManageModels||!parent?.summary_generation||gridLocked())return;
+  const choices=[...gridDraft.groups.values()].filter(g=>g.parent_generation===parent.summary_generation&&!g.summary_generation&&!rowHidden('model',g.id));
+  if(!choices.length)return;
+  openDialog(`<section id="choose-grid-model"><h2>选择车型年款</h2>
+    <div class="toolbar">${choices.map(g=>`<button type="button" class="button" data-grid-member="${esc(g.id)}">${esc(g.originalBrand)} ${esc(g.originalModel)}${g.deleted?' · 撤销删除':''}</button>`).join('')}</div>
+    <div class="dialog-actions"><button type="button" class="button" data-close>取消</button></div></section>`);
+  $('#choose-grid-model').onclick=e=>{
+    const choice=e.target.closest('[data-grid-member]');
+    if(!choice)return;
+    e.stopPropagation();
+    closeDialog();
+    if(!planRowExpanded(id,'generations'))toggleModel(id);
+    gridRemoveModel(choice.dataset.gridMember);
+  };
 }
 function gridRemoveModel(id){
   const group=gridDraft?.groups.get(id);
@@ -1404,7 +1425,10 @@ function productManager() {
       const canRetire=access.canManageModels&&members.some(({p})=>p.active!==false);
       visible.forEach(({p,source},index)=>{
         const title=esc(p.brand+' '+p.model);
-        const modelCell=index===0?`<td rowspan="${visible.length}"><div title="${title}">${esc(p.brand)} <strong>${esc(p.model)}</strong></div>${canRetire?`<button type="button" class="button small" data-catalog-retire="${esc(p.id)}" aria-label="停用车型 ${title}">停用车型</button>`:''}</td>`:'';
+        const modelCell=index===0?`<td rowspan="${visible.length}"><div title="${title}">${esc(p.brand)} <strong>${esc(p.model)}</strong></div>${access.canManageModels?`<div class="grid-row-actions">
+          ${canRetire?`<button type="button" class="button small" data-catalog-retire="${esc(p.id)}" aria-label="停用车型 ${title}">停用车型</button>`:''}
+          <button type="button" class="button small danger" data-catalog-delete="${esc(p.id)}" aria-label="删除车型 ${title}">删除车型</button>
+        </div>`:''}</td>`:'';
         rows.push(`<tr>${modelCell}<td title="${esc(p.version)}">${esc(p.version)}${p.name_conflict?'<span class="catalog-alert" title="同名记录，请核对来源并区分">同名</span>':''}</td>
           <td><span class="badge ${p.active===false?'neutral':'good'}">${p.active===false?'已停用':'使用中'}</span></td>
           <td title="${esc(source)}">${esc(source)}</td>
@@ -1422,11 +1446,54 @@ function productManager() {
 function catalogPlanRevisions(id){
   return Object.fromEntries(allPlans().filter(plan=>plan.product_id===id).map(plan=>[plan.month,plan.revision||0]));
 }
+function catalogModelMembers(id){
+  if(!access.canManageModels||gridDraft)return [];
+  const products=allProducts(),product=products.find(p=>p.id===id);
+  if(!product||product.read_only||product.summary_generation)return [];
+  return products.filter(p=>!p.read_only&&!p.summary_generation&&modelGroupKey(p)===modelGroupKey(product));
+}
+function deleteCatalogModel(id){
+  const members=catalogModelMembers(id),product=members[0];
+  if(!product)return;
+  const title=`${product.brand} ${product.model}`;
+  const payload={
+    request_id:gridUUID(),reason:'删除车型',generation_mode:generationMode(),
+    generation_rule_signature:state.generation_view?.rule_signature||'',data_revision:state.data_revision,
+    changes:[],catalog_changes:[],entries:[],model_deletions:[members.map(p=>({id:p.id,revision:p.revision}))],
+  };
+  openDialog(`<form id="delete-catalog-model"><h2>删除车型</h2>
+    <p>永久删除 <strong>${esc(title)}</strong> 及全部版本？确认后立即清除该年款的当前 SOP 计划、要货计划和入库实绩。历史快照和操作记录保留。</p>
+    <div id="catalog-error" class="inline-error" role="alert" tabindex="-1"></div>
+    <label class="field">维护人<input id="catalog-owner" value="${esc(owner)}" ${hasTrustedOperator()?'readonly':''} required maxlength="100"></label>
+    <div class="dialog-actions">${button('取消','manage-products')}<button type="submit" class="button danger">确认删除</button></div></form>`);
+  const form=$('#delete-catalog-model'),dialog=$('#edit-dialog');
+  const blockCancel=e=>e.preventDefault();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(!access.canManageModels||!access.canWrite||gridDraft||form.matches('[aria-busy=true]'))return;
+    const input=$('#catalog-owner'),controls=$$('button',dialog);
+    payload.owner=input.value.trim();
+    if(!payload.owner)return productFormError(new Error('请填写维护人'));
+    form.setAttribute('aria-busy','true');
+    controls.forEach(control=>control.disabled=true);
+    input.disabled=true;
+    dialog.addEventListener('cancel',blockCancel);
+    try{
+      const result=await api('/api/plans/batch-edit',payload);
+      if(!result.ok||result.deleted_model_count!==1)throw new Error('无法确认删除结果，请刷新数据核对');
+    }catch(err){
+      form.removeAttribute('aria-busy');
+      controls.forEach(control=>control.disabled=false);
+      input.disabled=false;
+      applyAccessControls();
+      productFormError(err);
+      return;
+    }finally{dialog.removeEventListener('cancel',blockCancel);}
+    await refreshCatalog(payload.owner,`已删除 ${title}`);
+  };
+}
 function retireCatalogModel(id){
-  if(!access.canManageModels)return;
-  const product=allProducts().find(p=>p.id===id);
-  if(!product||product.read_only||product.summary_generation)return;
-  const members=allProducts().filter(p=>!p.read_only&&!p.summary_generation&&modelGroupKey(p)===modelGroupKey(product));
+  const members=catalogModelMembers(id),product=members[0];
   if(!members.some(p=>p.active!==false))return;
   const changes=members.map(p=>({id:p.id,revision:p.revision||0,active:false,plan_revisions:catalogPlanRevisions(p.id)}));
   const modelGroups=[members.map(p=>p.id)];
@@ -1458,12 +1525,15 @@ function bindProductSource(id) {
 async function saveCatalog(changes,newOwner,modelGroups) {
   if(changes.some(change=>allProducts().find(p=>p.id===change.id)?.read_only))throw new Error('自动汇总的版本行只读，请展开单代际维护成员计划');
   changes=changes.map(change=>{const p=allProducts().find(p=>p.id===change.id);return p&&change.model===p.model?{...change,model:catalogModel(p)}:change;});
-  const result=await api('/api/products',{changes,owner:newOwner,...(modelGroups?{model_groups:modelGroups}:{})});
+  await api('/api/products',{changes,owner:newOwner,...(modelGroups?{model_groups:modelGroups}:{})});
+  await refreshCatalog(newOwner,'目录已保存');
+}
+async function refreshCatalog(newOwner,message){
   owner=newOwner;writeBrowserPreference('sop-owner',owner);
   closeDialog();brand='';model='';query='';
   try {await load();productManager();}
-  catch(err){toast('目录已保存，页面刷新暂未完成；请点击“刷新数据”，无需重复提交。',true);return;}
-  toast('目录已保存');
+  catch{toast(`${message}，请刷新数据核对，无需重复提交。`,true);return;}
+  toast(message);
 }
 function catalogModel(p) { return p.catalog_model??p.model; }
 function editProduct(id='') {
@@ -1786,6 +1856,7 @@ document.addEventListener('click',async e=>{
     if(el.hasAttribute('data-close'))return closeDialog();
     if(el.closest('#delete-grid-model'))return;
     if(el.dataset.gridEditModel){gridEditModel(el.dataset.gridEditModel);return;}
+    if(el.dataset.gridChooseModel){gridChooseModel(el.dataset.gridChooseModel);return;}
     if(el.dataset.gridRemoveModel){gridRemoveModel(el.dataset.gridRemoveModel);return;}
     if(el.dataset.gridRemove){gridRemoveRow(el.dataset.gridRemove);return;}
     if('gridAddBrand' in el.dataset){gridAddRow(el.dataset.gridAddBrand,el.dataset.gridAddModel,el.dataset.gridAnchor);return;}
@@ -1799,6 +1870,7 @@ document.addEventListener('click',async e=>{
     if(el.dataset.hideLevel){hideRow(el.dataset.hideLevel,el.dataset.hideId,el.dataset.hideLabel);return;}
     if(el.dataset.restoreRow){delete hiddenRows[el.dataset.restoreRow];refreshHiddenRows();return;}
     if(el.dataset.catalogBind){requireWrite();bindProductSource(el.dataset.catalogBind);return;}
+    if(el.dataset.catalogDelete){requireWrite();deleteCatalogModel(el.dataset.catalogDelete);return;}
     if(el.dataset.catalogRetire){requireWrite();retireCatalogModel(el.dataset.catalogRetire);return;}
     if(el.dataset.catalogEdit){requireWrite();editProduct(el.dataset.catalogEdit);return;}
     if(el.dataset.page){
