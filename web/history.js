@@ -636,10 +636,17 @@ function renderSnapshot(detail) {
   const table=$('#snapshot-detail .plan-table');
   const scroller=table.closest('.table-scroll');
   let offset=batchSize;
+  // A tall or maximized window can fit the entire first batch without a scrollbar.
+  const resize=typeof ResizeObserver==='function'?new ResizeObserver(()=>{
+    while(offset<products.length&&scroller.clientHeight>0&&scroller.scrollHeight<=scroller.clientHeight){
+      append(batchSize);
+    }
+  }):null;
   function append(count){
     table.insertAdjacentHTML('beforeend',products.slice(offset,offset+count).map(rowHtml).join(''));
     offset+=count;
     if(offset>=products.length){
+      resize?.disconnect();
       scroller.removeEventListener('scroll',loadMore);
       snapshotRowLoaders.delete(table);
     }
@@ -649,6 +656,7 @@ function renderSnapshot(detail) {
   }
   snapshotRowLoaders.set(table,()=>append(products.length-offset));
   scroller.addEventListener('scroll',loadMore,{passive:true});
+  resize?.observe(scroller);
 }
 function snapshotProducts(d) {
   const prods=[...(d.products||[])],ids=new Set(prods.map(p=>p.id));

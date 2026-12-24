@@ -238,6 +238,41 @@ async function checkCommitteeComparison(page,state) {
   await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
   assert.equal(await detail.getByRole('button',{name:'删除记录'}).count(),0);
   assert.ok(await detail.getByRole('button',{name:'修改 / 作废'}).isVisible());
+  await checkArchiveHeight(page,items[0]);
+}
+
+async function checkArchiveHeight(page,decision){
+  const snapshots=Array.from({length:59},(_,i)=>({id:100-i,kind:'daily',label:'快照 '+(100-i),cutoff_at:'2026-12-24T00:00:00+08:00'}));
+  const products=Array.from({length:96},(_,i)=>({id:'v'+i,brand:'享界',model:'V8',version:'版本 '+i}));
+  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{
+    items:Array.from({length:18},(_,i)=>({...decision,id:i+1,meeting_no:i+1}))
+  }}));
+  await page.route(origin+'/api/snapshots',route=>route.fulfill({json:{items:snapshots}}));
+  await page.route(origin+'/api/snapshots/100?view=plans',route=>route.fulfill({json:{
+    snapshot:snapshots[0],products,plans:products.map((p,i)=>({product_id:p.id,month:'2026-12',sop:i}))
+  }}));
+  await page.setViewportSize({width:1897,height:914});
+  await page.reload();
+  await page.locator('.top-nav [data-page="history"]').click();
+  await page.locator('#snapshot-detail h2').filter({hasText:'快照 100'}).waitFor();
+  const grid=page.locator('#snapshot-detail .table-scroll');
+  for(const height of [914,2160]){
+    await page.setViewportSize({width:1897,height});
+    await page.waitForFunction(()=>{
+      const el=document.querySelector('#snapshot-detail .table-scroll');
+      return el.scrollHeight>el.clientHeight;
+    });
+    assert.ok(await grid.evaluate(el=>{
+      const box=selector=>document.querySelector(selector).getBoundingClientRect();
+      const left=box('.history-archive-nav'),right=box('#snapshot-detail > .card');
+      return Math.abs(left.bottom-right.bottom)<1 && right.bottom<=innerHeight &&
+        Math.abs(box('#snapshot-detail .table-footer').top-el.getBoundingClientRect().bottom)<1;
+    }));
+  }
+  await grid.evaluate(el=>el.scrollTop=el.scrollHeight);
+  await grid.getByText('版本 95',{exact:true}).waitFor();
+  await grid.evaluate(el=>el.scrollTop=el.scrollHeight);
+  assert.ok(await grid.evaluate(el=>el.querySelector('tbody:last-child').getBoundingClientRect().bottom<=el.getBoundingClientRect().bottom+1));
 }
 
 async function checkSnapshotComparison(page) {
