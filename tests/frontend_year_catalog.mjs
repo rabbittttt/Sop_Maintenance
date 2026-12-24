@@ -4,11 +4,23 @@ import vm from 'node:vm';
 const nodes=new Map(),requests=[];
 const element=(value='')=>({value,innerHTML:'',textContent:'',disabled:false,focus(){},querySelector(){return submit;}});
 const submit=element();
-const document={querySelector:selector=>nodes.get(selector)||null,querySelectorAll:()=>[]};
+const versionInputs=[];
+const document={
+  querySelector:selector=>nodes.get(selector)||null,
+  querySelectorAll:selector=>selector==='#catalog-versions input'?versionInputs:[],
+  createElement(){
+    const input=element(),remove=element();
+    return {querySelector:s=>s==='input'?input:remove};
+  },
+};
+nodes.set('#catalog-versions',{append:row=>versionInputs.push(row.querySelector('input'))});
+nodes.set('#catalog-add-version',element());
 nodes.set('#app',element());
 let html='';
 const openForm=value=>{
   html=value;
+  submit.disabled=false;
+  versionInputs.length=0;
   for(const match of value.matchAll(/<(input|form)\b([^>]*)>/g)){
     const id=match[2].match(/\bid="([^"]+)"/)?.[1];
     if(id)nodes.set('#'+id,element(match[2].match(/\bvalue="([^"]*)"/)?.[1]||''));
@@ -58,9 +70,13 @@ assert.equal(requests.at(-1).body.changes[0].id,'old');
 // A new manual version retains an explicitly selected year in its editable model.
 run("brand='享界';model='S9 2026款';editProduct()");
 assert.equal(get('catalog-model').value,'S9 2026款');
-get('catalog-version').value='手工新版本';get('catalog-owner').value='测试';
+versionInputs[0].value='手工新版本';
+get('catalog-add-version').onclick();
+versionInputs[1].value='手工新版本二';
+get('catalog-owner').value='测试';
 await send('catalog-form');
-assert.equal(requests.at(-1).body.changes[0].model,'S9 2026款');
+assert.deepEqual(requests.at(-1).body.changes.map(p=>[p.model,p.version]),
+  [['S9 2026款','手工新版本'],['S9 2026款','手工新版本二']]);
 assert.equal(requests.at(-1).body.changes[0].id,undefined);
 
 // Renaming one year does not rename another year or erase a BETA source label on a no-op.
