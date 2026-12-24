@@ -762,7 +762,8 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 
 /* Closed & Annual Total Columns */
 .annual-sheet .plan-table tbody .closed-month { background: #edf0f4; color: #526175; }
-.annual-sheet .plan-table tbody .closed-month.past-month { background: #e8ecf1; }
+.annual-sheet .plan-table thead tr:first-child > th.receipt-actual,
+.annual-sheet .plan-table tbody :is(.closed-month,.receipt-actual).past-month { background: #e8ecf1; }
 .annual-sheet .plan-table tbody .closed-month .missing { color: #526175; }
 .annual-sheet .plan-table .annual-total {
   width: var(--plan-total-width); min-width: var(--plan-total-width); max-width: var(--plan-total-width);
@@ -782,8 +783,8 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .plan-table tbody tr:focus-within > .past-month { background: var(--hover-past); }
 .annual-sheet .plan-table tbody tr:hover > .closed-month,
 .annual-sheet .plan-table tbody tr:focus-within > .closed-month { background: var(--hover-closed); }
-.annual-sheet .plan-table tbody tr:hover > .closed-month.past-month,
-.annual-sheet .plan-table tbody tr:focus-within > .closed-month.past-month { background: #dde2ea; }
+.annual-sheet .plan-table tbody tr:hover > :is(.closed-month,.receipt-actual).past-month,
+.annual-sheet .plan-table tbody tr:focus-within > :is(.closed-month,.receipt-actual).past-month { background: #dde2ea; }
 .annual-sheet .plan-table tbody .past-month .edit-cell:hover { background: #dce6f7; border-color: #8fa9db; }
 .annual-sheet .plan-table tbody tr:last-child > th,
 .annual-sheet .plan-table tbody tr:last-child > td { border-bottom: 0; }
@@ -901,6 +902,7 @@ dialog:has(#weekly-maintenance) { width: min(500px, calc(100vw - 24px)); }
   text-align: right; border: 1px solid #9fb2c7; border-radius: 4px; background: var(--surface);
   color: #172a41; font-size: 14px; font-weight: 700;
 }
+.receipt-actual .grid-quantity { background: inherit; }
 .grid-quantity::placeholder { font-size: var(--type-note); font-weight: 400; }
 .grid-quantity.changed, .grid-row-labels input.changed { background: #fff4ce; border-color: #bc8b16; }
 .grid-quantity:focus, .grid-row-labels input:focus { outline: 2px solid var(--focus); outline-offset: 1px; }

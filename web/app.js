@@ -925,7 +925,10 @@ function sumPlan(ps,month,field,data=planIndex) {
   ps=ps.filter(p=>(productApplies(p,month)&&(p.active!==false||p.end_month||month<state.current_month))||data.get(key(p.id,month))?.[field]!=null);
   const vals=ps.map(p=>planValue(p,month,field,data)); const known=vals.filter(v=>v!=null);
   const partial=ps.some(p=>{const r=data.get(key(p.id,month));return p.summary_generation&&isModelPlan(p)?r?.sop==null&&!!(r?.auto_partial||r?.partial):r?.partial;});
-  return {value:known.length?known.reduce((a,b)=>a+b,0):null, known:known.length, total:ps.length,...(partial?{partial:true}:{})};
+  // Blanks contribute nothing. A single plan value makes the subtotal a mix, even when it is zero.
+  const isReceipt=known.length>0&&data!==planIndex&&ps.every((p,i)=>vals[i]==null||data.get(key(p.id,month))?.isReceipt);
+  return {value:known.length?known.reduce((a,b)=>a+b,0):null, known:known.length, total:ps.length,
+    ...(partial?{partial:true}:{}),...(isReceipt?{isReceipt:true}:{})};
 }
 function confirmedReceipt(record){
   return record?.status==='settled'||record?.status==='corrected'?record.quantity??null:null;
@@ -936,7 +939,7 @@ function displayedSop(ps,month,includeModelTotals=true,draft=null){
   const displayPlans={get(id){
     if(draft?.cells.has(id))return draft.cells.get(id);
     const sop=useReceipts?confirmedReceipt(versionReceipts.get(id)):null;
-    return sop==null?planIndex.get(id):{sop};
+    return sop==null?planIndex.get(id):{sop,isReceipt:true};
   }};
   if(!includeModelTotals)return sumPlan(ps,month,'sop',displayPlans);
   const groups=new Map();
@@ -952,7 +955,7 @@ function displayedSop(ps,month,includeModelTotals=true,draft=null){
     const actual=complete&&draft?.models.has(id)?draft.models.get(id)
       :useReceipts&&complete?confirmedReceipt(modelReceipts.get(key(id,month))):null;
     if(actual!=null){
-      quantities.push({value:actual,known:1,total:1});
+      quantities.push({value:actual,known:1,total:1,isReceipt:!draft?.models.has(id)});
       continue;
     }
     const parent=complete&&group.find(p=>p.summary_generation&&isModelPlan(p)&&!p.read_only);
@@ -969,6 +972,7 @@ function displayedSop(ps,month,includeModelTotals=true,draft=null){
   const known=quantities.filter(q=>q.value!=null);
   return {value:known.length?known.reduce((n,q)=>n+q.value,0):null,
     known:quantities.reduce((n,q)=>n+q.known,0),total:quantities.reduce((n,q)=>n+q.total,0),
+    ...(known.length&&known.every(q=>q.isReceipt)?{isReceipt:true}:{}),
     ...(quantities.some(q=>q.partial)?{partial:true}:{})};
 }
 function quantity(q, pending='待维护') {
@@ -1014,8 +1018,9 @@ function calendarPlanCell(ps,year,field,allowModelTotals=ps.length>1) {
 function calendarPlanHeader(year) {
   return `<th scope="col" class="annual-total calendar-plan" data-plan-year="${year}" title="${year}年1—12月总计，包含视图外月份">${year}总计</th>`;
 }
-function planMonthHeaders(visible,rolling,year) {
-  return `${visible.map((m,i)=>`<th scope="col" class="${m===state.current_month?'selected-month':''}${m<state.current_month?' past-month':''}" title="${m}${m<state.current_month?' · 已过去月份':''}${isPlanMonthOpen(m)?'':' · SOP未开放'}">${rolling?shortMonth(m):`${Number(m.slice(5))}月`}${rolling?`<span class="month-tag">${i<5?`M${i-5}`:i===5?'本月':`M+${i-5}`}</span>`:m===state.current_month?'<span class="month-tag">本月</span>':''}</th>${rolling&&m.endsWith('-12')?calendarPlanHeader(m.slice(0,4)):''}`).join('')}${rolling?'':`<th scope="col" class="annual-total">${year}总计</th>`}`;
+function planMonthHeaders(visible,rolling,year,ps) {
+  const receiptColumn=m=>ps&&m<state.current_month&&receiptMonths.has(m)&&displayedSop(ps,m).isReceipt;
+  return `${visible.map((m,i)=>`<th scope="col" class="${m===state.current_month?'selected-month':''}${m<state.current_month?' past-month':''}${receiptColumn(m)?' receipt-actual':''}" title="${m}${m<state.current_month?' · 已过去月份':''}${isPlanMonthOpen(m)?'':' · SOP未开放'}">${rolling?shortMonth(m):`${Number(m.slice(5))}月`}${rolling?`<span class="month-tag">${i<5?`M${i-5}`:i===5?'本月':`M+${i-5}`}</span>`:m===state.current_month?'<span class="month-tag">本月</span>':''}</th>${rolling&&m.endsWith('-12')?calendarPlanHeader(m.slice(0,4)):''}`).join('')}${rolling?'':`<th scope="col" class="annual-total">${year}总计</th>`}`;
 }
 function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showName=true,rowSpan=1,blockStart=false}={}) {
   const one=level==='version', p=one?ps[0]:null;
@@ -1056,8 +1061,8 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
       const q=displayedSop(ps,m,!one);
       const open=isPlanMonthOpen(m)&&(!one||productPlanAvailable(p,m));
       const closedLabel=one&&p.read_only?'—':one&&!productApplies(p,m)?'未适用':one&&p.active===false?'—':'未开放';
-      const title=past?'已过去月份，计划量只读':open?'':one&&p.read_only?'自动汇总的版本行只读，请展开单代际维护成员计划':one&&p.active===false?'版本已停用，已有计划保留':one&&!productApplies(p,m)?'此月不在版本适用月份内':'此月份不在已开放计划范围内';
-      cell=`<td class="sop-cell number${past}${open?'':' closed-month'}"${title?` title="${title}"`:''}>${one&&!past&&open&&access.canWrite?`<button class="edit-cell" data-edit="${p.id}" data-month="${m}" aria-label="编辑${esc(p.version)} ${m} SOP计划${q.value==null?'（待维护）':''}" title="${q.value==null?'待维护':'编辑计划量'}">${quantity(q,'—')}</button>`:quantity(q,open?'—':closedLabel)}</td>`;
+      const title=q.isReceipt?'已结算实际入库量':past?'已过去月份，计划量只读':open?'':one&&p.read_only?'自动汇总的版本行只读，请展开单代际维护成员计划':one&&p.active===false?'版本已停用，已有计划保留':one&&!productApplies(p,m)?'此月不在版本适用月份内':'此月份不在已开放计划范围内';
+      cell=`<td class="sop-cell number${past}${q.isReceipt?' receipt-actual':''}${open?'':' closed-month'}"${title?` title="${title}"`:''}>${one&&!past&&open&&access.canWrite?`<button class="edit-cell" data-edit="${p.id}" data-month="${m}" aria-label="编辑${esc(p.version)} ${m} SOP计划${q.value==null?'（待维护）':''}" title="${q.value==null?'待维护':'编辑计划量'}">${quantity(q,'—')}</button>`:quantity(q,open?'—':closedLabel)}</td>`;
     }
     if(draftRow&&!isLock){
       const editable=past
@@ -1065,7 +1070,7 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
           ? productPlanAvailable(draftRow.original,m)
           : confirmedReceipt(gridReceipt(draftRow,m))!=null || contributors.some(product=>productPlanAvailable(product,m)))
         : modelDraft?isPlanMonthOpen(m)&&(!draftRow.original||canEditProduct(draftRow.original,m)):canEditProduct(p,m);
-      if(editable)cell=`<td class="sop-cell number${past}">${gridCell(draftRow,m)}</td>`;
+      if(editable)cell=`<td class="sop-cell number${past}${confirmedReceipt(gridReceipt(draftRow,m))!=null?' receipt-actual':''}">${gridCell(draftRow,m)}</td>`;
     }
     return cell+(range==='rolling'&&m.endsWith('-12')?calendarPlanCell(ps,m.slice(0,4),field,!one):'');
   }).join('');
@@ -1217,7 +1222,7 @@ function renderPlanning() {
     ${secondary ? `<div class="toolbar plan-actions">${secondary}</div>` : ''}`;
   if (options) options.innerHTML = `${viewControls()}<div class="toolbar display-toggles">${committeeToggles}<span class="plan-toggle-group" role="group" aria-label="显示"><span class="toggle-label">显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开"><span class="toggle-label">展开</span>${expansionButtons.join('')}</span></div>`;
   $('#app').innerHTML=`${pageHeading('planning')}
-    ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;
+    ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear,ps)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;
   if(gridDraft)updateGridTotals();
   if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=import-plan],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand],[data-action=toggle-locks]').forEach(el=>el.disabled=true);}
 }

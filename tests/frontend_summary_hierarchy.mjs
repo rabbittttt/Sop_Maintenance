@@ -258,10 +258,16 @@ run(`state.receipt_actuals=[{model_key:memberKey,month:'2026-09',quantity:0,stat
   state.generation_members.plans.push({product_id:'b1',month:'2026-09',sop:14,revision:1});
   indexData()`);
 assert.equal(run("displayedSop([parent],'2026-09').value"),14);
+assert.ok(!run("displayedSop([parent],'2026-09').isReceipt"),'A member plan mixed with an actual is still a plan');
+assert.match(run("planRow(allProducts().filter(p=>modelGroupKey(p)===memberKey),'R7','model',memberKey,['2026-09'])"),
+  /sop-cell number past-month receipt-actual"[^>]*>0<\/td>/,'Corrected zero is a confirmed receipt');
 assert.ok(run("planMonths().includes('2022-12')"),'A historical receipt can be the only record in its year');
 assert.equal(run("displayedSop([parent],'2022-12').value"),4);
+assert.equal(run("displayedSop([parent],'2022-12').isReceipt"),true,'Version actuals propagate through member and parent totals');
 run("state.receipt_actuals.push({model_key:parentKey,month:'2026-09',quantity:6,status:'settled',revision:13});indexData()");
 assert.equal(run("displayedSop(products(),'2026-09').value"),6);
+assert.match(run("planMonthHeaders(['2026-09'],true,'2026',products())"),/past-month receipt-actual/);
+assert.doesNotMatch(run("planMonthHeaders(['2026-09'],true,'2026')"),/receipt-actual/,'Other tabs do not show SOP actuals');
 assert.equal(run("displayedSop(allProducts().filter(p=>p.parent_generation),'2026-09').value"),14);
 
 // Previously saved single-generation views remain usable after unifying the hierarchy.
