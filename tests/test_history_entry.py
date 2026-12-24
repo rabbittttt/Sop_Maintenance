@@ -6,6 +6,7 @@ import uuid
 
 from sop.backup import SnapshotBackup
 from sop.committee_adjustments import adjustment_report
+from sop.corrections import CorrectionDenied
 from sop.history_entry import save
 from sop.operations import list_operations
 from sop.reconcile_baseline import capture_baseline
@@ -172,6 +173,81 @@ class HistoricalEntriesTest(unittest.TestCase):
         self.assertEqual(self.f.amounts()[(2, self.f.s7, self.f.next_target)], 36)
         with self.assertRaisesRegex(ValidationError, "同次计委已包含"):
             self.submit(self.body(committee=meeting, changes=[blank]))
+
+    def test_correct_original_and_supplement_in_one_idempotent_save(self):
+        original = self.submit(self.body())["decision_id"]
+        correction = dict(model_key=self.model, month="2026-10", decision_id=original, previous=110, quantity=0)
+        addition = dict(model_key=self.model, month="2026-11", quantity=50)
+        batch = self.body(changes=[correction, addition], reason="按原件复核")
+        result = self.submit(batch)
+        self.assertEqual(result, self.submit(batch))
+        self.assertEqual((result["saved_count"], result["corrected_count"]), (2, 1))
+        self.assertNotEqual(result["decision_id"], original)
+        detail = self.store.get_committee_decision(original)
+        self.assertEqual(detail["amounts"][0]["sop"], 0)
+        self.assertEqual(detail["decision"]["meeting_date"], "2026-09-05")
+        extra = self.store.get_committee_decision(result["decision_id"])
+        self.assertEqual([(p["month"], p["sop"]) for p in extra["plans"]], [("2026-11", 50)])
+        self.assertEqual([(a["month"], a["sop"]) for a in extra["amounts"]], [("2026-11", 50)])
+        audit = self.store.db.execute("SELECT * FROM plan_corrections").fetchall()
+        self.assertEqual(len(audit), 1)
+        self.assertEqual((audit[0]["decision_id"], audit[0]["owner"], audit[0]["reason"]),
+                         (original, "tester", "按原件复核"))
+        changed = json.loads(audit[0]["changes"])[0]
+        self.assertEqual((changed["sop"], changed["after"]), (110, 0))
+        self.assertEqual(self.f.amounts()[(3, self.model, "2026-10")], 0)
+        again = self.body(changes=[dict(correction, previous=0, quantity=125)], reason="复查")
+        self.assertNotIn("decision_id", self.submit(again))
+        self.assertEqual(len(self.store.committee_decisions()["items"]), 2)
+        self.assertEqual(self.f.amounts()[(3, self.model, "2026-10")], 125)
+
+    def test_edit_checks_actor_and_rollback_across_multiple_records(self):
+        first = self.submit(self.body())["decision_id"]
+        other = dict(model_key=self.f.s7, month="2026-10", quantity=12)
+        second = save(self.store, self.body(changes=[other]), "other")["decision_id"]
+        changes = [dict(model_key=self.model, month="2026-10", quantity=120, previous=110, decision_id=first),
+                   dict(other, decision_id=second, previous=12, quantity=0), dict(other, month="2026-12")]
+        body = self.body(changes=changes, owner="tester", reason="核对会议纪要")
+        revision = self.store.data_revision()
+        for actor in (None, "tester", "other"):
+            with self.subTest(actor=actor), self.assertRaises(CorrectionDenied):
+                save(self.store, body, actor)
+            self.assertEqual(self.store.data_revision(), revision)
+        result = save(self.store, body, "管理员", admin=True)
+        self.assertEqual(result["corrected_count"], 2)
+        self.assertEqual([(a["decision_id"], a["sop"]) for a in self.store.get_committee_decision(first)["batch_amounts"]
+                          if a["month"] == "2026-10"], [(first, 120), (second, 0)])
+        self.assertEqual([r[0] for r in self.store.db.execute("SELECT owner FROM plan_corrections")], ["管理员"]*2)
+
+    def test_stale_or_mismatched_corrections_never_become_additions(self):
+        did = self.submit(self.body())["decision_id"]
+        edit = dict(model_key=self.model, month="2026-10", decision_id=did, previous=110, quantity=120)
+        batch = self.body(changes=[edit], reason="更正")
+        for invalid in [dict(batch, reason=" "), dict(batch, base_revision="stale"),
+                        dict(batch, committee=dict(batch["committee"], meeting_no=2)),
+                        *(dict(batch, changes=[dict(edit, **diff)]) for diff in [
+                            dict(decision_id=did+1), dict(previous=100), dict(previous=None),
+                            dict(month="2026-11"), dict(quantity=110), dict(quantity=-1)])]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                self.submit(invalid)
+        self.assertEqual(self.store.get_committee_decision(did)["amounts"][0]["sop"], 110)
+        self.assertEqual(len(self.store.committee_decisions()["items"]), 1)
+
+    def test_edit_undated_confirmation_and_reject_ambiguous_meeting(self):
+        def confirm():
+            return self.store.save_grid_batch(self.f.confirm(
+                level=2, scope="models", models=[self.f.s7]))["committee"]["id"]
+        did = confirm()
+        meeting = dict(level=2, period=self.f.previous, meeting_no=1, meeting_date="", scope="all")
+        edit = dict(model_key=self.f.s7, month=self.f.target, decision_id=did, previous=0, quantity=70)
+        body = self.body(committee=meeting, changes=[edit], reason="原记录更正")
+        save(self.store, body, "计委记录人")
+        self.assertIsNone(self.store.get_committee_decision(did)["decision"]["meeting_date"])
+        self.assertEqual(self.f.amounts()[(2, self.f.s7, self.f.target)], 70)
+        confirm()
+        batch = self.body(committee=meeting, changes=[dict(edit, previous=70, quantity=80)], reason="复核")
+        with self.assertRaisesRegex(ValidationError, "来源不唯一"):
+            save(self.store, batch, "计委记录人")
 
     def test_entry_scope_preserves_selection_but_only_freezes_filled_cells(self):
         for i, selection in enumerate([dict(scope="all"), dict(scope="brands", brands=["智界"]),

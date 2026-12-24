@@ -1619,7 +1619,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   const initialKind=(month || matchMetric==='actuals')?'receipt':'committee';
   month ||= defaultReceiptMonth();
   const request=++activeRequest;
-  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=committee-dash-1');
+  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=committee-edit-1');
   if(request!==activeRequest||page!=='matching'||!access.canWrite)return;
   const catalog=new Map();
   for(const p of allProducts()){
@@ -1646,7 +1646,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   entryEditing=true;
   openReceiptEditor({host:$('#receipt-entry'),actions:$('#primary-actions'),models,initial:targets.length===1?targets[0]:null,
     records:state.receipt_actuals||[],month,yearMonths,shift,today:state.now.slice(0,10),
-    kind:initialKind,icon:planToolIcon,api,committeeBatchTitle,committeeSelectionControls,
+    kind:initialKind,icon:planToolIcon,api,committeeBatchTitle,committeeSelectionControls,canCorrectRecord,
     scopeModels,modelAliases:state.committee?.model_aliases,initialScope:model?'models':brand?'brands':'all',
     owner:access.user||owner,identified:hasTrustedOperator(),esc,opt,requestId:gridUUID,canWrite:()=>access.canWrite,
     cancel:()=>{exit();matchingPage();},
@@ -1659,8 +1659,10 @@ async function editReceipts(month,receiptBrand,receiptModel) {
         writeBrowserPreference('sop-owner',owner);
       }
       exit();
-      const label=body.kind==='committee'?`计委决策 #${saved.decision_id}`:'入库实绩';
-      try{await load();toast(`已保存 ${body.changes.length} 条${label}`);}
+      const label=body.kind==='committee'?'计委决策':'入库实绩';
+      const detail=saved.corrected_count?`，其中更正 ${saved.corrected_count} 条`:saved.decision_id?` #${saved.decision_id}`:'';
+      const warning=saved.identity_skipped?`，因车型标识变化，有 ${saved.identity_skipped} 项未同步到 SOP 计划`:'';
+      try{await load();toast(`已保存 ${body.changes.length} 条${label}${detail}${warning}`,!!warning);}
       catch(err){await matchingPage();toast('已保存，刷新失败。'+err.message,true);}
     }});
 }

@@ -1,6 +1,10 @@
+function canCorrectRecord(recordOwner) {
+  return access.canWrite && (access.canManageModels || (!!access.user &&
+    access.user.toLowerCase()===String(recordOwner||'').toLowerCase()));
+}
+
 function correctionButton(kind,id,recordOwner,cls='small') {
-  if(!id||!access.canWrite||(!access.canManageModels&&(!access.user||
-      access.user.toLowerCase()!==String(recordOwner||'').toLowerCase())))return '';
+  if(!id||!canCorrectRecord(recordOwner))return '';
   return button('修改 / 作废','correct-record',cls,`data-kind="${kind}" data-record="${id}"`);
 }
 

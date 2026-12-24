@@ -132,8 +132,9 @@ function groupMeetings(items) {
   for (const item of items) {
     if (item.correction_status==='已作废') continue;
     const key=meetingKey(item.period,item.level,item.meeting_no??1);
-    if (!meetings.has(key)) meetings.set(key,{item,dates:new Set()});
+    if (!meetings.has(key)) meetings.set(key,{item,dates:new Set(),owners:new Map()});
     const group=meetings.get(key);
+    group.owners.set(item.id,item.owner);
     if (item.meeting_date) group.dates.add(item.meeting_date);
     if (item.start_month && item.start_month<(group.start||item.period)) group.start=item.start_month;
     if (item.end_month && (!group.end || item.end_month>group.end)) group.end=item.end_month;
@@ -141,23 +142,27 @@ function groupMeetings(items) {
   return meetings;
 }
 
-function meetingCells(rows,aliases={}) {
+function meetingCells(rows,owners,canCorrectRecord,aliases={}) {
   const cells=new Map();
   for (const {model_key,month,sop,decision_id} of rows) {
     // SOP confirmations can include blank months. Only an explicit amount, including zero, occupies a cell.
     if (sop==null) continue;
     const key=cellKey(aliases[model_key]||model_key,month);
-    if (!cells.has(key)) cells.set(key,{values:new Set(),sources:[]});
+    if (!cells.has(key)) cells.set(key,{values:new Set(),sources:[],decision_id,previous:sop});
     const cell=cells.get(key);
     cell.values.add(sop);
     cell.sources.push(`#${decision_id} · ${sop}`);
   }
-  for (const cell of cells.values()) cell.text=[...cell.values].join(' / ');
+  for (const cell of cells.values()) {
+    cell.text=[...cell.values].join(' / ');
+    if (cell.sources.length>1) cell.lock='同一车型月份有多条计委记录，请在历史快照中逐条核对。';
+    else if (!canCorrectRecord(owners.get(cell.decision_id))) cell.lock='仅原维护人或管理员可以更正这笔记录。';
+  }
   return cells;
 }
 
 export function openReceiptEditor({host,actions,models,records,initial,month,yearMonths,shift,kind,owner,esc,opt,icon,
-    save,cancel,today,requestId,canWrite,identified,api,committeeBatchTitle,committeeSelectionControls,scopeModels,modelAliases,initialScope}) {
+    save,cancel,today,requestId,canWrite,canCorrectRecord,identified,api,committeeBatchTitle,committeeSelectionControls,scopeModels,modelAliases,initialScope}) {
   const year=month.slice(0,4);
   const baseline = new Map(records.map(r=>[cellKey(r.model_key,r.month),r]));
   const receiptModels=models;
@@ -191,13 +196,14 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
       <label class="field entry-meetings" data-for="committee">计委记录<select id="receipt-meeting"><option value="">正在读取…</option></select></label>
       <label class="field" data-for="committee">实际决议日期<input type="date" id="receipt-day" required max="${esc(today)}"></label>
       <label class="field" data-for="committee">决策期次<input type="month" id="receipt-period" required max="${esc(today.slice(0,7))}"></label>
-      <label class="field" data-for="committee">会议次数<input id="receipt-number" type="number" min="1" step="1" required value="1"></label>
+      <label class="field entry-number" data-for="committee">会议次数<input id="receipt-number" type="number" min="1" step="1" required value="1"></label>
       <label class="field" data-for="committee">决策范围<select id="receipt-scope" required>
         ${[['all','全部'],['brands','按品牌'],['models','按车型']].map(([v,l])=>opt(v,l,selection.scope)).join('')}
       </select></label>
       <label class="field" data-for="receipt">结算状态<select id="receipt-status">${Object.entries(statuses).map(([label,value])=>opt(value,label,'settled')).join('')}</select></label>
       <label class="field" data-for="receipt">实绩批次<input id="receipt-batch" required maxlength="100"></label>
       <label class="field" ${identified?'hidden':''}>维护人<input id="receipt-owner" ${identified?'':'required'} value="${esc(owner)}" maxlength="100"></label>
+      <label class="field" hidden>更正原因<input id="receipt-reason" maxlength="500" autocomplete="off" required disabled></label>
       <span class="sheet-meta" id="receipt-count" role="status"></span>
     </div>
     <div id="receipt-selection" hidden></div>
@@ -215,7 +221,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
   const range=el('range'), start=el('start'), period=el('period'), level=el('level');
   const end=el('end'), resetEnd=el('reset-end'), through=el('through');
   const meeting=el('meeting'), day=el('day'), number=el('number'), warning=el('warning'), retry=el('retry');
-  const scope=el('scope'), choices=el('selection');
+  const scope=el('scope'), choices=el('selection'), reason=el('reason');
   const useStart=()=>kind==='committee' || range.value==='rolling';
   const chosenStarts={};
   let months=[], suggestedPeriod='', customEnd=null;
@@ -223,7 +229,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
   const current=initial && record(initial.key,month);
   const edits=new Map();
   let meetings=null, activeMeeting=null, existing=new Map(), visibleCount=0;
-  let loading=false, failure='', autoDay='', pending=[], readVersion=0;
+  let loading=false, failure='', autoDay='', pending=[], correctionCount=0, readVersion=0;
   const previous=row=>existing.get(cellKey(row.model_key,row.month));
   const existingAmount=row=>{
     const cell=previous(row);
@@ -270,7 +276,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
       // A single detail response includes every valid submission for the same meeting.
       const detail=await api('/api/committee-decisions/'+encodeURIComponent(group.item.id));
       if (!form.isConnected || version!==readVersion) return;
-      existing=meetingCells(detail.batch_amounts,modelAliases?.[key]);
+      existing=meetingCells(detail.batch_amounts,group.owners,canCorrectRecord,modelAliases?.[key]);
     } catch(err) {
       if (version!==readVersion) return;
       failure=`计委决策量读取失败，${err.message}`;
@@ -286,16 +292,12 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
         const cell=existing.get(cellKey(models[input.dataset.row].key,months[input.dataset.col]));
         if (cell) visibleCount++;
         const draft=edits.has(input);
-        input.readOnly=!!cell && !draft;
+        input.readOnly=!!cell?.lock && !draft;
         input.tabIndex=input.readOnly?-1:0;
-        input.title=cell?cell.sources.join('，'):'';
-        if (!draft) input.value=cell?.text??'';
-        const note=input.nextElementSibling;
-        if (draft && cell) {
-          const label=note||document.createElement('small');
-          label.textContent='已有 '+cell.text;
-          if (!note) input.after(label);
-        } else note?.remove();
+        input.title=cell?[cell.sources.join('，'),cell.lock].filter(Boolean).join(' · '):'';
+        input.defaultValue=cell?.text??'';
+        if (draft) update(input);
+        else input.value=input.defaultValue;
       }
       for (const td of preview.querySelectorAll('[data-existing]')) {
         td.innerHTML=existingAmount(imported[td.dataset.existing]);
@@ -319,12 +321,22 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
       message=`同次计委的实际决议日期为 ${[...activeMeeting.dates].join('、')}，请核对。`;
     }
     const rows=imported || [...edits.values()];
-    pending=committee?rows.filter(row=>{
-      const cell=previous(row);
-      if (!cell) return true;
-      if (!same(cell,row.quantity) && !message) message=`${labels.get(row.model_key)} ${row.month} 已有决策量 ${cell.text}，与本次补录不一致。`;
-      return false;
-    }):rows;
+    pending=[];
+    correctionCount=0;
+    for (const row of rows) {
+      const cell=committee && previous(row);
+      if (!cell) pending.push(row);
+      else if (!same(cell,row.quantity)) {
+        if (cell.lock) {
+          message||=`${labels.get(row.model_key)} ${row.month} · ${cell.lock}`;
+          continue;
+        }
+        pending.push({...row,decision_id:cell.decision_id,previous:cell.previous});
+        correctionCount++;
+      }
+    }
+    reason.closest('label').hidden=reason.disabled=!correctionCount;
+    if (!correctionCount) reason.value='';
     const count=metadataOnly?1:pending.length;
     warning.hidden=!message;
     warning.querySelector('span').textContent=message;
@@ -332,6 +344,10 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     selectedInput?.classList.toggle('changed',metadataOnly || edits.has(selectedInput));
     const locked=busy || reading;
     const keepRange=locked || metadataOnly || !!edits.size || !!file.files.length;
+    const keepMeeting=committee && !!activeMeeting && keepRange;
+    period.disabled=number.disabled=!committee || keepMeeting;
+    const undatedEdit=correctionCount && correctionCount===pending.length && !activeMeeting?.dates.size;
+    day.disabled=!committee || undatedEdit || (keepMeeting && activeMeeting.dates.has(day.value));
     meeting.disabled=!committee || !meetings || keepRange;
     scope.disabled=!committee || keepRange;
     const options=choices.querySelector('fieldset');
@@ -343,7 +359,8 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     end.disabled=resetEnd.disabled=kind!=='committee' || locked || !!file.files.length;
     const invalid=grid.querySelector('[aria-invalid="true"]');
     const saved=committee && activeMeeting?`已有 ${visibleCount} 条 · `:'';
-    el('count').textContent=reading?'正在读取文件…':committee && loading?'正在读取计委记录…':`${saved}待保存 ${count} 条`;
+    const summary=correctionCount?`更正 ${correctionCount} 条 · 补录 ${count-correctionCount} 条`:`${saved}待保存 ${count} 条`;
+    el('count').textContent=reading?'正在读取文件…':committee && loading?'正在读取计委记录…':summary;
     tabs.forEach(b=>{
       b.setAttribute('aria-pressed',b.dataset.kind===kind);
       b.disabled=keepRange;
@@ -409,7 +426,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
 
   function update(input) {
     const value=clean(input.value), qty=quantity(value);
-    const changed=!!value && value!==input.defaultValue;
+    const changed=!!value && value!==input.defaultValue && (qty==null || qty!==quantity(input.defaultValue));
     input.classList.toggle('changed',changed);
     if (changed && qty==null) input.setAttribute('aria-invalid','true');
     else input.removeAttribute('aria-invalid');
@@ -422,13 +439,13 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
   }
   grid.oninput=e=>{
     update(e.target);
-    if (e.target.nextElementSibling && !edits.has(e.target)) showExisting();
     checkEdits();
   };
-  grid.onfocusin=e=>{if (e.target.matches('.entry-qty')) e.target.select();};
-  grid.onfocusout=e=>{
-    if(e.target.matches('.entry-qty') && !clean(e.target.value)) e.target.value=e.target.defaultValue;
-  };
+  grid.addEventListener('focusin',e=>{if (e.target.matches('.entry-qty')) e.target.select();});
+  grid.addEventListener('focusout',e=>{
+    const input=e.target;
+    if (input.matches('.entry-qty') && !edits.has(input)) input.value=input.defaultValue;
+  });
   grid.onkeydown=e=>{
     if(e.key!=='Enter'||!e.target.matches('.entry-qty'))return;
     e.preventDefault();
@@ -450,7 +467,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
         }
         if (input.readOnly) {
           if (quantity(input.value)===quantity(raw)) continue;
-          error.textContent=`粘贴第 ${i+1} 行第 ${j+1} 列已有决策量 ${input.value}，与粘贴数量不一致`;
+          error.textContent=`粘贴第 ${i+1} 行第 ${j+1} 列 · ${input.title}`;
           return;
         }
         cells.push([input,clean(raw)]);
@@ -490,7 +507,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
       return;
     }
     customEnd=nextEnd;
-    const draft=[...edits.keys()];
+    const draft=[...edits.keys()], draftReason=reason.value;
     if (draft.length) chosenStarts.committee=start.value;
     edits.clear();
     renderGrid();
@@ -499,7 +516,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
       input.value=old.value;
       update(input);
     }
-    if (draft.length) {showExisting();checkEdits();}
+    if (draft.length) {showExisting();checkEdits();reason.value=draftReason;}
   }
   level.onchange=()=>{changeRange(customEnd);matchMeeting();};
   end.oninput=()=>changeRange(end.value);
@@ -600,6 +617,11 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
         status:el('status').value,batch:el('batch').value.trim()}));
     }else{
       body.kind='committee';
+      if (correctionCount) {
+        body.reason=reason.value.trim();
+        if (!body.reason) {error.textContent='请填写更正原因';reason.focus();return;}
+        if (!window.confirm(`确认更正 ${correctionCount} 条计委决策量${rows.length>correctionCount?'，并补录 '+(rows.length-correctionCount)+' 条':''}？更正将按原决议日期同步适用的 SOP 计划和关联记录。`)) return;
+      }
       body.plan_start=months[0];
       body.plan_end=months.at(-1);
       body.committee={level:Number(level.value),meeting_date:day.value,period:period.value,

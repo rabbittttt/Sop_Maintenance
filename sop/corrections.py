@@ -318,6 +318,38 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
     return len(saved), identity_skipped
 
 
+def _apply(store, data, selected, action, actor, reason):
+    """Write one revision inside the caller's transaction."""
+    preview_data,source,origin,did,frozen,amounts,inputs,groups,products = data
+    void = action=="void"
+    now = stamp(store.clock())
+    changes = _update_frozen(frozen,amounts,inputs,groups,products,selected,void,actor,now)
+    cid = store.db.execute("""INSERT INTO plan_corrections
+        (source,decision_id,owner,reason,recorded_at,action,changes,payload,amounts)
+        VALUES (?,?,?,?,?,?,?,?,?)""",(source,did,actor,reason,now,action,_json(selected),
+        _json(frozen) if did else None,_json(list(amounts.values())) if did else None)).lastrowid
+    live, skipped = _apply_inputs(store,source,origin,preview_data["day"],did,changes,groups,products,
+                                  void,actor,now,cid,reason,selected)
+    return {"ok":True,"count":len(selected),"live_count":live,"correction_id":cid,"identity_skipped":skipped}
+
+
+def edit_committee_cells(store, decision_id, edits, actor, admin, reason):
+    """Resolve frozen model/month pairs after the entry batch has checked its revision."""
+    data = _load(store, "committee", decision_id, actor, admin)
+    preview_data = data[0]
+    selected = []
+    for cell in preview_data["cells"]:
+        pair = cell["model_key"], cell["month"]
+        if pair in edits:
+            previous, value = edits[pair]
+            if cell["sop"] != previous or value == previous:
+                raise ValidationError("原决策量已变化或与更正量相同，请核对。")
+            selected.append({**cell, "after": quantity(value, False)})
+    if not selected or len(selected) != len(edits):
+        raise ValidationError("未找到需更正的原计委车型和月份。")
+    return _apply(store, data, selected, "edit", actor, reason)
+
+
 def save(store, body, actor, admin=False):
     reason = text_field(body.get("reason"),"更正原因",500)
     actor = text_field(actor,"维护人",100)
@@ -329,19 +361,10 @@ def save(store, body, actor, admin=False):
         db.execute("BEGIN IMMEDIATE")
         try:
             data = _load(store,body.get("kind"),body.get("id"),actor,admin)
-            preview_data,source,origin,did,frozen,amounts,inputs,groups,products = data
-            selected = _selected(body,preview_data)
-            void = body["action"]=="void"
-            now = stamp(store.clock())
-            changes = _update_frozen(frozen,amounts,inputs,groups,products,selected,void,actor,now)
-            cid = db.execute("""INSERT INTO plan_corrections
-                (source,decision_id,owner,reason,recorded_at,action,changes,payload,amounts)
-                VALUES (?,?,?,?,?,?,?,?,?)""",(source,did,actor,reason,now,body["action"],_json(selected),
-                _json(frozen) if did else None,_json(list(amounts.values())) if did else None)).lastrowid
-            live, skipped = _apply_inputs(store,source,origin,preview_data["day"],did,changes,groups,products,
-                                          void,actor,now,cid,reason,selected)
+            selected = _selected(body,data[0])
+            result = _apply(store, data, selected, body["action"], actor, reason)
             db.commit()
-            return {"ok":True,"count":len(selected),"live_count":live,"correction_id":cid,"identity_skipped":skipped}
+            return result
         except Exception:
             db.rollback()
             raise

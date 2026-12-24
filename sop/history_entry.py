@@ -1,21 +1,23 @@
-"""Backfill dated committee decisions without modifying the live SOP plan."""
+"""Backfill missing decisions and correct explicitly identified quantities atomically."""
 import hashlib
 import json
 import uuid
 
-from . import committee
+from . import committee, corrections
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan
 from .store import TZ, ValidationError, horizon, month_add, quantity, stamp, text_field, validate_month
 
 
-def _freeze(sales, changes, owner, now):
+def _prepare(sales, changes, owner, now):
     groups = committee._model_groups(sales)
     products = [dict(p) for group in groups.values() for p in group]
     anchors = {}
     cells = {}
+    edits = {}
     plans = []
+    fields = {"model_key", "month", "quantity"}
     for i, change in enumerate(changes, 1):
-        if not isinstance(change, dict) or set(change) != {"model_key", "month", "quantity"}:
+        if not isinstance(change, dict) or set(change) not in (fields, fields | {"decision_id", "previous"}):
             raise ValidationError(f"第 {i} 项补录格式无效。")
         key = change["model_key"]
         if not isinstance(key, str) or key not in groups:
@@ -24,6 +26,12 @@ def _freeze(sales, changes, owner, now):
         if month in cells.setdefault(key, set()):
             raise ValidationError(f"第 {i} 项车型和月份重复。")
         cells[key].add(month)
+        if "decision_id" in change:
+            did = change["decision_id"]
+            if type(did) is not int or did < 1:
+                raise ValidationError(f"第 {i} 项原计委记录编号无效。")
+            edits[key, month] = did, quantity(change["previous"], False), quantity(change["quantity"], False)
+            continue
         if key not in anchors:
             totals = [p for p in groups[key] if is_model_plan(p)]
             if len(totals) > 1:
@@ -46,11 +54,12 @@ def _freeze(sales, changes, owner, now):
         if product.get("summary_generation"):
             product["summary_member_product_ids"] = [p["id"] for p in products
                 if p.get("parent_generation") == product["summary_generation"]]
-    return products, plans, cells
+    return products, plans, cells, edits
 
 
-def _decision(store, body, products, plans, cells, owner, now, request_id):
-    months = sorted({p["month"] for p in plans})
+def _decision(store, body, sales, owner, now, request_id, admin):
+    products, plans, cells, edits = _prepare(sales, body["changes"], owner, now)
+    months = sorted({month for group in cells.values() for month in group})
     sales = {"products": products}
     fields = body.get("committee")
     required = {"level", "period", "meeting_no", "meeting_date"}
@@ -60,6 +69,9 @@ def _decision(store, body, products, plans, cells, owner, now, request_id):
     # Clients predating the scope selector only supplied the four meeting fields.
     if fields.keys() == required:
         fields = {**fields, "scope": "models", "model_keys": list(cells)}
+    if not plans and not fields["meeting_date"]:
+        # A quantity correction can retain an undated original decision.
+        fields = {k: v for k, v in fields.items() if k != "meeting_date"}
     req = committee.validate_request({
         **fields, "base_revision": body["base_revision"],
         "start_month": months[0], "end_month": months[-1]},
@@ -88,31 +100,62 @@ def _decision(store, body, products, plans, cells, owner, now, request_id):
         end = month_add(start, 6) if req["level"] == 3 else horizon(start)
     if months[0] < start or months[-1] > end:
         raise ValidationError(f"补录的计划月份须在 {start} 至 {end} 内。")
-    previous = store.db.execute("""SELECT t.meeting_date,a.model_key,a.month,a.sop
+    grouped = _resolve_edits(store, req, sales, cells, edits)
+    saved = {}
+    if grouped:
+        reason = text_field(body.get("reason"), "更正原因", 500)
+        if not reason:
+            raise ValidationError("请填写更正原因。")
+        skipped = 0
+        for did, batch in grouped.items():
+            correction = corrections.edit_committee_cells(store, did, batch, owner, admin, reason)
+            skipped += correction["identity_skipped"]
+        saved.update(corrected_count=len(edits), identity_skipped=skipped)
+    if plans:
+        additions = {key: {month for month in group if (key, month) not in edits} for key, group in cells.items()}
+        result = committee.capture(store, req, sales, sales, owner, now, operation_id=request_id,
+                                   historical_plans=plans, explicit_months={k: v for k, v in additions.items() if v})
+        saved["decision_id"] = result["id"]
+    return saved
+
+
+def _resolve_edits(store, req, sales, cells, edits):
+    """Validate the merged meeting and map each edit back to a single frozen model."""
+    previous = store.db.execute("""SELECT t.meeting_date,a.model_key,a.month,a.sop,d.id
         FROM committee_decisions d JOIN committee_dates t ON t.id=d.id
         JOIN valid_committee_amounts a ON a.decision_id=d.id
         WHERE d.period=? AND d.level=? AND d.meeting_no=?""",
         (req["period"], req["level"], req["meeting_no"])).fetchall()
-    aliases = committee.model_aliases((key for _, key, _, _ in previous), committee._model_groups(sales))
-    for day, key, month, sop in previous:
+    aliases = committee.model_aliases((row["model_key"] for row in previous), committee._model_groups(sales))
+    sources = {}
+    for day, key, month, sop, did in previous:
         if day and day != req["meeting_date"]:
             raise ValidationError("同次计委已有其他决议日期，请核对期次和会议次数。")
-        if sop is not None and month in cells.get(aliases.get(key, key), ()):
-            raise ValidationError(f"同次计委已包含 {month} 的该车型，请核对已有决议。")
-    result = committee.capture(store, req, sales, sales, owner, now, operation_id=request_id,
-                               historical_plans=plans, explicit_months=cells)
-    return {"decision_id": result["id"]}
+        current = aliases.get(key, key)
+        if sop is not None and month in cells.get(current, ()):
+            if (current, month) not in edits:
+                raise ValidationError(f"同次计委已包含 {month} 的该车型，请核对已有决议。")
+            sources.setdefault((current, month), []).append((did, key))
+
+    grouped = {}
+    for pair, (did, before, after) in edits.items():
+        matches = sources.get(pair, [])
+        if len(matches) != 1 or matches[0][0] != did:
+            raise ValidationError("计委数量来源不唯一或原记录已变化，请在历史快照中核对。")
+        frozen_key, month = matches[0][1], pair[1]
+        grouped.setdefault(did, {})[frozen_key, month] = before, after
+    return grouped
 
 
-def save(store, body, actor):
-    owner = text_field(actor, "维护人", 100)
+def save(store, body, actor, *, admin=False):
+    owner = text_field(actor or body.get("owner"), "维护人", 100)
     changes = body.get("changes")
     if body.get("kind") != "committee":
         raise ValidationError("计划量仅支持补录计委决策量。")
     if not owner:
         raise ValidationError("请填写维护人。")
     allowed = {"owner", "kind", "request_id", "changes", "base_revision", "generation_signature",
-               "committee", "plan_start", "plan_end"}
+               "committee", "plan_start", "plan_end", "reason"}
     if set(body) - allowed or not isinstance(changes, list) or not 1 <= len(changes) <= 20000:
         raise ValidationError("请核对补录字段并提供 1 至 20000 条数量。")
     try:
@@ -121,6 +164,10 @@ def save(store, body, actor):
         raise ValidationError("补录请求编号无效。") from None
     digest = hashlib.sha256(json.dumps({**body, "owner": owner}, sort_keys=True).encode()).hexdigest()
     with store.lock:
+        if any(isinstance(row, dict) and "decision_id" in row for row in changes):
+            if not actor:
+                raise corrections.CorrectionDenied()
+            store.ensure_daily_snapshots()
         sales = store.read_sales()
         store.db.execute("BEGIN IMMEDIATE")
         try:
@@ -135,9 +182,8 @@ def save(store, body, actor):
             if body.get("base_revision") != committee.revision(store) or body.get("generation_signature") != signature:
                 raise ValidationError("车型、规则或计划已更新，请刷新后核对补录数据。")
             now = stamp(store.clock().astimezone(TZ))
-            products, plans, cells = _freeze(sales, changes, owner, now)
-            result = _decision(store, body, products, plans, cells, owner, now, request_id)
-            result.update(ok=True, saved_count=len(plans))
+            result = _decision(store, body, sales, owner, now, request_id, admin)
+            result.update(ok=True, saved_count=len(changes))
             store.db.execute("INSERT INTO grid_batch_requests(request_id,digest,result,created_at) VALUES (?,?,?,?)",
                              (request_id, digest, json.dumps(result), now))
             store.db.commit()

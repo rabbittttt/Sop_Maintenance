@@ -520,6 +520,7 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   padding: 12px 14px; border-bottom: 1px solid var(--border);
 }
 .entry-fields .field { flex: 0 1 166px; min-width: 0; }
+.entry-fields .entry-number { flex-basis: 100px; }
 .entry-fields .entry-meetings { flex-basis: 342px; grid-column: 1 / -1; }
 #receipt-meeting { text-overflow: ellipsis; }
 #receipt-selection { padding: 0 14px 10px; border-bottom: 1px solid var(--border); }
@@ -553,6 +554,7 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   .entry-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; padding: 10px; }
   .entry-fields :is(input,select) { padding-inline: 6px; }
   #receipt-count { min-height: 24px; grid-column: 1 / -1; }
+  .entry-fields:has(#receipt-reason:enabled) #receipt-count { grid-column: auto; align-self: center; }
   #receipt-selection { padding-inline: 10px; }
   .entry-table tbody .match-first { padding-inline: 6px; }
   .entry-qty { min-height: 42px; }

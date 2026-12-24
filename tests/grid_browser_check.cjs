@@ -857,7 +857,8 @@ async function checkHistoryEntry(page,state) {
   assert.equal(await page.locator('#receipt-period').inputValue(),'2025-10');
   assert.equal(await start.inputValue(),'2025-09');
   assert.equal(await end.inputValue(),'2027-01');
-  const saved=page.locator('#receipt-grid input[readonly]');
+  const saved=page.locator('#receipt-grid input[value]:not([value=""])');
+  const reason=page.locator('#receipt-reason');
   await saved.first().waitFor();
   const blank=page.locator('#receipt-grid input[data-row="0"][data-col="2"]');
   const uncovered=page.locator('#receipt-grid input[data-row="1"][data-col="3"]');
@@ -865,6 +866,17 @@ async function checkHistoryEntry(page,state) {
     await page.setViewportSize({width,height:850});
     assert.equal(await scope.inputValue(),'all');
     assert.deepEqual(await saved.evaluateAll(inputs=>inputs.map(input=>input.value)),['180','0','120']);
+    assert.equal(await page.locator('#receipt-grid input[readonly]').count(),0);
+    await first.fill('0');
+    assert.ok(await reason.isVisible());
+    assert.match(await page.locator('#receipt-count').innerText(),/更正 1 条 · 补录 0 条/);
+    assert.ok(await page.locator('#receipt-number').isDisabled());
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await first.clear();
+    await blank.focus();
+    assert.equal(await first.inputValue(),'180');
+    assert.ok(await reason.isHidden());
+    assert.ok(await page.locator('#receipt-save').isDisabled());
     assert.ok(await blank.isEditable() && await uncovered.isEditable());
     for (const input of [blank,uncovered]) {
       assert.equal(await input.inputValue(),'');
@@ -900,7 +912,8 @@ async function checkHistoryEntry(page,state) {
   await page.setViewportSize({width:390,height:850});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await paste('90\t0\t200');
-  assert.equal(await page.locator('#receipt-grid input.changed').count(),0);
+  assert.equal(await page.locator('#receipt-grid input.changed').count(),2);
+  assert.match(await page.locator('#receipt-count').innerText(),/更正 1 条 · 补录 1 条/);
   await paste('180\t0\t200');
   assert.equal(await page.locator('#receipt-grid input.changed').count(),1);
   await page.locator('#receipt-grid input.changed').first().fill('');
@@ -909,14 +922,18 @@ async function checkHistoryEntry(page,state) {
   await upload(99);
   await preview.locator('[data-existing]').first().waitFor();
   assert.equal(await preview.locator('[data-existing]').first().innerText(),'180');
-  assert.ok(await page.locator('#receipt-save').isDisabled());
-  await preview.getByRole('button',{name:'移除文件'}).click();
-  await upload(180);
-  await preview.locator('[data-existing]').first().waitFor();
-  assert.match(await page.locator('#receipt-count').innerText(),/待保存 1 条/);
+  await page.locator('#receipt-save').click();
+  assert.equal(posts.length,4,'A correction needs a reason');
+  await reason.fill('按原件复核');
+  page.once('dialog',dialog=>dialog.dismiss());
+  await page.locator('#receipt-save').click();
+  assert.equal(posts.length,4,'A cancelled correction must leave the preview intact');
+  page.once('dialog',dialog=>dialog.accept());
   await page.locator('#receipt-save').click();
   await page.locator('.match-scores').waitFor();
-  assert.deepEqual(posts[4].changes,[{model_key:key,month:'2025-11',quantity:200}]);
+  assert.equal(posts[4].reason,'按原件复核');
+  assert.deepEqual(posts[4].changes,[{model_key:key,month:'2025-09',quantity:99,previous:180,decision_id:15},
+    {model_key:key,month:'2025-11',quantity:200}]);
   assert.deepEqual(posts[4].committee,{level:2,meeting_date:'2025-11-09',period:'2025-10',
     meeting_no:2,scope:'models',model_keys:[key]});
   await page.locator('[data-match-metric="actuals"]').click();
@@ -944,6 +961,32 @@ async function checkHistoryEntry(page,state) {
   await page.locator('.match-scores').waitFor();
   assert.deepEqual(posts[6].changes,[{model_key:key,month:'2026-02',quantity:100,status:'settled',revision:3,batch:'Excel批次'}]);
   await page.setViewportSize({width:1440,height:900});
+  await page.locator('[data-match-metric="scores"]').click();
+  await open();
+  await meeting.selectOption({index:1});
+  await saved.first().waitFor();
+  await saved.nth(1).fill('42');
+  await saved.nth(2).fill('0');
+  await reason.fill('会议纪要');
+  page.once('dialog',dialog=>dialog.accept());
+  await page.locator('#receipt-save').click();
+  await page.locator('.match-scores').waitFor();
+  assert.deepEqual(posts[7].changes,[
+    {model_key:key,month:'2025-10',previous:0,quantity:42,decision_id:16},
+    {model_key:'享界|S9 2026款',month:'2025-11',previous:120,quantity:0,decision_id:16}
+  ]);
+  batch_amounts.push({decision_id:16,model_key:key,month:'2025-09',sop:170});
+  await open();
+  await meeting.selectOption({index:1});
+  await saved.first().waitFor();
+  assert.equal(await first.isEditable(),false);
+  assert.match(await first.getAttribute('title'),/多条计委记录/);
+  await upload(99);
+  await preview.locator('[data-existing]').first().waitFor();
+  assert.match(await page.locator('#receipt-warning').innerText(),/多条计委记录/);
+  assert.ok(await page.locator('#receipt-save').isDisabled());
+  await page.locator('#receipt-cancel').click();
+  batch_amounts.pop();
   await page.locator('[data-page="history"]').click();
   await page.locator('[data-committee-decision="15"]').waitFor();
   assert.equal(await page.locator('[data-committee-decision="15"] p').innerText(),'按车型 · 计划月份 2025-09—2027-01');
