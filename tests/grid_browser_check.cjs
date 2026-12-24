@@ -309,7 +309,78 @@ async function checkCommitteeComparison(page,state) {
   await page.locator('[data-committee-decision="3"]').click();
   await detail.getByText('暂无已填写的计委量').waitFor();
   assert.equal(await detail.locator('table').count(),0);
+  await checkCommitteeSupplement(page,state);
   await checkArchiveHeight(page,items[0]);
+}
+
+async function checkCommitteeSupplement(page,state){
+  const model_key='尊界|M6U 2028款', month='2027-12';
+  state.products.push({id:'m6u',brand:'尊界',model:'M6U 2028款',version:'车型总量',
+    generation:'尊界 M6U 2028款',plan_level:'model',active:true,revision:1});
+  const original={id:11,level:2,period:'2026-10',meeting_no:1,meeting_date:'2026-10-20',
+    recorded_at:'2026-10-21T10:00:00+08:00',scope:'all',owner:'测试2',model_count:1,
+    start_month:'2026-10',end_month:month};
+  const saved={...original,id:12,start_month:month};
+  const amounts=Array.from({length:15},(_,i)=>({model_key,decision_id:11,sop:null,
+    month:new Date(Date.UTC(2026,9+i,1)).toISOString().slice(0,7)}));
+  let supplement;
+  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:supplement?[original,saved]:[original]}}));
+  await page.route(origin+'/api/committee-decisions/11',route=>route.fulfill({json:{
+    decision:original,amounts,batch_amounts:amounts
+  }}));
+  await page.route(origin+'/api/history-entries',route=>{
+    const {changes}=route.request().postDataJSON();
+    assert.deepEqual(changes,[{model_key,month,quantity:500}]);
+    supplement={model_key,month,decision_id:12,sop:changes[0].quantity};
+    return route.fulfill({json:{ok:true,decision_id:12}});
+  });
+  await page.route(origin+'/api/committee-decisions/12',route=>route.fulfill({json:{
+    decision:saved,amounts:[supplement],batch_amounts:[...amounts.map(r=>({...r,supplemented:r.month===month})),supplement]
+  }}));
+  for(const width of [1440,375]){
+    supplement=null;
+    await page.setViewportSize({width,height:900});
+    await page.reload();
+    await page.locator('.top-nav [data-page="history"]').click();
+    await page.locator('[data-committee-decision="11"]').click();
+    await page.getByText('暂无已填写的计委量').waitFor();
+    await page.locator('.top-nav [data-page="matching"]').click();
+    await page.locator('.match-scores').waitFor();
+    const edit=page.locator('#page-tools [data-action="edit-receipts"]');
+    if(!await edit.isVisible()&&await page.locator('#tools-btn').isVisible())await page.locator('#tools-btn').click();
+    await edit.click();
+    await page.locator('#receipt-meeting').selectOption({index:1});
+    await page.locator('#receipt-grid tr').filter({hasText:'M6U'}).locator('input[data-col="14"]').fill('500');
+    await page.locator('#receipt-save').click();
+    await page.locator('.match-scores').waitFor();
+    await page.locator('.top-nav [data-page="history"]').click();
+    await page.locator('[data-committee-decision="12"].active').waitFor();
+    const table=page.locator('[aria-label="计委车型总量"]');
+    await table.waitFor();
+    assert.ok(await table.locator('.model-row td.number').filter({hasText:/^500$/}).first().evaluate(cell=>{
+      const box=cell.getBoundingClientRect();
+      return box.left>=cell.parentElement.querySelector('.sticky-metric').getBoundingClientRect().right-1 &&
+        box.right<=cell.closest('.table-scroll').getBoundingClientRect().right+1;
+    }));
+    for(const row of ['.model-row','.group-row','.total-row']){
+      const cells=await table.locator(row+' td.number').allTextContents();
+      assert.deepEqual(cells.slice(-3),['—','500','500']);
+    }
+    assert.equal(await table.locator('.committee-conflict').count(),0);
+    await page.locator('#open-committee-comparison').click();
+    await page.locator('#committee-comparison').getByText('已补录',{exact:true}).waitFor();
+    await page.keyboard.press('Escape');
+    // A save from another tab should refresh the selected batch without waiting for the timer.
+    state.data_revision+='-updated';
+    supplement.sop=0;
+    await page.evaluate(()=>{
+      const channel=new BroadcastChannel('sop-committee-updates');
+      channel.postMessage('saved');
+      channel.close();
+    });
+    await table.locator('.total-row .annual-total').filter({hasText:/^0$/}).waitFor({timeout:4000});
+    assert.equal(await page.locator('[data-committee-decision="12"].active').count(),1);
+  }
 }
 
 async function checkArchiveHeight(page,decision){

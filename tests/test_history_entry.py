@@ -120,6 +120,37 @@ class HistoricalEntriesTest(unittest.TestCase):
         self.submit(self.body(changes=[dict(model_key=self.model, month="2026-12", quantity=75)]))
         self.assertEqual(len(self.store.committee_decisions()["items"]), 2)
 
+    def test_sparse_model_supplement_counts_once_and_only_after_entry(self):
+        key = "尊界|M6U 2028款"
+        model = dict(client_id="new", plan_level="model", brand="尊界", model="M6U 2028款", plans=[])
+        self.store.save_grid_batch(self.f.body(entries=[model]))
+        meeting = dict(level=2, period=self.f.previous, meeting_no=1, meeting_date="2026-10-26", scope="all")
+        request = self.f.confirm(level=2)
+        request["committee"]["meeting_date"] = meeting["meeting_date"]
+        original = self.store.save_grid_batch(request)["committee"]["id"]
+        self.f.now += timedelta(minutes=1)
+        change = dict(model_key=key, month=self.f.target, quantity=500)
+        saved = self.submit(self.body(committee=meeting, changes=[change]))["decision_id"]
+        for did in (original, saved):
+            detail = self.store.get_committee_decision(did)
+            self.assertEqual([(r["month"], r["sop"], r.get("supplemented", False))
+                              for r in detail["batch_amounts"] if r["model_key"] == key],
+                             [(self.f.target, None, True), (self.f.target, 500, False),
+                              (self.f.next_target, None, False)])
+        self.assertEqual(self.store.committee_decisions()["filled_model_counts"][saved], 1)
+        self.assertEqual(self.f.amounts()[2, key, self.f.target], 500)
+        self.assertIsNone(self.f.amounts()[2, key, self.f.next_target])
+
+        def timeline():
+            return next(row for row in adjustment_report(self.store)["series"]
+                        if row["model_key"] == key and row["month"] == self.f.target)
+
+        current = timeline()
+        self.assertEqual(current["issues"], [])
+        self.assertEqual([s["plan"] for s in current["steps"]], [500])
+        self.f.now -= timedelta(seconds=30)
+        self.assertIsNone(timeline()["final"])
+
     def test_supplement_fills_a_blank_confirmation_once_and_preserves_zero(self):
         meeting = dict(level=2, period=self.f.previous, meeting_no=1, meeting_date="2026-10-26", scope="all")
         request = self.f.confirm(level=2, scope="models", models=[self.f.s7])

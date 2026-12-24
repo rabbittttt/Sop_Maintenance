@@ -423,6 +423,17 @@ def list_decisions(store):
     return {"items": items, "filled_model_counts": filled}
 
 
+def mark_supplemented_blanks(pending, key, row, sop, is_backfill):
+    """Process one meeting cell in insertion order, keeping the original evidence."""
+    if sop is None:
+        pending.setdefault(key, []).append(row)
+    elif is_backfill:
+        # The entry form only accepts quantities for previously empty cells.
+        # Ordinary confirmations, later blanks and explicit zeroes remain comparable.
+        for blank in pending.pop(key, ()):
+            blank["supplemented"] = True
+
+
 def get_decision(store, decision_id):
     try:
         decision_id = int(decision_id)
@@ -451,10 +462,14 @@ def get_decision(store, decision_id):
         payload["plans"] = [p for p in payload["plans"] if (p["product_id"], p["month"]) in active]
     batch = (metadata["period"], metadata["level"], metadata["meeting_no"])
     batch_amounts = [dict(item) for item in store.db.execute("""
-        SELECT a.model_key, a.month, a.sop, a.decision_id
+        SELECT a.model_key, a.month, a.sop, a.decision_id, d.operation_id LIKE 'history:%' AS is_backfill
         FROM committee_decisions d JOIN valid_committee_amounts a ON a.decision_id=d.id
         WHERE d.period=? AND d.level=? AND d.meeting_no=?
         ORDER BY a.model_key, a.month, d.id""", batch)]
+    pending = {}
+    for item in batch_amounts:
+        mark_supplemented_blanks(pending, (item["model_key"], item["month"]), item,
+                                 item["sop"], item.pop("is_backfill"))
     # A parent and its members may have been recorded separately. Use the frozen
     # parent identity, never the current catalog or a guess from its display name.
     summary_models = {}

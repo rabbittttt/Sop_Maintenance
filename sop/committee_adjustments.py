@@ -4,7 +4,7 @@ from datetime import date
 from functools import lru_cache
 import json
 
-from .committee import _model_groups
+from .committee import _model_groups, mark_supplemented_blanks
 from .plan_scope import effective_products, plan_total
 from .receipt_actuals import actuals, confirmed_quantity
 from .reconcile_baseline import _restore_legacy_receipts
@@ -59,7 +59,7 @@ def _ledger(store, cutoff):
     # Both a decision and its date correction must have existed at the read cutoff.
     decisions = store.db.execute("""
         SELECT d.id,d.period,d.level,d.meeting_no,d.recorded_at,d.payload,
-               h.meeting_date,h.recorded_at AS dated_at
+               h.meeting_date,h.recorded_at AS dated_at,d.operation_id LIKE 'history:%' AS is_backfill
         FROM committee_decisions d LEFT JOIN committee_meeting_dates h ON h.id=(
             SELECT MAX(id) FROM committee_meeting_dates WHERE decision_id=d.id AND recorded_at<=?)
         WHERE d.recorded_at<=? ORDER BY d.id""", (cutoff, cutoff))
@@ -79,6 +79,7 @@ def _ledger(store, cutoff):
 def _collect(store, ledger):
     series = defaultdict(lambda: defaultdict(list))
     dates = defaultdict(set)
+    pending = {}
     for decision, amounts in ledger:
         batch = (decision["period"], decision["level"], decision["meeting_no"])
         day = decision["meeting_date"]
@@ -101,7 +102,12 @@ def _collect(store, ledger):
             record = {"id": decision["id"], "recorded_at": decision["recorded_at"],
                       "dated_at": decision["dated_at"], "day": day, "plan": plan,
                       "issue": issue, "generations": generations}
+            mark_supplemented_blanks(pending, (batch, key, month, scope), record,
+                                     amount["sop"], decision["is_backfill"])
             series[key, month, scope][batch].append(record)
+    for batches in series.values():
+        for records in batches.values():
+            records[:] = [r for r in records if not r.get("supplemented")]
     return series, dates
 
 

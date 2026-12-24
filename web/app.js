@@ -1653,6 +1653,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
     save:async body=>{
       requireWrite();
       const saved=body.kind==='committee'?await api('/api/history-entries',{...body,...context}):await api('/api/receipts',body);
+      if(body.kind==='committee')rememberCommitteeEntry(saved,body.changes);
       if(!hasTrustedOperator()){
         owner=body.owner;
         writeBrowserPreference('sop-owner',owner);

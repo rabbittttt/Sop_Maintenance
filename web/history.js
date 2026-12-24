@@ -64,6 +64,23 @@ function committeeBatchTitle(item){
   return `${item.period} · ${committeeLevels[item.level]} · 第 ${item.meeting_no??1} 次`;
 }
 let committeeHistoryById=new Map();
+let pendingCommitteeEntry=null;
+let committeeUpdates;
+try{
+  if(globalThis.window?.BroadcastChannel){
+    committeeUpdates=new window.BroadcastChannel('sop-committee-updates');
+    committeeUpdates.onmessage=()=>{if(page==='history')void pollDataStatus();};
+  }
+}catch{/* Storage isolation can disable messaging. The usual refresh checks still run. */}
+function rememberCommitteeEntry(saved,changes){
+  const id=saved.decision_id??changes[0]?.decision_id;
+  if(id){
+    currentCommitteeDecision=null;
+    pendingCommitteeEntry={id,cell:changes.length===1?changes[0]:null};
+  }
+  // Other tabs re-read their own selected meeting. Never broadcast business data.
+  try{committeeUpdates?.postMessage('saved');}catch{/* The server already confirmed this save. */}
+}
 function committeeHistory(items,selectedId,filledCounts={}){
   if(!state.committee)return '';
   const batches=new Map();
@@ -294,13 +311,16 @@ function committeeComparisonRows(rows){
   for(const row of rows){
     const key=JSON.stringify([row.model_key,row.month]);
     if(!groups.has(key))groups.set(key,{model_key:row.model_key,month:row.month,
-      brand:committeeModelInfo(row.model_key).brand,amounts:new Map()});
-    groups.get(key).amounts.set(row.decision_id,row.sop);
+      brand:committeeModelInfo(row.model_key).brand,amounts:new Map(),values:[]});
+    const group=groups.get(key);
+    group.amounts.set(row.decision_id,row.sop);
+    if(!row.supplemented)group.values.push(row.sop);
   }
   return [...groups.values()].map(group=>{
-    const values=[...group.amounts.values()];
+    const {values}=group;
     const conflict=new Set(values).size>1;
-    const status=conflict?'数量冲突':values[0]==null?'—':values.length===1?'单条记录':'一致';
+    const status=conflict?'数量冲突':values[0]==null?'—':
+      values.length<group.amounts.size?'已补录':values.length===1?'单条记录':'一致';
     const spread=values.length>1&&values.every(Number.isFinite)?Math.max(...values)-Math.min(...values):null;
     return {...group,conflict,status,spread,sop:conflict?null:values[0]};
   }).sort((a,b)=>compareBrands(a.brand,b.brand)||Number(b.conflict)-Number(a.conflict));
@@ -434,7 +454,7 @@ function archiveWithTotals(items,byBrand,months){
   if(items.length)lines.push({rowClass:'total-row',label:'全部总计',cells:archiveMonthlyTotals([...byBrand.values()],months)});
   return lines;
 }
-function archiveMetricRows(label,columns,cells,metrics,{committee=false,infoFields=[],rowClass='model-row'}={}){
+function archiveMetricRows(label,columns,cells,metrics,{committee=false,infoFields=[],rowClass='model-row',modelKey}={}){
   const data=columns.map(({month,period})=>period?archiveSum(period.map(m=>cells.get(m))):cells.get(month));
   // Each group owns its name column, including optional maintenance fields.
   const rows=[...metrics,...infoFields].map(([field,name],i)=>{
@@ -461,14 +481,14 @@ function archiveMetricRows(label,columns,cells,metrics,{committee=false,infoFiel
       const number=value==null?`<span class="missing" title="${missing}">—</span>`:fmt(value);
       return `<td class="number"${primary&&row?.partial?' title="仅已知项合计，仍有缺项"':''}>${number}</td>`;
     }).join('');
-    return `<tr class="${rowClass} ${primary?'metric-plan-row':'metric-lock-row'}${info?' archive-info':''}">
+    return `<tr${modelKey?` data-archive-model="${esc(modelKey)}"`:''} class="${rowClass} ${primary?'metric-plan-row':'metric-lock-row'}${info?' archive-info':''}">
       ${caption}<td class="sticky-metric"${field==='forecast'?' title="计划代表预测销量"':''}><span class="metric-label${primary?' plan-label':''}">${name}</span></td>${values}</tr>`;
   }).join('');
   return `<tbody>${rows}</tbody>`;
 }
 function committeeSheets(models,months,{products=[],plans=[],decision,summary_models={}},combined){
   const columns=archiveColumns(months);
-  const modelsByBrand=sortedProducts([...models].map(([id,cells])=>({...committeeModelInfo(id),cells})));
+  const modelsByBrand=sortedProducts([...models].map(([id,cells])=>({...committeeModelInfo(id),cells,modelKey:id})));
   const contributions=new Map();
   for(const {brand,parent,cells} of modelsByBrand){
     if(!contributions.has(brand))contributions.set(brand,[]);
@@ -480,7 +500,7 @@ function committeeSheets(models,months,{products=[],plans=[],decision,summary_mo
   }
   const byBrand=new Map([...contributions].map(([brand,groups])=>[brand,archiveMonthlyTotals(groups,months)]));
   const modelRows=archiveWithTotals(modelsByBrand,byBrand,months).map(({item,label,cells,rowClass})=>
-    archiveMetricRows(item?archiveLabel(item.name):label,columns,item?.cells||cells,[['sop','计委量']],{committee:true,rowClass})).join('');
+    archiveMetricRows(item?archiveLabel(item.name):label,columns,item?.cells||cells,[['sop','计委量']],{committee:true,rowClass,modelKey:item?.modelKey})).join('');
   const table=archiveSheet('计委车型总量',columns,modelRows,false);
   const versions=archiveGroups(plans,row=>row.product_id);
   const versionRows=sortedProducts(products).filter(p=>!p.read_only&&!isModelPlan(p)&&
@@ -496,7 +516,7 @@ function filledCommitteeModels(rows){
   const filled=new Set(rows.filter(r=>r.sop!=null||r.conflict).map(key));
   return rows.filter(row=>filled.has(key(row)));
 }
-function renderCommitteeDecision(detail,selectedOnly=false){
+function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
   const {decision,amounts}=detail;
   const batch=detail.batch_amounts||[];
   const recordIds=new Set(batch.map(row=>row.decision_id));
@@ -528,6 +548,11 @@ function renderCommitteeDecision(detail,selectedOnly=false){
   };
   if(canCompare)$('#open-committee-comparison').onclick=()=>openCommitteeComparison(decision,groups,recordIds);
   if(canDelete)$('#delete-committee').onclick=()=>confirmCommitteeDelete(detail);
+  if(focusCell){
+    const row=$$('[data-archive-model]').find(el=>el.dataset.archiveModel===focusCell.model_key);
+    const index=archiveColumns(months).findIndex(c=>c.month===focusCell.month);
+    if(row&&index>=0)row.cells[index+2].scrollIntoView({block:'center',inline:'end'});
+  }
 }
 function confirmCommitteeDelete({decision,delete_revision}){
   if(!access.canWrite||!access.canManageModels)return;
@@ -643,7 +668,10 @@ async function historyPage(saved=null,deleted=null) {
     currentCommitteeDecision=null;
   }
   committeeHistoryById=new Map(committees.items.map(item=>[item.id,item]));
-  const selectedDecision=committeeHistoryById.get(currentCommitteeDecision?.decision.id);
+  if(saved||deleted||currentCommitteeDecision)pendingCommitteeEntry=null;
+  const entry=pendingCommitteeEntry;
+  const selectedDecision=committeeHistoryById.get(currentCommitteeDecision?.decision.id??entry?.id);
+  if(!selectedDecision)pendingCommitteeEntry=null;
   const sibling=deleted&&committees.items.find(item=>committeeBatchTitle(item)===committeeBatchTitle(deleted));
   const decisionId=selectedDecision?.id??sibling?.id??(deleted||!snapshotList.length?committees.items[0]?.id:null);
   const snapshotId=decisionId==null?(snapshotList.find(item=>item.id===currentSnapshot?.snapshot.id)??snapshotList[0])?.id:null;
@@ -689,7 +717,13 @@ async function historyPage(saved=null,deleted=null) {
     const detail=await api(decisionId==null?`/api/snapshots/${snapshotId}?view=plans`:`/api/committee-decisions/${decisionId}`);
     if(page!=='history'||request!==activeRequest)return;
     if(decisionId==null){currentSnapshot=detail;renderSnapshot(detail);}
-    else{currentCommitteeDecision=detail;renderCommitteeDecision(detail);}
+    else{
+      currentCommitteeDecision=detail;
+      pendingCommitteeEntry=null;
+      const savedEntry=decisionId===entry?.id;
+      if(savedEntry)$('[data-committee-decision].active')?.scrollIntoView({block:'nearest'});
+      renderCommitteeDecision(detail,false,savedEntry?entry.cell:null);
+    }
   }catch(error){
     if(page==='history'&&request===activeRequest)detailHost.innerHTML=`<div class="empty-state compact" role="alert">${esc(error.message)}</div>`;
   }
