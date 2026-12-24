@@ -71,8 +71,8 @@ function matchingFixture(params) {
     .filter(([b,m])=>(!params.get('brand')||params.get('brand')===b)&&(!params.get('model')||params.get('model')===m))
     .flatMap(([b,m])=>[row('model',b,m),row('brand',b)]);
   rows.push(row('total'));
-  const zero_weeks=months.map((_,i)=>sunday(13+Math.round(i*4.35)));
-  const weeks=Array.from({length:62},(_,i)=>({business_date:sunday(i),plans:[100,100,...Array(10).fill(null)],
+  const zero_weeks=[13,17,21,25,30,34,38,43,47,52,56,60].map(sunday);
+  const weeks=Array.from({length:66},(_,i)=>({business_date:sunday(i),plans:[100,100,...Array(10).fill(null)],
     decision_ids:months.map((_,j)=>j<2?[7]:[])}));
   const model_counts=months.map(()=>rows.filter(r=>r.kind==='model').length);
   weeks[0].confirmed_counts=[1,model_counts[1],...Array(10).fill(0)];
@@ -710,6 +710,8 @@ async function checkAnnualMatching(page) {
     assert.deepEqual(weeklyLayout,{gap:0,scrollable:true},'Weekly report fits the viewport at '+width+'px');
     assert.equal(await weeks.locator('tbody .match-second').first().innerText(),'2025/09/29');
     assert.equal(await weeks.locator('td.match-window').count(),12*14);
+    assert.equal(await weeks.locator('tbody .match-second').last().innerText(),'2026/12/28');
+    assert.equal(await weeks.locator('tbody tr').last().locator('.match-window').count(),0);
     const firstWeek=weeks.locator('tbody tr').first(), secondWeek=weeks.locator('tbody tr').nth(1);
     const label='2025/09/30 · 二级计委 第2次';
     assert.equal(await firstWeek.locator('[data-match-decision="7"]').innerText(),label+' #7');
@@ -742,7 +744,11 @@ async function checkAnnualMatching(page) {
     await page.getByRole('button',{name:'上一年'}).click();
     await weeks.waitFor();
     if(width===390)await page.keyboard.press('Escape');
-    if(width===1440)assert.match(await download('[data-action="export-match-year"]'),/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29","100","100".*"200".*2025\/09\/30 · 二级计委 第2次/);
+    if(width===1440){
+      const csv=await download('[data-action="export-match-year"]');
+      assert.match(csv,/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29","100","100".*"200".*2025\/09\/30 · 二级计委 第2次/);
+      assert.ok(csv.includes('2026/12/28'));
+    }
     await page.locator('[data-match-metric="scores"]').click();
     for(const [kind,model] of [['brand',''],['model','S9 2026款']]) {
       const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
@@ -1132,6 +1138,7 @@ async function checkLegacyMatching(page,state) {
   assert.equal(await page.locator('.match-total .match-sum').innerText(),'47.5%');
   await page.locator('[data-match-metric="weeks"]').click();
   assert.equal(await page.locator('.match-weeks tbody tr').first().locator('td').first().innerText(),'100');
+  assert.equal(await page.locator('.match-weeks tbody .match-second').last().innerText(),'2026/12/28');
   assert.match(await page.locator('.match-weeks [data-match-decision]').first().innerText(),/2025\/10\/05 · 二级计委/);
   await page.locator('[data-match-metric="scores"]').click();
   const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');

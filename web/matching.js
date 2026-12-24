@@ -193,7 +193,7 @@ async function readMatchingYear(scope, request) {
     if (error.status !== 400 || error.data?.error !== '月份格式必须为 YYYY-MM。') throw error;
     const isCurrent = ()=>request === activeRequest && page === 'matching';
     if (!isCurrent()) return;
-    const {legacyMatching} = await import('./matching-legacy.mjs?v=weekly-subtotal-1');
+    const {legacyMatching} = await import('./matching-legacy.mjs?v=year-end-weeks-1');
     return legacyMatching(scope,state,{api,yearMonths,modelGroupKey,productApplies,compareBrands,isCurrent});
   }
   // Older annual responses only carry IDs. Read their meeting list once for the whole report.

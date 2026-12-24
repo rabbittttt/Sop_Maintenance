@@ -53,10 +53,19 @@ function addMonth(row, month, keys, amounts, history, zero, current) {
 export async function legacyMatching({year,brand,model}, state, helpers) {
   const {api,yearMonths,modelGroupKey,productApplies,compareBrands,isCurrent} = helpers;
   const months = yearMonths(year);
-  const zeros = months.map(m=>zeroSunday(m,state.settings?.zero_week_anchor));
-  const weeks = [];
-  for (let date=Math.min(...zeros)-13*week; date<=Math.max(...zeros); date+=week)
-    weeks.push({business_date:isoDate(date),plans:[],confirmed_counts:[],decision_ids:[]});
+  const anchor = state.settings?.zero_week_anchor;
+  const zeros = months.map(m=>zeroSunday(m,anchor));
+  const january = zeroSunday(months[0],anchor==='previous_sunday' ? anchor : undefined);
+  const yearEnd = Date.UTC(Number(year),11,31);
+  const displayDates = new Set();
+  // The Monday of the final week is in this year, but its Sunday may be in January.
+  for (let date=january-13*week; date-6*day<=yearEnd; date+=week) displayDates.add(date);
+  const dates = new Set(displayDates);
+  for (const zero of zeros) for (let n=0;n<14;n++) dates.add(zero-n*week);
+  const timeline = [...dates].sort((a,b)=>a-b).map(date=>({
+    business_date:isoDate(date),plans:[],confirmed_counts:[],decision_ids:[]
+  }));
+  const weeks = timeline.filter(row=>displayDates.has(Date.parse(row.business_date)));
   const today = state.now.slice(0,10); // Server clock in Beijing, Sunday closes at 24:00.
   const selection = model && !state.products.some(p=>p.model===model)
     ? state.generation_members?.products || [] : state.products;
@@ -75,7 +84,7 @@ export async function legacyMatching({year,brand,model}, state, helpers) {
   // One read per relevant decision, independent of the number of models.
   const {items} = await api('/api/committee-decisions');
   const effective = item=>item.meeting_date || item.recorded_at.slice(0,10);
-  const decisions = items.filter(item=>effective(item)<today && effective(item)<=weeks.at(-1).business_date
+  const decisions = items.filter(item=>effective(item)<today && effective(item)<=timeline.at(-1).business_date
     && (!item.start_month || item.start_month<=months[11]) && (!item.end_month || item.end_month>=months[0]));
   decisions.sort((a,b)=>effective(a).localeCompare(effective(b)) || a.recorded_at.localeCompare(b.recorded_at) || a.id-b.id);
   for (let i=0;i<decisions.length;i+=3) {
@@ -104,7 +113,7 @@ export async function legacyMatching({year,brand,model}, state, helpers) {
     const history = new Map(), latest = new Map();
     report.model_counts.push(new Set(products.map(modelGroupKey)).size);
     let next = 0;
-    for (const row of weeks) {
+    for (const row of timeline) {
       if (row.business_date<today) {
         while (next<events.length && events[next].date<=row.business_date) {
           const event = events[next++];

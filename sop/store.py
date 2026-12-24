@@ -1710,10 +1710,18 @@ class SOPStore:
             products, amounts, catalog = self._matching_products(months, brand, model)
             anchor = self.settings().get("zero_week_anchor", "month_week_majority")
             zeros = [self._matching_zero(month, anchor) for month in months]
-            start = min(zeros) - timedelta(weeks=13)
-            days = [start + timedelta(days=d) for d in range(0, (max(zeros) - start).days + 1, 7)]
+            # Display through the week containing Dec 31, even if its Sunday is in January.
+            january = sunday_before(months[0]) if anchor == "previous_sunday" else week_zero_for_month(months[0])
+            start = january - timedelta(weeks=13)
+            year_end = date(int(year), 12, 31)
+            last_sunday = year_end + timedelta(days=6 - year_end.weekday())
+            days = [start + timedelta(days=d) for d in range(0, (last_sunday - start).days + 1, 7)]
+
+            # A fixed scoring anchor may fall outside the display calendar.
+            scoring_days = {zero - timedelta(weeks=w) for zero in zeros for w in range(14)}
+            timeline = sorted(scoring_days.union(days))
             now = self.clock()
-            cutoffs = [stamp(cutoff_for(day)) for day in days if cutoff_for(day) <= now]
+            cutoffs = [stamp(t) for t in map(cutoff_for, timeline) if t <= now]
             history, decisions = matching_history(self, products, cutoffs, catalog)
 
         # Each subtotal uses the models applicable in that month, never a mean of model scores.

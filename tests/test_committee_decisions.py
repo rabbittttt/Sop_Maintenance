@@ -415,6 +415,36 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertGreater(brand["model_counts"][0], 1)
         self.assertEqual(self.store.matching(self.next_target, brand="智界")["complete_weeks"], 0)
 
+    def test_year_end_decision_updates_weekly_display_only(self):
+        scope = {"brand": "智界", "model": "R7 2026款"}
+        self.dated("2026-08-08", [], scope="models", models=[self.older_r7])
+        self.now = datetime(2026, 12, 31, 12, tzinfo=TZ)
+        revised = self.dated("2026-12-31", [self.edit("r7-pro", 130)], level=2,
+                             scope="models", models=[self.older_r7])["committee"]
+        weeks = self.store.annual_matching("2026", **scope)["weeks"]
+        self.assertEqual(weeks[-1]["business_date"], "2027-01-03")  # Monday 2026-12-28.
+        self.assertIsNone(weeks[-1]["plans"][-1])  # The week has not closed yet.
+        self.assertEqual(weeks[-2]["plans"][-1], 100)
+
+        self.now = datetime(2027, 1, 4, tzinfo=TZ)
+        self.store.save_receipts({"scope": "model", "owner": "Test", "changes": [
+            {"model_key": self.older_r7, "month": self.target, "quantity": 100, "revision": 0, "status": "settled"}]})
+        report = self.store.annual_matching("2026", **scope)
+        self.assertEqual(report["weeks"][-1]["plans"][-1], 150)
+        self.assertEqual(report["weeks"][-1]["decision_ids"][-1], [revised["id"]])
+        self.assertEqual(report["decisions"][str(revised["id"])]["meeting_date"], "2026-12-31")
+        self.assertEqual(report["zero_weeks"][-1], "2026-11-29")
+        monthly = self.store.matching(self.target, **scope)
+        self.assertEqual([row["plan"] for row in monthly["rows"]], [100] * 14)
+        self.assertAlmostEqual(monthly["score"], 100)
+        self.assertAlmostEqual(report["rows"][-1]["scores"][-1], monthly["score"])
+
+    def test_weekly_matrix_ends_in_week_containing_december_31(self):
+        for year, sunday in (("2023", "2023-12-31"), ("2029", "2030-01-06")):
+            with self.subTest(year=year):
+                weeks = self.store.annual_matching(year)["weeks"]
+                self.assertEqual(weeks[-1]["business_date"], sunday)
+
     def test_weekly_matrix_sums_known_models_without_relaxing_scoring(self):
         first = self.confirm(scope="models", models=[self.older_r7, self.s7])
         first["committee"]["meeting_date"] = "2026-09-18"
