@@ -54,9 +54,10 @@ function showWeeklyMaintenance(reminder=false) {
   const week=state.weekly_maintenance;
   if(!week||gridDraft||page!=='planning')return;
   const items=reminder?week.items.filter(item=>item.action==='pending'):week.items;
+  const labels={kept:'已维持上周',edited:'已修改',confirmed:'计委已录入',corrected:'已更正'};
   const rows=items.map(item=>{
     const pending=item.action==='pending', brand=esc(item.brand);
-    const label=pending?(week.due?'未维护':'待维护'):item.action==='kept'?'已维持上周':'已修改';
+    const label=pending?(week.due?'未维护':'待维护'):labels[item.action]||'已维护';
     return `<div class="weekly-row" data-week-brand="${brand}">
       <div><strong>${brand}</strong><span class="weekly-state ${pending?(week.due?'late':''):'done'}">${label}</span>
         ${pending?'':`<small>${esc(item.owner)} · ${esc(dateText(item.recorded_at).slice(5,16))}</small>`}</div>

@@ -684,7 +684,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     return
                 if reconcile_service_instance is not None and path in {
                         "/api/weekly-maintenance/keep", "/api/plans", "/api/plans/batch-edit",
-                        "/api/plans/import-xlsx", "/api/corrections"}:
+                        "/api/plans/import-xlsx", "/api/corrections",
+                        "/api/operations/committee", "/api/history-entries"}:
                     # The plan is already committed. Reporting failures must not replay a user's save.
                     try:
                         reconcile_service_instance.ensure_weekly()

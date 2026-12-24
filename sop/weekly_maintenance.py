@@ -35,6 +35,37 @@ def next_check(started, now):
     return min(60, max(0, remaining))
 
 
+def _committee_activity(db, start, now):
+    # The work happened on the entry date, independently of the decision's
+    # effective date. Read only this week's batches, including tags and backfills.
+    decisions = db.execute("""SELECT id, owner, recorded_at FROM committee_decisions
+                              WHERE recorded_at BETWEEN ? AND ? ORDER BY id""", (start, now))
+    for decision, owner, at in decisions:
+        # A broad scope can include empty brands. Zero is a valid confirmation.
+        # A blank first filled by a correction counts only at the correction time.
+        brands = db.execute("""SELECT DISTINCT a.brand FROM valid_committee_amounts a
+            JOIN committee_amounts original USING(decision_id, model_key, month)
+            WHERE a.decision_id=? AND a.sop IS NOT NULL AND original.sop IS NOT NULL""", (decision,))
+        for (brand,) in brands:
+            if brand in BRANDS:
+                yield brand, "confirmed", owner, at, decision
+
+
+def _correction_activity(db, start, now):
+    # Only the cells the operator corrected count, not every brand in the
+    # attached decision. Retain earlier edits for the Friday cutoff until voided.
+    rows = db.execute("""SELECT DISTINCT json_extract(i.product_json, '$.brand'),
+                             c.owner, c.recorded_at, c.id
+        FROM plan_corrections c JOIN corrected_inputs i ON i.correction_id=c.id
+        WHERE c.recorded_at BETWEEN ? AND ? AND c.action='edit'
+          AND NOT EXISTS (SELECT 1 FROM current_input_edits x WHERE x.voided=1
+                AND x.source=i.source AND x.product_id=i.product_id AND x.month=i.month)
+        ORDER BY c.id""", (start, now))
+    for brand, owner, at, entry in rows:
+        if brand in BRANDS:
+            yield brand, "corrected", owner, at, entry
+
+
 def _activity(store, start, now):
     # Resolve brands as they were at the time of the save, including new models
     # created by the same grid or workbook transaction. No reads of sales files.
@@ -59,6 +90,8 @@ def _activity(store, start, now):
         brand = versions[catalog].get(product)
         if brand in BRANDS:
             yield brand, "edited", owner, at, event
+    yield from _committee_activity(db, start, now)
+    yield from _correction_activity(db, start, now)
     for row in db.execute("""SELECT brand,owner,recorded_at,id FROM sop_weekly_keeps
                              WHERE week_start=? AND recorded_at<=?""", (start, now)):
         yield row[0], "kept", row[1], row[2], row[3]
@@ -74,7 +107,8 @@ def status(store, now=None):
         advance_notice = not due and current[:10] >= thursday.isoformat()
         # Polling is frequent. Replay this week's changes only after a write or boundary.
         revisions = tuple(store.db.execute("""SELECT (SELECT MAX(id) FROM events),
-                        (SELECT MAX(id) FROM sop_weekly_keeps), (SELECT MAX(id) FROM plan_corrections), (SELECT MAX(id) FROM catalog_versions)""").fetchone())
+                        (SELECT MAX(id) FROM sop_weekly_keeps), (SELECT MAX(id) FROM plan_corrections),
+                        (SELECT MAX(id) FROM committee_decisions), (SELECT MAX(id) FROM catalog_versions)""").fetchone())
         cache = getattr(store, "_weekly_status", None)
         key = (start, advance_notice, due, revisions)
         if cache and cache[0] == key and cache[1] <= current:
@@ -84,7 +118,10 @@ def status(store, now=None):
         for brand, action, owner, at, entry in _activity(store, start, current):
             if at <= stamp(cutoff):
                 on_time.add(brand)
-            if action == "edited" or items[brand]["action"] == "pending":
+            # Audit sources have independent IDs. Show the latest surviving
+            # entry, but evaluate the cutoff using every surviving entry.
+            previous = items[brand].get("recorded_at", "")
+            if at > previous or (at == previous and action != "kept"):
                 items[brand] = {"brand": brand, "action": action, "owner": owner,
                                 "recorded_at": at, "entry": entry}
         pending = [b for b in BRANDS if items[b]["action"] == "pending"]
@@ -113,8 +150,8 @@ def keep(store, body, actor):
             if body.get("week_start") != current["week_start"]:
                 raise ValidationError("维护周已切换，请刷新后核对。")
             item = next(row for row in current["items"] if row["brand"] == brand)
-            if item["action"] == "edited":
-                raise ValidationError(f"{brand}本周计划量已经修改，请刷新后核对。")
+            if item["action"] not in ("pending", "kept"):
+                raise ValidationError(f"{brand}本周计划已维护，请刷新后核对。")
             if item["action"] == "pending":
                 store.db.execute("""INSERT INTO sop_weekly_keeps(week_start,brand,owner,recorded_at)
                                     VALUES (?,?,?,?)""", (current["week_start"],brand,owner,stamp(now)))

@@ -54,4 +54,13 @@ assert.equal(context.shown.length,3,'Friday cutoff does not trigger a second dai
 run("now='2026-11-21T12:00:00+08:00';state.weekly_maintenance.overdue=[];");
 await poll();
 assert.equal(context.shown.length,3,'No outstanding brands.');
+run(`state.weekly_maintenance.items=[
+  {brand:'智界',action:'confirmed',owner:'甲',recorded_at:now},
+  {brand:'享界',action:'corrected',owner:'乙',recorded_at:now},
+  {brand:'尊界',action:'kept',owner:'丙',recorded_at:now}];
+  showWeeklyMaintenance();`);
+const completed=context.shown.at(-1);
+assert.match(completed,/智界[\s\S]*计委已录入/);
+assert.match(completed,/享界[\s\S]*已更正/);
+assert.doesNotMatch(completed,/weekly-keep|未维护/);
 console.log('PASS: weekly SOP popup, visibility, account, daily limit and cutoff.');

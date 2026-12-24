@@ -2,7 +2,9 @@
 from datetime import datetime, timedelta, timezone
 import json
 import unittest
+import uuid
 
+from sop import committee_backfill, corrections, history_entry
 from sop.operations import list_operations
 from sop.reconcile import Reconciliation
 from sop.store import TZ, ValidationError
@@ -22,6 +24,103 @@ class WeeklyMaintenanceTest(unittest.TestCase):
 
     def confirm(self, brand="智界", owner="计划代表"):
         return keep(self.store, {"week_start": "2026-11-16", "brand": brand}, owner)["weekly_maintenance"]
+
+    def amend(self, decision, quantity=None, *, model=None, owner="复核人"):
+        data = corrections.preview(self.store, "committee", decision, owner, admin=True)
+        changes = [{"index": i} for i, cell in enumerate(data["cells"])
+                   if model is None or cell["model_key"] == model]
+        if quantity is not None:
+            for change in changes:
+                change["sop"] = quantity
+        corrections.save(self.store, {
+            "kind": "committee", "id": decision, "action": "void" if quantity is None else "edit",
+            "reason": "核对", "base_revision": data["base_revision"], "changes": changes
+        }, owner, admin=True)
+
+    def test_zunjie_void_rolls_back_to_unchanged_confirmations_then_pending(self):
+        f = self.f
+        f.now = datetime(2026, 11, 13, 10, tzinfo=TZ)
+        entry = {"client_id": "new", "brand": "尊界", "model": "S800 2026款", "plan_level": "model",
+                 "plans": [{"month": f.target, "sop": 100}]}
+        pid = self.store.save_grid_batch(f.body(entries=[entry]))["entry_ids"]["new"]
+        decisions = []
+        for day, level in ((16, 3), (17, 2), (18, 1)):
+            f.now = f.now.replace(day=day)
+            body = f.confirm(level, period="2026-11", scope="brands", brands=["尊界"], end_month=f.target,
+                             owner=f"代表{level}", changes=[f.edit(pid, 130)] if level == 1 else [])
+            decisions.append(self.store.save_grid_batch(body)["committee"]["id"])
+        f.now = f.now.replace(day=19)
+        self.assertNotIn("尊界", status(self.store)["reminders"])
+        self.amend(decisions[2])
+        self.assertEqual(f.saved_plan(pid), 100)
+        self.assertNotIn("尊界", status(self.store)["reminders"])
+        self.assertEqual(status(self.store)["items"][2]["owner"], "代表2")
+        with self.assertRaises(ValidationError):
+            self.confirm("尊界")
+        f.now = f.now.replace(day=20, hour=16)
+        self.amend(decisions[1])
+        current = status(self.store)
+        self.assertEqual(current["items"][2]["owner"], "代表3")
+        self.assertNotIn("尊界", current["missed_cutoff"])
+
+        def titles():
+            return [i["title"] for i in self.service.weekly_home()["result"]["issues"] if i["type"] == ISSUE_TYPE]
+
+        self.assertNotIn("尊界 · SOP计划", titles())
+        self.amend(decisions[0])
+        self.assertIn("尊界", status(self.store)["overdue"])
+        self.assertIn("尊界 · SOP计划", titles())
+
+    def test_historical_confirmation_after_cutoff_counts_zero_and_is_brand_specific(self):
+        self.f.now += timedelta(minutes=1)
+        self.service.ensure_weekly()
+        state = self.store.state()
+        body = {"request_id": str(uuid.uuid4()), "kind": "committee",
+                "base_revision": state["committee"]["base_revision"],
+                "generation_signature": state["generation_view"]["signature"],
+                "committee": {"period": "2026-09", "meeting_date": "2026-09-05", "meeting_no": 1, "level": 3},
+                "changes": [{"model_key": key, "month": "2026-10", "quantity": value}
+                            for key, value in [(self.f.s9, 0), (self.f.older_r7, 30)]]}
+        decision = history_entry.save(self.store, body, "补录人")["decision_id"]
+        self.service.ensure_weekly()
+        result = self.service.weekly("latest")["weekly_maintenance"]
+        self.assertEqual(result["overdue"], ["尊界"])
+        self.assertEqual(result["missed_cutoff"], list(BRANDS))
+        self.amend(decision, model=self.f.older_r7)
+        self.assertEqual(status(self.store)["overdue"], ["智界", "尊界"])
+        self.assertEqual(status(self.store)["items"][1]["owner"], "补录人")
+        self.f.now += timedelta(days=3)
+        self.assertEqual([i["action"] for i in status(self.store)["items"]], ["pending"] * 3)
+
+    def test_edits_of_older_decision_only_count_touched_brands_and_preserve_cutoff(self):
+        f = self.f
+        f.now = datetime(2026, 11, 13, 12, tzinfo=TZ)
+        older = self.store.save_grid_batch(f.confirm(scope="models", models=[f.older_r7, f.s9],
+                                                      end_month=f.target))["committee"]["id"]
+        f.now = f.now.replace(day=20, hour=14)
+        self.assertEqual(status(self.store)["reminders"], list(BRANDS))
+        self.amend(older, 200, model=f.s9)
+        self.assertEqual(status(self.store)["reminders"], ["智界", "尊界"])
+        f.now = f.now.replace(hour=16)
+        self.amend(older, 220, model=f.s9, owner="第二人")
+        current = status(self.store)
+        self.assertEqual(current["missed_cutoff"], ["智界", "尊界"])
+        self.assertEqual(current["items"][1]["owner"], "第二人")
+        self.amend(older, model=f.s9)
+        self.assertEqual(status(self.store)["overdue"], list(BRANDS))
+
+    def test_tag_of_prior_save_counts_at_tag_time_and_blank_scope_does_not(self):
+        f = self.f
+        eid = list_operations(self.store, "plan")["items"][0]["plan_event"]
+        self.store.save_grid_batch(f.confirm(scope="models", models=[f.s9],
+                                             start_month=f.next_target, end_month=f.next_target))
+        self.assertEqual(status(self.store)["reminders"], list(BRANDS))
+        tag = f.confirm(scope="models", models=[f.s9], end_month=f.target)["committee"]
+        tag.update(meeting_date="2026-11-09", base_revision=committee_backfill.preview(self.store, eid)["base_revision"])
+        did = committee_backfill.confirm(self.store, {"event": eid, "committee": tag}, "补标人")["committee"]["id"]
+        self.assertEqual(status(self.store)["items"][1]["owner"], "补标人")
+        self.amend(did)
+        self.assertEqual(status(self.store)["reminders"], list(BRANDS))
 
     def test_thursday_notice_is_separate_from_friday_report(self):
         # Beijing time rolls into Thursday without any database writes.
