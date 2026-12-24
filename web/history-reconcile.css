@@ -25,6 +25,16 @@
 .committee-batch + .committee-batch { border-top: 1px solid var(--border); }
 .committee-decision-detail .panel-head > :first-child { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
 .committee-decision-detail .toolbar { margin-inline-start: auto; justify-content: flex-end; }
+.committee-heading { display: flex; align-items: center; gap: 2px 8px; flex-wrap: wrap; }
+.committee-heading > span:not(.badge) { font-size: var(--type-table); color: var(--muted); }
+#committee-selected-only { flex: none; }
+#snapshot-detail .plan-table:has(td.committee-conflict) { table-layout: auto; }
+#snapshot-detail .plan-table td.committee-conflict {
+  color: #854d0e; background: var(--amber-soft); padding: 5px 9px; text-align: right;
+}
+.committee-conflict strong, .committee-conflict span { display: block; line-height: 1.45; }
+.committee-conflict strong, .committee-conflict small { font-size: var(--type-note); }
+.committee-conflict small { display: inline; margin-right: 4px; font-weight: 400; color: var(--muted); }
 #committee-delete-form .subtitle { max-height: 32vh; overflow: auto; overflow-wrap: anywhere; }
 dialog:has(#committee-comparison) { width: min(980px, calc(100vw - 32px)); }
 #committee-comparison .subtitle { margin-bottom: 16px; }
@@ -67,6 +77,7 @@ dialog:has(#committee-comparison) { width: min(980px, calc(100vw - 32px)); }
   #committee-comparison tbody tr.check-conflict:hover { background: var(--amber-soft); }
 }
 @media (max-width: 740px) {
+  .committee-heading h2 { width: 100%; }
   .committee-decision-detail .toolbar:has(#open-committee-comparison:nth-child(4)) {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%;
   }

@@ -81,7 +81,7 @@ function matchingFixture(params) {
 async function checkCommitteeComparison(page,state) {
   state.committee={amounts:[]};
   const months=Array.from({length:12},(_,i)=>new Date(Date.UTC(2026,9+i,1)).toISOString().slice(0,7));
-  const products=[{id:'a',brand:'智界',model:'R7',version:'Pro'},{id:'b',brand:'智界',model:'R7',version:'Max'}];
+  const products=[{id:'b',brand:'享界',model:'S9',version:'Max'},{id:'a',brand:'智界',model:'R7',version:'Pro'}];
   const plans=[{product_id:'a',month:months[3],sop:12345,actual_receipt:0},
     {product_id:'a',month:months[0],sop:0,forecast:50,owner:'维护人甲',reason:'复核',notes:'<原始说明>'},
     {product_id:'b',month:months[2],sop:98}];
@@ -97,6 +97,9 @@ async function checkCommitteeComparison(page,state) {
     ...amounts('智界|R7','2026-11',[10500,12500,11700]),
     ...amounts('智界|R7','2026-12',[9500]),
     ...amounts('智界|R7','2027-01',[null,null]),
+    {decision_id:4,month:'2027-02',model_key:'问界|M9',sop:3100},
+    ...amounts('尚界|H5','2027-01',[1500,1500]),
+    {decision_id:2,month:'2027-02',model_key:JSON.stringify(['member','S800 汇总','尊界','S800']),sop:800},
     {decision_id:3,month:'2026-11',model_key:'享界|S9',sop:9000}
   ];
   items[0].meeting_date=items[3].meeting_date='2026-10-03';
@@ -125,6 +128,10 @@ async function checkCommitteeComparison(page,state) {
   await page.locator('.top-nav [data-page="history"]').click();
   const detail=page.locator('.committee-decision-detail');
   const check=detail.getByRole('button',{name:'同次计委决策核对'});
+  const onlySelected=detail.getByRole('button',{name:'仅看本条'});
+  const order=['智界','享界','尊界','尚界','问界'];
+  const brands=async labels=>(await labels.allTextContents()).map(name=>name.split(' · ')[0]);
+  const selected=id=>detail.getByText('已选记录 #'+id,{exact:true}).waitFor();
   for(const width of [1440,375]){
     await page.setViewportSize({width,height:900});
     const panels=page.locator('.history-archive-nav > .card');
@@ -143,6 +150,7 @@ async function checkCommitteeComparison(page,state) {
     assert.deepEqual((await grid.locator('thead th').allTextContents()).slice(2),headers);
     const primary=grid.locator('tbody .metric-plan-row');
     assert.equal(await primary.count(),2);
+    assert.deepEqual(await brands(grid.locator('.archive-model')),order.slice(0,2));
     assert.deepEqual((await primary.first().locator('td.number').allTextContents()).slice(0,4),['0','—','—','12,345']);
     assert.equal(await grid.locator('tr').filter({hasText:'实际入库量'}).locator('td.number').nth(3).innerText(),'0');
     assert.equal(await grid.locator('[data-edit],input').count(),0);
@@ -165,17 +173,39 @@ async function checkCommitteeComparison(page,state) {
     }
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.locator('[data-committee-decision="1"]').click();
-    await detail.getByRole('heading',{name:/记录 #1$/}).waitFor();
+    await selected(1);
     const totals=detail.locator('[aria-label="计委车型总量"]');
+    const modelNames=totals.locator('.archive-model');
+    const cells=name=>totals.locator('tbody').filter({hasText:name}).locator('td.number');
+    assert.deepEqual(await brands(modelNames),order);
+    assert.deepEqual((await totals.locator('thead th').allTextContents()).slice(2),headers.slice(0,5));
+    assert.ok(await detail.getByText('同次 3 条有效记录 · 5 个车型').isVisible());
+    assert.ok(await detail.getByText('2 项冲突').isVisible());
+    assert.equal(await cells('尊界').last().innerText(),'800');
+    assert.equal(await cells('尚界').nth(3).innerText(),'1,500');
+    assert.equal(await cells('问界').last().innerText(),'3,100');
+    assert.equal(await cells('享界').first().innerText(),'0');
+    assert.equal(await cells('享界').last().innerText(),'—');
+    assert.equal(await cells('智界').nth(3).innerText(),'未填写');
+    assert.deepEqual(await cells('享界').nth(1).locator('span').allTextContents(),['#1 未填写','#2 0']);
+    assert.deepEqual(await cells('智界').nth(1).locator('span').allTextContents(),['#1 10,500','#2 12,500','#4 11,700']);
+    assert.ok(await detail.getByText('版本明细 · 记录 #1').isVisible());
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await onlySelected.click();
+    assert.deepEqual(await brands(modelNames),['智界','享界','尚界']);
     assert.deepEqual((await totals.locator('thead th').allTextContents()).slice(2),headers.slice(0,4));
-    assert.deepEqual(await totals.locator('tbody tr').first().locator('td.number').allTextContents(),['0','未填写','—','—']);
+    assert.deepEqual(await cells('享界').allTextContents(),['0','未填写','—','—']);
+    assert.equal(await detail.getByText('数量冲突').count(),0);
     await detail.getByText('版本明细').click();
     const versions=detail.locator('[aria-label="计委版本明细"]');
+    assert.deepEqual(await brands(versions.locator('.archive-model')),order.slice(0,2));
     assert.deepEqual((await versions.locator('thead th').allTextContents()).slice(2),headers.slice(0,4));
     assert.deepEqual(await versions.locator('tbody tr').first().locator('td.number').allTextContents(),['0','—','—','12,345']);
     await page.locator('[data-committee-decision="2"]').click();
-    await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
-    assert.equal(await detail.getByText('数量冲突').count(),0);
+    await selected(2);
+    assert.deepEqual(await brands(modelNames),order);
+    assert.equal(await cells('智界').nth(2).innerText(),'9,500');
+    assert.equal(await detail.getByText('数量冲突').count(),2);
     assert.equal(await detail.locator('table').count(),1);
     assert.ok(await check.isVisible());
     assert.ok(await check.evaluate(el=>Math.abs(el.getBoundingClientRect().right-el.closest('.panel-head').getBoundingClientRect().right)<20));
@@ -184,9 +214,11 @@ async function checkCommitteeComparison(page,state) {
     await dialog.waitFor();
     const body=dialog.locator('tbody tr');
     const statuses=dialog.locator('.check-status');
-    assert.deepEqual(await statuses.allTextContents(),['数量冲突','数量冲突','一致','单条记录','未填写']);
-    assert.deepEqual(await body.first().locator('.check-amount > span:last-child').allTextContents(),['未填写','0','未覆盖']);
-    assert.deepEqual(await dialog.locator('.check-spread').evaluateAll(cells=>cells.map(c=>c.lastChild.textContent)),['—','2,000','0','—','—']);
+    assert.deepEqual(await brands(body.locator('th')),['智界','智界','智界','享界','享界','尊界','尚界','问界']);
+    assert.deepEqual(await brands(dialog.getByLabel('车型',{exact:true}).locator('option:not(:first-child)')),order);
+    assert.deepEqual(await statuses.allTextContents(),['数量冲突','单条记录','未填写','数量冲突','一致','单条记录','一致','单条记录']);
+    assert.deepEqual(await body.nth(3).locator('.check-amount > span:last-child').allTextContents(),['未填写','0','未覆盖']);
+    assert.deepEqual(await dialog.locator('.check-spread').evaluateAll(cells=>cells.map(c=>c.lastChild.textContent)),['2,000','—','—','—','0','—','0','—']);
     assert.match(await dialog.locator('thead').textContent(),/#2 · 已选.*测试2/);
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
     if(width===375)assert.ok(await dialog.locator('.table-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth));
@@ -205,10 +237,12 @@ async function checkCommitteeComparison(page,state) {
     await page.locator('[data-committee-decision="3"]').click();
     await detail.getByRole('heading',{name:/记录 #3$/}).waitFor();
     assert.equal(await check.count(),0);
+    assert.equal(await onlySelected.count(),0);
+    assert.deepEqual(await cells('享界').allTextContents(),['9,000']);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const remove=detail.getByRole('button',{name:'删除记录'});
     await page.locator('[data-committee-decision="2"]').click();
-    await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
+    await selected(2);
     const confirm=page.getByRole('dialog',{name:'永久删除计委记录 #2？'});
     await remove.click();
     await confirm.waitFor();
@@ -218,9 +252,12 @@ async function checkCommitteeComparison(page,state) {
     assert.equal(deleted.size,0);
     await remove.click();
     await confirm.getByRole('button',{name:'永久删除'}).click();
-    await detail.getByRole('heading',{name:/记录 #4$/}).waitFor();
+    await selected(4);
     assert.deepEqual([...deleted],[2]);
     assert.equal(await page.locator('[data-committee-decision="2"]').count(),0);
+    assert.deepEqual(await brands(modelNames),['智界','享界','尚界','问界']);
+    assert.equal(await cells('享界').nth(1).innerText(),'未填写');
+    assert.deepEqual(await cells('智界').nth(1).locator('span').allTextContents(),['#1 10,500','#4 11,700']);
     await check.click();
     await dialog.waitFor();
     assert.doesNotMatch(await dialog.innerText(),/测试2/);
@@ -235,9 +272,17 @@ async function checkCommitteeComparison(page,state) {
   await page.reload();
   await page.locator('.top-nav [data-page="history"]').click();
   await page.locator('[data-committee-decision="2"]').click();
-  await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
+  await selected(2);
   assert.equal(await detail.getByRole('button',{name:'删除记录'}).count(),0);
   assert.ok(await detail.getByRole('button',{name:'修改 / 作废'}).isVisible());
+  await page.route(origin+'/api/committee-decisions/1',route=>route.fulfill({json:{
+    decision:{...items[0],correction_status:'已作废'},amounts:[],batch_amounts:rows.filter(r=>r.decision_id===4)
+  }}));
+  await page.locator('[data-committee-decision="1"]').click();
+  await detail.getByText('已选记录 #1 · 已作废').waitFor();
+  assert.deepEqual(await brands(detail.locator('.archive-model')),['智界','问界']);
+  assert.equal(await detail.getByRole('button',{name:'修改 / 作废'}).count(),0);
+  assert.equal(await check.count(),0);
   await checkArchiveHeight(page,items[0]);
 }
 

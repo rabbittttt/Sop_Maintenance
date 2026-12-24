@@ -38,18 +38,21 @@ function openSnapshotForm() {
     }
   };
 }
-function committeeModelName(modelKey){
+function committeeModelInfo(modelKey){
   if(modelKey.startsWith('[')){
     try{
       const [type,parent,brand,model]=JSON.parse(modelKey);
-      if(type==='member')return `${brand} · ${model} · 单代际（${parent}）`;
+      if(type==='member')return {brand,name:`${brand} · ${model} · 单代际（${parent}）`};
     }catch{/* The stored model key is still safe to display as text. */}
   }
-  return modelKey.replace('|',' · ');
+  return {brand:modelKey.split('|',1)[0],name:modelKey.replace('|',' · ')};
+}
+function committeeModelName(modelKey){
+  return committeeModelInfo(modelKey).name;
 }
 function committeeScopeName(decision){
   if(decision.scope==='all')return '全部';
-  if(decision.scope==='brands')return (decision.brands||[]).join('、');
+  if(decision.scope==='brands')return [...(decision.brands||[])].sort(compareBrands).join('、');
   const keys=decision.model_keys||[];
   return keys.length===1?committeeModelName(keys[0]):'按车型';
 }
@@ -289,7 +292,8 @@ function committeeComparisonRows(rows){
   const groups=new Map();
   for(const row of rows){
     const key=JSON.stringify([row.model_key,row.month]);
-    if(!groups.has(key))groups.set(key,{model:row.model_key,month:row.month,amounts:new Map()});
+    if(!groups.has(key))groups.set(key,{model_key:row.model_key,month:row.month,
+      brand:committeeModelInfo(row.model_key).brand,amounts:new Map()});
     groups.get(key).amounts.set(row.decision_id,row.sop);
   }
   return [...groups.values()].map(group=>{
@@ -297,14 +301,13 @@ function committeeComparisonRows(rows){
     const conflict=new Set(values).size>1;
     const status=conflict?'数量冲突':values[0]==null?'未填写':values.length===1?'单条记录':'一致';
     const spread=values.length>1&&values.every(Number.isFinite)?Math.max(...values)-Math.min(...values):null;
-    return {...group,conflict,status,spread};
-  }).sort((a,b)=>Number(b.conflict)-Number(a.conflict));
+    return {...group,conflict,status,spread,sop:conflict?null:values[0]};
+  }).sort((a,b)=>compareBrands(a.brand,b.brand)||Number(b.conflict)-Number(a.conflict));
 }
-function openCommitteeComparison(decision,rows){
-  const groups=committeeComparisonRows(rows);
-  const models=[...new Set(rows.map(row=>row.model_key))];
-  const months=[...new Set(rows.map(row=>row.month))].sort();
-  const records=[...new Set(rows.map(row=>row.decision_id))].sort((a,b)=>a-b).map(id=>{
+function openCommitteeComparison(decision,groups,recordIds){
+  const models=[...new Set(groups.map(row=>row.model_key))];
+  const months=[...new Set(groups.map(row=>row.month))].sort();
+  const records=[...recordIds].sort((a,b)=>a-b).map(id=>{
     const item=committeeHistoryById.get(id);
     const recorded=item?.recorded_at?dateText(item.recorded_at):'';
     const info=esc([item?.owner,recorded.slice(5,16)].filter(Boolean).join(' · '));
@@ -339,12 +342,12 @@ function openCommitteeComparison(decision,rows){
       return `<td class="number check-amount${value==null?' check-missing':''}">${mobile}<span>${text}</span></td>`;
     }).join('');
     return `<tr${group.conflict?' class="check-conflict"':''}>
-      <th scope="row">${esc(committeeModelName(group.model))}</th><td class="check-month">${esc(group.month)}</td>
+      <th scope="row">${esc(committeeModelName(group.model_key))}</th><td class="check-month">${esc(group.month)}</td>
       <td class="check-status">${group.conflict?`<span class="badge warn">${group.status}</span>`:group.status}</td>
       <td class="number check-spread"><span class="check-mobile">最大差额 </span>${fmt(group.spread)}</td>${cells}</tr>`;
   };
   function render(){
-    const filtered=groups.filter(g=>(!model.value||g.model===model.value)&&(!month.value||g.month===month.value));
+    const filtered=groups.filter(g=>(!model.value||g.model_key===model.value)&&(!month.value||g.month===month.value));
     const issues=filtered.filter(g=>g.conflict);
     const onlyConflicts=conflicts.getAttribute('aria-pressed')==='true';
     const visible=onlyConflicts?issues:filtered;
@@ -393,6 +396,11 @@ function archiveMetricRows(label,months,cells,metrics,{committee=false,infoField
     const values=months.map(month=>{
       const row=cells.get(month),value=row?.[field];
       if(info)return `<td class="archive-text">${esc(value||'')}</td>`;
+      if(committee&&row?.conflict){
+        const entries=[...row.amounts].map(([id,qty])=>
+          `<span><small>#${esc(id)}</small> ${qty==null?'未填写':fmt(qty)}</span>`).join('');
+        return `<td class="number committee-conflict"><strong>数量冲突</strong>${entries}</td>`;
+      }
       const missing=!row?'未覆盖':committee?'未填写':field==='actual_receipt'?'暂无入库量':'待维护';
       const number=value==null?`<span class="missing" title="${missing}">${committee&&row?'未填写':'—'}</span>`:fmt(value);
       return `<td class="number"${primary&&row?.partial?' title="仅已知项合计，仍有缺项"':''}>${number}</td>`;
@@ -402,32 +410,49 @@ function archiveMetricRows(label,months,cells,metrics,{committee=false,infoField
   }).join('');
   return `<tbody>${rows}</tbody>`;
 }
-function committeeSheets(amounts,products,plans){
-  const months=[...new Set(amounts.map(row=>row.month))].sort();
-  const models=archiveGroups(amounts,row=>row.model_key||`${row.brand}|${row.model}`);
-  const modelRows=[...models].map(([id,cells])=>archiveMetricRows(
-    archiveLabel(committeeModelName(id)),months,cells,[['sop','计委量']],{committee:true})).join('');
+function committeeSheets(models,months,{products=[],plans=[],decision},combined){
+  const modelsByBrand=sortedProducts([...models].map(([id,cells])=>({...committeeModelInfo(id),cells})));
+  const modelRows=modelsByBrand.map(({name,cells})=>archiveMetricRows(
+    archiveLabel(name),months,cells,[['sop','计委量']],{committee:true})).join('');
   const table=archiveSheet('计委车型总量',months,modelRows,false);
   const versions=archiveGroups(plans,row=>row.product_id);
-  const versionRows=products.filter(p=>!p.read_only&&!isModelPlan(p)&&versions.has(p.id)).map(p=>
+  const versionRows=sortedProducts(products).filter(p=>!p.read_only&&!isModelPlan(p)&&versions.has(p.id)).map(p=>
     archiveMetricRows(archiveLabel(committeeModelName(modelGroupKey(p)),p.version),months,
       versions.get(p.id),[['sop','版本计划量']],{committee:true})).join('');
-  return table+(versionRows?`<details class="committee-version-detail"><summary>版本明细</summary>
+  return table+(versionRows?`<details class="committee-version-detail"><summary>版本明细${combined?' · 记录 #'+esc(decision.id):''}</summary>
     ${archiveSheet('计委版本明细',months,versionRows)}</details>`:'');
 }
-function renderCommitteeDecision(detail){
-  const {decision,amounts,products=[],plans=[]}=detail;
+function renderCommitteeDecision(detail,selectedOnly=false){
+  const {decision,amounts}=detail;
   const batch=detail.batch_amounts||[];
-  const canCompare=new Set(batch.map(row=>row.decision_id)).size>1;
+  const recordIds=new Set(batch.map(row=>row.decision_id));
+  const canCompare=recordIds.size>1;
+  // A voided selection can still have active siblings. Only the selected record owns its versions and actions.
+  const combined=!selectedOnly&&batch.some(row=>row.decision_id!==decision.id);
+  const groups=canCompare||combined?committeeComparisonRows(batch):[];
+  const rows=combined?groups:amounts;
+  const months=[...new Set(rows.map(row=>row.month))].sort();
+  const models=archiveGroups(rows,row=>row.model_key||modelGroupKey(row));
+  const conflicts=combined?groups.filter(row=>row.conflict).length:0;
+  const selected=`记录 #${esc(decision.id)}${decision.correction_status?' · '+esc(decision.correction_status):''}`;
   const canDelete=access.canWrite&&access.canManageModels&&detail.delete_revision;
   $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail">
-    <div class="panel-head"><div><h2>${esc(committeeBatchTitle(decision))} · 记录 #${esc(decision.id)}${decision.correction_status?' · '+esc(decision.correction_status):''}</h2>
-      <p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>
+    <div class="panel-head"><div><div class="committee-heading">
+      <h2>${esc(committeeBatchTitle(decision))}${combined?'':' · '+selected}</h2>
+      ${combined?`<span>同次 ${recordIds.size} 条有效记录 · ${models.size} 个车型</span>`:''}
+      ${conflicts?`<span class="badge warn">${conflicts} 项冲突</span>`:''}
+      ${canCompare&&amounts.length?`<button type="button" class="button small lock-toggle" id="committee-selected-only" aria-pressed="${selectedOnly}">仅看本条</button>`:''}
+      </div><p>${combined?`<strong>已选${selected}</strong> · `:''}${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>
       <div class="toolbar">${amounts.length?correctionButton('committee',decision.id,decision.owner)+button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small'):''}
         ${canDelete?'<button type="button" class="button small danger" id="delete-committee" aria-haspopup="dialog">删除记录</button>':''}
         ${canCompare?'<button type="button" class="button small" id="open-committee-comparison" aria-haspopup="dialog">同次计委决策核对</button>':''}
-      </div></div>${amounts.length?committeeSheets(amounts,products,plans):''}</section>`;
-  if(canCompare)$('#open-committee-comparison').onclick=()=>openCommitteeComparison(decision,batch);
+      </div></div>${rows.length?committeeSheets(models,months,detail,combined):''}</section>`;
+  const toggle=$('#committee-selected-only');
+  if(toggle)toggle.onclick=()=>{
+    renderCommitteeDecision(detail,!selectedOnly);
+    $('#committee-selected-only').focus({preventScroll:true});
+  };
+  if(canCompare)$('#open-committee-comparison').onclick=()=>openCommitteeComparison(decision,groups,recordIds);
   if(canDelete)$('#delete-committee').onclick=()=>confirmCommitteeDelete(detail);
 }
 function confirmCommitteeDelete({decision,delete_revision}){
@@ -663,7 +688,7 @@ function snapshotProducts(d) {
   for(const plan of d.plans||[])if(!ids.has(plan.product_id)){
     prods.push({id:plan.product_id,brand:'未归类',model:'历史版本',version:plan.product_id});ids.add(plan.product_id);
   }
-  return prods;
+  return sortedProducts(prods);
 }
 function snapshotMatrix(d) {
   const sparse=d.snapshot?.kind==='backfill',plans=d.plans||[];
