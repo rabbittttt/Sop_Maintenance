@@ -552,21 +552,18 @@ function archiveReceipts(columns,modelKeys,summaryModels,aliases={}){
     }
   };
 }
-function committeeReceipts(columns,models,records,coverage,summaryModels,aliases={}){
-  // Retired models can be absent even from the original "all" or brand selection.
-  // Keep the union of effective scopes, including blank cells for model selections.
+function committeeReceipts(columns,models,summaryModels,aliases={}){
+  // A backfill can store only the edited models. Earlier receipts cover the
+  // entire reported brand, regardless of how the meeting was entered.
   const reported=new Set([...models.keys()].map(id=>committeeModelInfo(id).brand));
-  const all=records.some(r=>r?.scope==='all');
-  const brands=new Set(records.flatMap(r=>r?.scope==='brands'?r.brands:[]));
   const current=id=>aliases[id]||id;
-  const selected=new Set(coverage.map(r=>current(r.model_key||modelGroupKey(r))));
   const prior=new Set(columns.flatMap(c=>c.prior||[]));
   const ids=new Map([...models.keys()].map(id=>[current(id),id]));
   for(const receipt of modelReceipts.values()){
     const id=receipt.model_key;
     if(ids.has(id)||!prior.has(receipt.month)||confirmedReceipt(receipt)==null)continue;
     const {brand}=committeeModelInfo(id);
-    if(reported.has(brand)&&(all||selected.has(id)||brands.has(brand)))ids.set(id,id);
+    if(reported.has(brand))ids.set(id,id);
   }
   // The ledger also contains parent totals derived from members outside the meeting.
   const parents={...summaryModels};
@@ -586,13 +583,12 @@ function committeeCalendar(decision,records,rows){
   const models=archiveGroups(plans,row=>row.model_key||modelGroupKey(row));
   const months=[...new Set([...yearMonths(asOf.slice(0,4)),...plans.map(row=>row.month)])].sort();
   const columns=archiveColumns(months,asOf,monthsHeld.size===1?'决议月':'按计委期次',true);
-  return {models,months,columns,records};
+  return {models,months,columns};
 }
-function committeeSheets({models,months,columns,records},{products=[],plans=[],decision,summary_models={},amounts=[],batch_amounts=[]},combined){
+function committeeSheets({models,months,columns},{products=[],plans=[],decision,summary_models={}},combined){
   if(!models.size)return '';
   const batchKey=[decision.period,decision.level,decision.meeting_no||1].join('|');
-  const receipts=committeeReceipts(columns,models,records,combined?batch_amounts:amounts,summary_models,
-    state.committee?.model_aliases?.[batchKey]);
+  const receipts=committeeReceipts(columns,models,summary_models,state.committee?.model_aliases?.[batchKey]);
   const items=[...models].map(([id,cells])=>({...committeeModelInfo(id),cells,modelKey:id}));
   for(const groups of receipts.contributions.values()){
     for(const {id,cells} of groups){

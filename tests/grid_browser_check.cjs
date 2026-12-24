@@ -506,6 +506,8 @@ async function checkEarlyReceipts(page,state){
   const second={...decision,id:32,scope:'models',brands:[],model_keys:[other]};
   const full={...decision,id:33,scope:'all',level:1,brands:[]};
   const zero={...full,id:34,level:3};
+  // Matching backfills can store just the edited model, even when the brand has retired models.
+  const byModel=[1,2,3].map(level=>({...full,id:34+level,meeting_no:2,level,scope:'models',model_keys:[active]}));
   const amounts=[{decision_id:31,model_key:active,month:'2026-09',sop:300}];
   const batch_amounts=[...amounts,{decision_id:32,model_key:other,month:'2026-09',sop:null}];
   const months=[1,2,3,4,5].map(n=>'2026-0'+n);
@@ -518,7 +520,13 @@ async function checkEarlyReceipts(page,state){
     actual(active,'2026-01',0),actual(active,'2026-09',900),actual(other,'2026-01',400)];
   const original=[...Array.from({length:8},(_,i)=>({model_key:active,month:'2026-0'+(i+1),sop:999})),
     {model_key:active,month:'2026-09',sop:300}];
-  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[decision,second,full,zero]}}));
+  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[decision,second,full,zero,...byModel]}}));
+  for(const item of byModel){
+    const cells=amounts.map(row=>({...row,decision_id:item.id}));
+    await page.route(origin+'/api/committee-decisions/'+item.id,route=>route.fulfill({json:{
+      decision:item,amounts:cells,batch_amounts:cells
+    }}));
+  }
   await page.route(origin+'/api/committee-decisions/31',route=>route.fulfill({json:{decision,amounts,batch_amounts}}));
   await page.route(origin+'/api/committee-decisions/32',route=>route.fulfill({json:{decision:second,amounts:batch_amounts.slice(1),batch_amounts}}));
   await page.route(origin+'/api/committee-decisions/33',route=>route.fulfill({json:{decision:full,amounts:original}}));
@@ -562,6 +570,11 @@ async function checkEarlyReceipts(page,state){
     assert.deepEqual(await grid.locator('.group-row .sticky-name').allTextContents(),['享界总计']);
     assert.deepEqual(await grid.locator('.total-row .number').allTextContents(),
       ['400',...Array(7).fill('—'),'0','—','—','—','400']);
+    for(const {id} of byModel){
+      await page.locator(`[data-committee-decision="${id}"]`).click();
+      await page.locator('.committee-decision-detail h2').filter({hasText:'#'+id}).waitFor();
+      assert.equal(await grid.innerText(),combined);
+    }
   }
 }
 
