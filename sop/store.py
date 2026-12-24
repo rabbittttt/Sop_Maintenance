@@ -1571,8 +1571,9 @@ class SOPStore:
             zero = self._matching_zero(month, configured)
             now = self.clock()
             cutoffs = [cutoff_for(zero - timedelta(weeks=week)) for week in range(13, -1, -1)]
-            history = matching_history(self, products, [stamp(t) for t in cutoffs if t <= now])
-            return self._matching_result(month, products[month], zero, amounts, history, now)
+            history, decisions = matching_history(self, products, [stamp(t) for t in cutoffs if t <= now])
+            result = self._matching_result(month, products[month], zero, amounts, history, now)
+            return {**result, "decisions": decisions}
 
     def annual_matching(self, year, brand="", model=""):
         """Use one ledger read and one committee timeline for all models and months."""
@@ -1589,7 +1590,7 @@ class SOPStore:
             days = [start + timedelta(days=d) for d in range(0, (max(zeros) - start).days + 1, 7)]
             now = self.clock()
             cutoffs = [stamp(cutoff_for(day)) for day in days if cutoff_for(day) <= now]
-            history = matching_history(self, products, cutoffs)
+            history, decisions = matching_history(self, products, cutoffs)
 
         # Each subtotal uses the models applicable in that month, never a mean of model scores.
         groups = defaultdict(lambda: defaultdict(list))
@@ -1630,4 +1631,4 @@ class SOPStore:
             weeks.append({"business_date": day.isoformat(), "plans": [item[0] for item in totals],
                           "decision_ids": [item[1] for item in totals]})
         return {"year": year, "months": months, "zero_weeks": [d.isoformat() for d in zeros],
-                "rows": rows, "weeks": weeks}
+                "rows": rows, "weeks": weeks, "decisions": decisions}

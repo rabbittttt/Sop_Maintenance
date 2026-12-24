@@ -439,8 +439,8 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
 #receipt-form { --match-first: 204px; --match-total: 0px; }
 .entry-range { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-right: auto; }
 .entry-range :is(input,select) { min-width: 0; }
-#receipt-start { width: 148px; }
-#receipt-end { white-space: nowrap; }
+#receipt-start, #receipt-end { width: 148px; }
+#receipt-through { white-space: nowrap; }
 .entry-fields {
   display: flex; gap: 10px 14px; align-items: end; flex-wrap: wrap;
   padding: 12px 14px; border-bottom: 1px solid var(--border);
@@ -464,9 +464,11 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   #receipt-form .entry-tabs, #receipt-form .toolbar { display: flex; width: 100%; }
   #receipt-form .entry-tabs button, #receipt-form .toolbar button { flex: 1; min-width: 0; padding-inline: 2px; min-height: 40px; }
   .entry-range { width: 100%; gap: 4px 8px; }
-  .entry-range .field { flex: 1; flex-direction: column; align-items: stretch; gap: 4px; }
-  .entry-range select, #receipt-start { width: 100%; max-width: none; padding-inline: 6px; }
-  #receipt-end { flex: 1 0 100%; justify-content: end; }
+  .entry-range .field { flex: 1 1 45%; flex-direction: column; align-items: stretch; gap: 4px; }
+  .entry-range select, #receipt-start, #receipt-end { width: 100%; max-width: none; padding-inline: 6px; }
+  .entry-range .field:has(#receipt-level) { order: -2; flex-basis: 65%; }
+  #receipt-reset-end { order: -1; align-self: end; min-height: var(--control-height); }
+  #receipt-through { flex: 1 0 100%; justify-content: end; }
   .entry-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; padding: 10px; }
   .entry-fields :is(input,select) { padding-inline: 6px; }
   .entry-table tbody .match-first { padding-inline: 6px; }

@@ -1585,7 +1585,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   const initialKind=(month || matchMetric==='actuals')?'receipt':'committee';
   month ||= defaultReceiptMonth();
   const request=++activeRequest;
-  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=rolling-entry-1');
+  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=plan-end-1');
   if(request!==activeRequest||page!=='matching'||!access.canWrite)return;
   const catalog=new Map();
   for(const p of allProducts()){

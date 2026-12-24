@@ -69,7 +69,7 @@ export async function legacyMatching({year,brand,model}, state, helpers) {
     return {month,amounts,products,events:[]};
   });
   const rows = matchingGroups(periods.flatMap(p=>p.products),compareBrands);
-  const report = {year,months,zero_weeks:zeros.map(isoDate),rows,weeks};
+  const report = {year,months,zero_weeks:zeros.map(isoDate),rows,weeks,decisions:{}};
   if (!rows.length) return report;
 
   // One read per relevant decision, independent of the number of models.
@@ -84,6 +84,7 @@ export async function legacyMatching({year,brand,model}, state, helpers) {
     const details = await Promise.all(batch.map(d=>api('/api/committee-decisions/'+encodeURIComponent(d.id))));
     details.forEach(({amounts,products},j)=>{
       const decision = batch[j];
+      report.decisions[decision.id] = decision;
       for (const amount of amounts) {
         const period = periods[months.indexOf(amount.month)];
         if (!period || !period.products.length) continue;

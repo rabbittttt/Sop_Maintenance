@@ -135,7 +135,9 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
           <option value="annual">${esc(year)}年全年</option><option value="rolling">M+6</option>
         </select></label>
         <label class="field inline-field"><span id="receipt-start-label">计划起月</span><input id="receipt-start" type="month" min="1900-01" max="2199-06" required></label>
-        <output class="sheet-meta" id="receipt-end" for="receipt-start receipt-level"></output>
+        <label class="field inline-field" data-for="committee">计划止月<input id="receipt-end" type="month" max="2199-12" required></label>
+        <button type="button" class="text-button" id="receipt-reset-end" hidden>恢复默认</button>
+        <output class="sheet-meta" id="receipt-through" for="receipt-start"></output>
       </div>
       <div class="toolbar">
         <button type="button" class="button small" id="receipt-template">${icon('export')}下载模板</button>
@@ -164,9 +166,10 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
   const error=form.querySelector('#form-error'), grid=el('grid'), preview=el('preview'), file=el('file');
   const tabs=[...form.querySelectorAll('[data-kind]')];
   const range=el('range'), start=el('start'), period=el('period'), level=el('level');
+  const end=el('end'), resetEnd=el('reset-end'), through=el('through');
   const useStart=()=>kind==='committee' || range.value==='rolling';
   const chosenStarts={};
-  let months=[], suggestedPeriod='';
+  let months=[], suggestedPeriod='', customEnd=null;
   let imported=null, reading=false, busy=false, lastRequest='', token='', selectedInput=null;
   const current=initial && record(initial.key,month);
   const edits=new Map();
@@ -186,6 +189,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     range.disabled=keepRange || kind!=='receipt';
     level.disabled=kind!=='committee' || (keepRange && !!level.value);
     start.disabled=keepRange || !useStart();
+    end.disabled=resetEnd.disabled=kind!=='committee' || locked || !!file.files.length;
     const invalid=grid.querySelector('[aria-invalid="true"]');
     el('count').textContent=reading?'正在读取文件…':`待保存 ${count} 条`;
     tabs.forEach(b=>{
@@ -200,6 +204,10 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     form.inert=busy;
   }
 
+  function defaultEnd() {
+    return start.value && start.validity.valid ? shift(start.value,entryMonthCount(start.value,Number(level.value))-1) : '';
+  }
+
   function renderGrid() {
     for(const field of form.querySelectorAll('[data-for]')) {
       field.hidden=field.dataset.for!==kind;
@@ -208,21 +216,25 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     start.closest('label').hidden=!useStart();
     el('start-label').textContent=kind==='committee'?'计划起月':'入库起月';
     start.value=chosenStarts[kind] ?? ((kind==='committee' && period.value) || month);
-    const end=el('end');
-    end.hidden=!useStart();
+    through.hidden=kind!=='receipt' || !useStart();
+    resetEnd.hidden=kind!=='committee' || customEnd==null;
+    end.min=start.value;
+    end.value=customEnd ?? defaultEnd();
     grid.scrollLeft=0;
-    if (useStart() && (!start.value || start.value<start.min || start.value>start.max)) {
+    const invalidStart=useStart() && (!start.value || !start.validity.valid);
+    if (invalidStart || (kind==='committee' && (!end.value || !end.validity.valid))) {
       months=[];
       grid.replaceChildren();
-      end.textContent='';
+      through.textContent='';
       selectedInput=null;
-      error.textContent='请选择有效的补录起月';
+      error.textContent=invalidStart?'请选择有效的补录起月':
+        end.validity.rangeUnderflow?'计划止月不能早于计划起月':'请选择有效的计划止月';
       sync();
       return;
     }
-    const tier=kind==='committee'?Number(level.value):0;
-    months=useStart()?Array.from({length:entryMonthCount(start.value,tier)},(_,i)=>shift(start.value,i)):yearMonths(year);
-    end.textContent=`至 ${months.at(-1).replace('-','.')}${tier===3?'（M+6）':''}`;
+    const count=kind==='committee'?end.valueAsNumber-start.valueAsNumber+1:7;
+    months=useStart()?Array.from({length:count},(_,i)=>shift(start.value,i)):yearMonths(year);
+    through.textContent=through.hidden?'':`至 ${months.at(-1).replace('-','.')}`;
     grid.innerHTML=`<table class="match-table entry-table" style="--entry-months:${months.length}" aria-label="${metrics[kind]}补录">
       <thead><tr><th scope="col" class="match-first">品牌 / 车型</th>
       ${months.map(m=>`<th scope="col"${useStart() && m===start.value?' class="is-current"':''}>${m.replace('-','.')}</th>`).join('')}</tr></thead>
@@ -288,8 +300,15 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
   };
   range.onchange=renderGrid;
   start.oninput=()=>{chosenStarts[kind]=start.value;renderGrid();};
-  level.onchange=()=>{
-    // A first level selection can extend the seven visible months after a paste.
+  function changeRange(nextEnd) {
+    // The start is fixed while editing. Never drop a filled month, including an explicit zero.
+    const last=nextEnd ?? defaultEnd();
+    if (edits.size && (!last || last>end.max || [...edits.values()].some(row=>row.month>last))) {
+      end.value=months.at(-1);
+      error.textContent='计划止月超出有效范围或会移除已填数量，请核对后再调整';
+      return;
+    }
+    customEnd=nextEnd;
     const draft=[...edits.keys()];
     if (draft.length) chosenStarts.committee=start.value;
     edits.clear();
@@ -300,7 +319,10 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
       update(input);
     }
     if (draft.length) checkEdits();
-  };
+  }
+  level.onchange=()=>changeRange(customEnd);
+  end.oninput=()=>changeRange(end.value);
+  resetEnd.onclick=()=>changeRange(null);
   function followPeriod() {
     if (chosenStarts.committee==null && !start.disabled) renderGrid();
   }
@@ -377,6 +399,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     }else{
       body.kind='committee';
       body.plan_start=months[0];
+      body.plan_end=months.at(-1);
       body.committee={level:Number(level.value),meeting_date:el('day').value,
         period:period.value,meeting_no:Number(el('number').value)};
       const fingerprint=JSON.stringify(body);

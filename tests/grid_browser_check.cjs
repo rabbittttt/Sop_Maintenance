@@ -56,7 +56,11 @@ function fixture(mode='detail') {
 function matchingFixture(params) {
   const year=params.get('year');
   const sunday=i=>new Date(Date.UTC(2025,9,5+7*i)).toISOString().slice(0,10);
-  if(!year) return {score:95,actual:95,actual_status:'settled',complete_weeks:14,
+  const decisions={
+    7:{level:2,period:'2025-09',meeting_no:2,meeting_date:'2025-09-30',recorded_at:'2025-11-09T12:00:00+08:00'},
+    8:{level:3,period:'2025-10',meeting_no:1,meeting_date:null,recorded_at:'2025-10-08T10:00:00+08:00'}
+  };
+  if(!year) return {score:95,actual:95,actual_status:'settled',complete_weeks:14,decisions,
     rows:Array.from({length:14},(_,i)=>({week:13-i,business_date:sunday(i+(params.get('month')==='2026-01'?0:4)),decision_ids:[7],
       plan:100,actual:95,match:95,status:'complete',weight:1/14,contribution:95/14}))};
   const months=Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0'));
@@ -70,7 +74,8 @@ function matchingFixture(params) {
   const zero_weeks=months.map((_,i)=>sunday(13+Math.round(i*4.35)));
   const weeks=Array.from({length:62},(_,i)=>({business_date:sunday(i),plans:[100,100,...Array(10).fill(null)],
     decision_ids:months.map((_,j)=>j<2?[7]:[])}));
-  return {year,months,rows,zero_weeks,weeks};
+  weeks[1].decision_ids[1]=[7,8];
+  return {year,months,rows,zero_weeks,weeks,decisions};
 }
 
 async function checkCommitteeComparison(page,state) {
@@ -338,7 +343,15 @@ async function checkAnnualMatching(page) {
     assert.deepEqual(weeklyLayout,{gap:0,scrollable:true},'Weekly report fits the viewport at '+width+'px');
     assert.equal(await weeks.locator('tbody .match-second').first().innerText(),'2025/09/29');
     assert.equal(await weeks.locator('td.match-window').count(),12*14);
-    assert.equal(await weeks.locator('tr').nth(1).locator('[data-match-decision="7"]').count(),1);
+    const firstWeek=weeks.locator('tbody tr').first(), secondWeek=weeks.locator('tbody tr').nth(1);
+    const label='2025/09/30 · 二级计委 第2次';
+    assert.equal(await firstWeek.locator('[data-match-decision="7"]').innerText(),label+' #7');
+    assert.ok((await firstWeek.locator('td').first().getAttribute('title')).includes(label));
+    assert.equal(await secondWeek.locator('[data-match-decision]').count(),2);
+    const fallback=secondWeek.locator('[data-match-decision="8"]');
+    assert.match(await fallback.innerText(),/2025\/10\/08 录入 · 三级计委 第1次/);
+    assert.match(await fallback.getAttribute('title'),/决议日待补/);
+    assert.ok(await secondWeek.locator('.match-sources').evaluate(cell=>cell.scrollWidth<=cell.clientWidth));
     await page.locator('[data-match-metric="scores"]').click();
     assert.equal(await weeks.count(),0);
     assert.equal(await toggle.getAttribute('aria-expanded'),'false');
@@ -359,7 +372,7 @@ async function checkAnnualMatching(page) {
     await page.getByRole('button',{name:'上一年'}).click();
     await weeks.waitFor();
     if(width===390)await page.keyboard.press('Escape');
-    if(width===1440)assert.match(await download('[data-action="export-match-year"]'),/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29/);
+    if(width===1440)assert.match(await download('[data-action="export-match-year"]'),/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29.*2025\/09\/30 · 二级计委 第2次/);
     await page.locator('[data-match-metric="scores"]').click();
     for(const [kind,model] of [['brand',''],['model','S9 2026款']]) {
       const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
@@ -369,8 +382,9 @@ async function checkAnnualMatching(page) {
       assert.equal(await page.locator('.match-chart .match-bar-slot').count(),14);
       assert.equal(await page.locator('.match-chart .match-actual-line').count(),1);
       assert.equal(await page.locator('.match-detail tbody tr').count(),14);
+      assert.equal(await page.locator('.match-detail [data-match-decision]').first().innerText(),label+' #7');
       if(model) {
-        if(width===1440)assert.match(await download('[data-action="export-match"]'),/计委结论编号[\s\S]+实际入库量/);
+        if(width===1440)assert.match(await download('[data-action="export-match"]'),/计委结论编号.*实际入库量[\s\S]+2025\/09\/30 · 二级计委 第2次/);
         await page.locator('dialog [data-action="edit-receipts"]').click();
         await page.locator('#receipt-grid input:focus').waitFor();
         assert.equal(await page.locator('#receipt-grid input:focus').getAttribute('aria-label'),'享界 · S9 2026款 2026-02 实际入库量');
@@ -416,7 +430,9 @@ async function checkHistoryEntry(page,state) {
   assert.deepEqual(await page.locator('#receipt-form [data-kind]').allTextContents(),['计委决策量','实际入库量']);
   assert.equal(await page.locator('#receipt-date,#receipt-label').count(),0);
   assert.equal(await page.locator('#receipt-level').inputValue(),'');
-  const start=page.locator('#receipt-start'), level=page.locator('#receipt-level');
+  const start=page.locator('#receipt-start'), end=page.locator('#receipt-end'), level=page.locator('#receipt-level');
+  const reset=page.locator('#receipt-reset-end');
+  assert.ok(await end.isEnabled());
   const columns=()=>page.locator('#receipt-grid thead th:not(.match-first)').allTextContents();
   await start.fill('2025-10');
   const first=page.locator('#receipt-grid input').first();
@@ -435,11 +451,18 @@ async function checkHistoryEntry(page,state) {
   await level.selectOption('1');
   assert.equal((await columns()).at(-1),'2026.12');
   assert.equal(await start.isDisabled(),true);
+  await end.fill('2025-11');
+  assert.match(await page.locator('#form-error').innerText(),/已填数量/);
+  assert.equal(await end.inputValue(),'2026-12');
+  await end.fill('2025-12');
+  assert.deepEqual(await columns(),['2025.10','2025.11','2025.12']);
+  assert.equal(await page.locator('#receipt-grid input.changed').count(),4);
   await page.locator('#receipt-day').fill('2026-01-10');
   await page.locator('#receipt-save').click();
   await page.locator('.match-scores').waitFor();
   assert.equal(posts[1].kind,'committee');
   assert.equal(posts[1].plan_start,'2025-10');
+  assert.equal(posts[1].plan_end,'2025-12');
   assert.deepEqual(posts[1].changes.map(c=>c.month),['2025-10','2025-12','2025-10','2025-11']);
   assert.deepEqual(posts[1].committee,{level:1,meeting_date:'2026-01-10',period:'2026-01',meeting_no:1});
   assert.ok(!('business_date' in posts[1]) && !('label' in posts[1]));
@@ -460,23 +483,36 @@ async function checkHistoryEntry(page,state) {
   await level.selectOption('3');
   await page.setViewportSize({width:390,height:812});
   assert.deepEqual(await columns(),expectedMonths.slice(0,7).map(m=>m.replace('-','.')));
+  assert.equal(await end.inputValue(),'2026-03');
+  await end.fill('2025-08');
+  assert.equal(await page.locator('#receipt-template').isDisabled(),true);
+  assert.equal(await page.locator('#receipt-import').isDisabled(),true);
+  await end.fill('2025-09');
+  assert.deepEqual(await columns(),['2025.09']);
+  await end.fill('2027-01');
+  assert.ok(await end.evaluate(el=>el.clientWidth>120));
+  assert.equal((await columns()).at(-1),'2027.01');
+  await reset.click();
+  assert.equal(await end.inputValue(),'2026-03');
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.setViewportSize({width:1440,height:900});
+  await end.fill('2027-01');
   await level.selectOption('2');
+  assert.equal(await end.inputValue(),'2027-01');
   const [template]=await Promise.all([page.waitForEvent('download'),page.locator('#receipt-template').click()]);
-  assert.equal(template.suggestedFilename(),'计委决策量补录模板_二级计委_2025-09至2026-12.xlsx');
+  assert.equal(template.suggestedFilename(),'计委决策量补录模板_二级计委_2025-09至2027-01.xlsx');
   const bytes=await fs.readFile(await template.path());
   const filled=await page.evaluate(data=>{
     const book=XLSX.read(new Uint8Array(data),{type:'array'}), sheet=book.Sheets[book.SheetNames[0]];
     const headers=XLSX.utils.sheet_to_json(sheet,{header:1})[0].slice(4);
     XLSX.utils.sheet_add_aoa(sheet,[[0,null,null,null,123]],{origin:'E2'});
-    XLSX.utils.sheet_add_aoa(sheet,[[45]],{origin:'T3'});
+    XLSX.utils.sheet_add_aoa(sheet,[[45]],{origin:'U3'});
     return {headers,file:XLSX.write(book,{bookType:'xlsx',type:'base64'})};
   },Array.from(bytes));
-  assert.deepEqual(filled.headers,expectedMonths);
+  assert.deepEqual(filled.headers,[...expectedMonths,'2027-01']);
   await page.locator('#receipt-file').setInputFiles({name:'test.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from(filled.file,'base64')});
   await page.locator('#receipt-preview tbody tr').first().waitFor();
-  assert.ok(await start.isDisabled() && await level.isDisabled());
+  assert.ok(await start.isDisabled() && await end.isDisabled() && await level.isDisabled());
   assert.equal(await page.locator('#receipt-preview tbody tr').count(),3);
   assert.equal(posts.length,2,'Preview must not save');
   await page.locator('#receipt-save').click();
@@ -485,10 +521,12 @@ async function checkHistoryEntry(page,state) {
   assert.equal(posts[2].generation_signature,'test-generation');
   assert.equal(posts[2].base_revision,12);
   assert.equal(posts[2].plan_start,'2025-09');
+  assert.equal(posts[2].plan_end,'2027-01');
   assert.deepEqual(posts[2].committee,{level:2,meeting_date:'2025-11-09',period:'2025-10',meeting_no:1});
-  assert.deepEqual(posts[2].changes.map(c=>[c.month,c.quantity]),[['2025-09',0],['2026-01',123],['2026-12',45]]);
+  assert.deepEqual(posts[2].changes.map(c=>[c.month,c.quantity]),[['2025-09',0],['2026-01',123],['2027-01',45]]);
   await open();
   await page.locator('#receipt-range').selectOption('rolling');
+  assert.equal(await end.isVisible(),false);
   await start.fill('2025-10');
   assert.equal((await columns()).at(-1),'2026.04');
   assert.equal(await page.locator('#receipt-grid input[data-row="0"][data-col="4"]').inputValue(),'95');
@@ -514,7 +552,8 @@ async function checkLegacyMatching(page,state) {
   const month='2026-01', brand='智界', model='R7 2026款', model_key=brand+'|'+model;
   state.receipt_actuals=[{month,model_key,quantity:95,status:'settled',revision:1},
     {month:'2026-02',model_key,quantity:0,status:'settled',revision:1}];
-  const decision={id:7,recorded_at:'2025-11-09T12:00:00+08:00',meeting_date:'2025-10-05',start_month:month,end_month:'2026-03'};
+  const decision={id:7,level:2,period:'2025-10',meeting_no:1,recorded_at:'2025-11-09T12:00:00+08:00',
+    meeting_date:'2025-10-05',start_month:month,end_month:'2026-03'};
   let denied=false, reads=0;
   await page.route(origin+'/api/matching**',route=>{
     if(!new URL(route.request().url()).searchParams.has('year'))return route.fallback();
@@ -541,6 +580,7 @@ async function checkLegacyMatching(page,state) {
   assert.equal(await page.locator('.match-total .match-sum').innerText(),'47.5%');
   await page.locator('[data-match-metric="weeks"]').click();
   assert.equal(await page.locator('.match-weeks tbody tr').first().locator('td').first().innerText(),'100');
+  assert.match(await page.locator('.match-weeks [data-match-decision]').first().innerText(),/2025\/10\/05 · 二级计委/);
   await page.locator('[data-match-metric="scores"]').click();
   const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
   await page.locator('.match-model [data-month="2026-01"]').click();

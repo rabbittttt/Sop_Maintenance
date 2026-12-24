@@ -120,7 +120,7 @@ function bindMatchReport(host,report) {
     } else if (matchBrand != null) {
       if (!collapsed.delete(matchBrand)) collapsed.add(matchBrand);
       syncGroups();
-    } else if (matchRow != null && !btn.dataset.action) openMatchDetail(report.rows[matchRow],month);
+    } else if (matchRow != null && !btn.dataset.action) openMatchDetail(report.rows[matchRow],month,report.decisions);
   };
   redraw();
 }
@@ -129,25 +129,44 @@ function matchWeekSources(row) {
   return [...new Set(row.decision_ids.flat())].sort((a,b)=>a-b);
 }
 
+function matchDecisionLabel(id,decisions) {
+  const item=decisions?.[id];
+  if (!item) return {label:'计委结论',detail:`计委结论 #${id}`};
+  const day=item.meeting_date || item.recorded_at?.slice(0,10);
+  const date=day ? day.replaceAll('-','/')+(item.meeting_date?'':' 录入') : '决议日待补';
+  const name=committeeLevels[item.level] || '计委';
+  const label=`${date} · ${name} 第${item.meeting_no??1}次`;
+  const detail=[label,item.period && item.period+' 期',!item.meeting_date && day && '决议日待补',`#${id}`].filter(Boolean).join(' · ');
+  return {label,detail};
+}
+
+function matchDecisionLinks(ids,decisions) {
+  return ids.map(id=>{
+    const {label,detail}=matchDecisionLabel(id,decisions);
+    return `<button type="button" class="text-button" data-match-decision="${esc(id)}" title="${esc(detail)}"
+      aria-label="${esc(detail)}">${esc(label)} <span>#${esc(id)}</span></button>`;
+  }).join('') || '—';
+}
+
+function matchDecisionText(ids,decisions) {
+  return ids.map(id=>matchDecisionLabel(id,decisions).detail).join('、');
+}
+
 function matchWeekTable(report) {
-  const {months,weeks,zero_weeks} = report;
+  const {months,weeks,zero_weeks,decisions} = report;
   const body = weeks.map(week=>{
     const day = week.business_date;
     const cells = week.plans.map((value,i)=>{
       const distance = (Date.parse(zero_weeks[i]) - Date.parse(day)) / (7*86400000);
       const scored = distance >= 0 && distance <= 13;
-      const title = [months[i], scored ? 'W'+distance : '', ...week.decision_ids[i].map(id=>'结论 #'+id)].filter(Boolean).join(' · ');
+      const title = [months[i], scored ? 'W'+distance : '', matchDecisionText(week.decision_ids[i],decisions)].filter(Boolean).join(' · ');
       return `<td class="${scored ? 'match-window' : ''}${value == null ? ' match-empty' : ''}" title="${esc(title)}">${fmt(value)}</td>`;
     }).join('');
-    const sources = matchWeekSources(week).map(matchDecisionButton).join(' ');
+    const sources = matchDecisionLinks(matchWeekSources(week),decisions);
     return `<tr><th scope="row" class="match-first match-second" title="截至 ${day} 24:00">${matchMonday(day)}</th>
-      ${cells}<td class="match-sum">${fmt(matchQuantityTotal(week.plans))}</td><td class="match-sources">${sources || '—'}</td></tr>`;
+      ${cells}<td class="match-sum">${fmt(matchQuantityTotal(week.plans))}</td><td class="match-sources">${sources}</td></tr>`;
   }).join('');
   return `<table class="match-table match-weeks" aria-label="${matchYear}年周度计委确认量（辆）">${matchHeader(months,true)}<tbody>${body}</tbody></table>`;
-}
-
-function matchDecisionButton(id) {
-  return `<button type="button" class="text-button" data-match-decision="${esc(id)}" aria-label="计委结论 #${esc(id)}">#${esc(id)}</button>`;
 }
 
 function exportMatchingYear(report) {
@@ -155,24 +174,31 @@ function exportMatchingYear(report) {
   exportCSV(`计划匹配率_${matchYear}.csv`,['品牌','产品',...months,'合计（平均匹配率）'],[
     ...rows.map(row=>[row.brand,matchRowLabel(row),...[...row.scores,matchAverage(row.scores)].map(v=>v == null ? '' : pct(v))]),
     [],['产品','WEEK',...months,'合计','计委结论'],
-    ...weeks.map(week=>[matchScopeLabel(),matchMonday(week.business_date),...week.plans,matchQuantityTotal(week.plans),matchWeekSources(week).join('、')]),
+    ...weeks.map(week=>[matchScopeLabel(),matchMonday(week.business_date),...week.plans,matchQuantityTotal(week.plans),matchDecisionText(matchWeekSources(week),report.decisions)]),
     [],['品牌','车型',...months,'累计入库（辆）'],
     ...rows.map(row=>[row.brand,matchRowLabel(row),...row.actuals,matchQuantityTotal(row.actuals)])
   ]);
 }
 
 async function readMatchingYear(scope, request) {
+  let report;
   try {
-    return await api('/api/matching?'+new URLSearchParams(scope));
+    report = await api('/api/matching?'+new URLSearchParams(scope));
   } catch (error) {
     // The pre-annual handler validates the absent month even for a year request.
     // Authentication, connectivity and other validation errors must still surface.
     if (error.status !== 400 || error.data?.error !== '月份格式必须为 YYYY-MM。') throw error;
     const isCurrent = ()=>request === activeRequest && page === 'matching';
     if (!isCurrent()) return;
-    const {legacyMatching} = await import('./matching-legacy.mjs?v=1');
+    const {legacyMatching} = await import('./matching-legacy.mjs?v=meeting-labels-1');
     return legacyMatching(scope,state,{api,yearMonths,modelGroupKey,productApplies,compareBrands,isCurrent});
   }
+  // Older annual responses only carry IDs. Read their meeting list once for the whole report.
+  if (!report.decisions && report.weeks.some(week=>week.decision_ids.some(ids=>ids.length))) {
+    const {items}=await api('/api/committee-decisions');
+    report.decisions=Object.fromEntries(items.map(item=>[item.id,item]));
+  }
+  return report;
 }
 
 async function matchingPage() {
@@ -236,7 +262,7 @@ function matchChart({rows,actual}) {
     <div class="match-plot">${bars}${line}</div></div>`;
 }
 
-async function openMatchDetail(row,month) {
+async function openMatchDetail(row,month,annualDecisions) {
   const request = ++activeRequest;
   const scope = {brand:row.brand || brand,model:row.model || model};
   const params = new URLSearchParams({month,...scope});
@@ -252,6 +278,7 @@ async function openMatchDetail(row,month) {
   const receiptAttrs = `data-month="${month}" data-brand="${esc(scope.brand)}" data-model="${esc(scope.model)}"`;
   const cutoff = d.zero_week || d.rows.find(r=>r.week===0)?.business_date;
   const missing = d.rows.filter(r=>r.status==='missing_decision').length;
+  const decisions=d.decisions ?? annualDecisions;
   openDialog(`<div class="match-detail"><h2>${esc(title)} · ${shortMonth(month)} <span>匹配率 ${pct(d.score)}</span></h2>
     <div class="match-detail-info sheet-meta">
       <span class="match-key">计委确认量（辆） <strong>${d.complete_weeks} / 14 周</strong></span>
@@ -266,9 +293,9 @@ async function openMatchDetail(row,month) {
       <tbody>${d.rows.map(r=>`<tr><td>W${r.week}</td><td class="number">${fmt(r.plan)}</td>
         <td class="number">${fmt(r.actual)}</td><td class="number">${pct(r.match)}</td>
         <td class="number">${fmt(r.weight*100)}%</td><td class="number">${r.contribution==null?'—':r.contribution.toFixed(2)}</td>
-        <td>${r.business_date}</td><td>${r.decision_ids.map(matchDecisionButton).join(' ') || '—'}</td><td>${esc(statusText(r.status))}</td></tr>`).join('')}</tbody></table></div>
+        <td>${r.business_date}</td><td class="match-sources">${matchDecisionLinks(r.decision_ids,decisions)}</td><td>${esc(statusText(r.status))}</td></tr>`).join('')}</tbody></table></div>
     <div class="dialog-actions">${button('导出考核明细','export-match')}${button('维护入库实绩','edit-receipts','primary',receiptAttrs)}</div></div>`);
   $('[data-action="export-match"]').onclick = ()=>exportCSV(`匹配率_${title}_${month}.csv`,
-    ['提前周次','业务日期','计委结论编号','计委确认量','实际入库量','匹配率%','权重','贡献百分点','状态'],
-    d.rows.map(r=>[r.week,r.business_date,r.decision_ids.join('、'),r.plan,r.actual,r.match,r.weight,r.contribution,statusText(r.status)]));
+    ['提前周次','业务日期','计委结论编号','计委确认量','实际入库量','匹配率%','权重','贡献百分点','状态','计委结论'],
+    d.rows.map(r=>[r.week,r.business_date,r.decision_ids.join('、'),r.plan,r.actual,r.match,r.weight,r.contribution,statusText(r.status),matchDecisionText(r.decision_ids,decisions)]));
 }

@@ -392,6 +392,11 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual([r["kind"] for r in report["rows"]], ["model", "brand", "total"])
         self.assertEqual(report["rows"][-1]["scores"], [None] * 12)
         monthly = self.store.matching(self.next_target, model="R7 2026款")
+        self.assertEqual(report["decisions"], monthly["decisions"])
+        self.assertEqual(set(report["decisions"]), {str(initial["id"]), str(revised["id"])})
+        info = report["decisions"][str(initial["id"])]
+        self.assertIsNone(info["meeting_date"])
+        self.assertEqual(info["recorded_at"], initial["recorded_at"])
         self.assertEqual(report["weeks"][0]["business_date"], monthly["rows"][0]["business_date"])
         self.assertEqual(report["zero_weeks"][0], monthly["zero_week"])
         weeks = {r["business_date"]: r for r in report["weeks"]}
@@ -423,6 +428,11 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual(detail["decision"]["owner"], decision["owner"])
         self.assertEqual(weeks()[-1]["plan"], 100)
         self.assertIsNone(weeks()[-2]["plan"])
+        scope = dict(brand="智界", model="R7 2026款")
+        for report in (self.store.matching(month, **scope), self.store.annual_matching("2026", **scope)):
+            self.assertEqual(report["decisions"][str(decision["id"])], {
+                "level": 2, "period": decision["period"], "meeting_no": 1,
+                "meeting_date": "2026-10-04", "recorded_at": decision["recorded_at"]})
         self.assertEqual(save_meeting_date(self.store, patch), detail)
         with self.assertRaises(ConflictError):
             save_meeting_date(self.store, {**patch, "meeting_date":"2026-09-27"})
@@ -437,6 +447,7 @@ class CommitteeDecisionsTest(unittest.TestCase):
                                     "date_revision":detail["decision"]["date_revision"]})
         self.assertEqual(updated["amounts"], detail["amounts"])
         self.assertEqual(weeks()[-1]["decision_ids"], [other["id"]])
+        self.assertEqual(set(self.store.matching(month, **scope)["decisions"]), {str(other["id"])})
 
     def test_receipt_import_and_sop_receipt_share_model_month(self):
         self.now = datetime(2027, 1, 1, tzinfo=TZ)

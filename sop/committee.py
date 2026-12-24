@@ -236,7 +236,7 @@ def capture(store, request, before, sales, owner, recorded_at, *, operation_id, 
 def matching_history(store, products_by_month, cutoffs):
     """Resolve each model/month once per elapsed Sunday, including backfilled dates."""
     if not cutoffs:
-        return {}
+        return {}, {}
     keys_by_id = {month: {p["id"]: _model_key(p) for p in products}
                   for month, products in products_by_month.items()}
     keys = {month: set(mapping.values()) for month, mapping in keys_by_id.items()}
@@ -249,14 +249,15 @@ def matching_history(store, products_by_month, cutoffs):
 
     latest = {month: {} for month in products_by_month}
     history = iter(store.db.execute("""
-        SELECT d.id, t.effective_day, a.month, a.model_key, a.sop FROM valid_committee_amounts a
+        SELECT d.id, d.period, d.level, d.meeting_no, d.recorded_at, t.meeting_date,
+               t.effective_day, a.month, a.model_key, a.sop FROM valid_committee_amounts a
         JOIN committee_decisions d ON d.id=a.decision_id
         JOIN committee_dates t ON t.id=d.id
         WHERE a.month BETWEEN ? AND ? AND t.effective_day < ?
         ORDER BY t.effective_day, d.recorded_at, d.id
     """, (min(products_by_month), max(products_by_month), cutoffs[-1][:10])))
     row = next(history, None)
-    weeks = {}
+    weeks, meetings = {}, {}
     for cutoff in cutoffs:
         while row and row["effective_day"] < cutoff[:10]:
             month, key = row["month"], row["model_key"]
@@ -268,9 +269,14 @@ def matching_history(store, products_by_month, cutoffs):
                 key = renamed.pop() if len(renamed) == 1 else None
             if key in keys.get(month, ()):
                 latest[month][key] = (row["sop"], row["id"])
+                if row["id"] not in meetings:
+                    meetings[row["id"]] = {field: row[field] for field in
+                                           ("level", "period", "meeting_no", "meeting_date", "recorded_at")}
             row = next(history, None)
         weeks[cutoff] = {month: values.copy() for month, values in latest.items()}
-    return weeks
+    # Keep only meetings used by the report, excluding decisions superseded within a week.
+    used = {did for week in weeks.values() for cells in week.values() for _, did in cells.values()}
+    return weeks, {str(did): meetings[did] for did in sorted(used)}
 
 
 def matching_total(history, cutoff, month, keys):

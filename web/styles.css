@@ -967,7 +967,7 @@ dialog:has(#weekly-maintenance) { width: min(500px, calc(100vw - 24px)); }
 }
 .match-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .match-table {
-  width: max(100%, calc(var(--match-first) + 12 * 74px + var(--match-total) + var(--source-width, 0px)));
+  width: max(100%, calc(var(--match-first) + 12 * var(--match-month, 74px) + var(--match-total) + var(--source-width, 0px)));
   border-spacing: 0; table-layout: fixed; color: var(--text);
   font-size: var(--type-table); line-height: 1.4; font-variant-numeric: tabular-nums;
 }
@@ -1008,12 +1008,17 @@ dialog:has(#weekly-maintenance) { width: min(500px, calc(100vw - 24px)); }
 .match-table .match-score:is(:hover,:focus-visible) {
   background: var(--blue-soft); color: var(--primary-hover); outline: 2px solid var(--primary); outline-offset: -2px;
 }
-.match-weeks { --source-width: 118px; }
+.match-weeks { --match-month: 68px; --source-width: min(228px, 100vw - var(--match-first) - 28px); }
 .match-weeks thead th:last-child { width: var(--source-width); }
 .match-weeks tbody .match-first { text-align: center; font-weight: 500; }
 .match-weeks .match-window { background: var(--blue-soft); }
 .match-weeks tbody .match-sources { text-align: center; padding-block: 1px; }
-.match-weeks .match-sources button { padding: 3px 5px; }
+.match-sources [data-match-decision] {
+  display: block; width: 100%; padding: 3px 2px; text-align: left; white-space: normal;
+  word-break: keep-all; font-variant-numeric: tabular-nums;
+}
+.match-sources [data-match-decision] span { color: var(--muted); font-size: var(--type-note); }
+.match-sources [data-match-decision] + [data-match-decision] { border-top: 1px solid var(--border); }
 
 dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px; }
 .match-detail h2 span { white-space: nowrap; font-size: var(--type-section); color: var(--primary-hover); margin-left: 8px; }
@@ -1041,6 +1046,7 @@ dialog:has(.match-detail) { width: min(1120px,calc(100vw - 24px)); padding: 18px
 }
 .match-detail .table-scroll { max-height: clamp(160px,calc(100dvh - 440px),54dvh); }
 .match-detail .detail-table :is(th,td) { padding: 5px 8px; min-width: auto; white-space: nowrap; }
+.match-detail .detail-table .match-sources { min-width: min(228px, 100vw - 110px); }
 .match-detail .dialog-actions { margin-top: 10px; padding-top: 10px; }
 @media (max-width: 820px) {
   .match-report { --match-first: 120px; --match-total: 90px; }
