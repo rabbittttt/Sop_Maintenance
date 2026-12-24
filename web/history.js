@@ -388,13 +388,13 @@ function openCommitteeComparison(decision,groups,recordIds){
   model.onchange=month.onchange=render;
   render();
 }
-// Monthly cells stay frozen. Only the annual plan subtotal uses earlier receipts.
-function archiveColumns(months,asOf='',source=''){
+// Plan snapshots retain their frozen monthly cells. Committee months follow the annual split.
+function archiveColumns(months,asOf='',source='',committee=false){
   const columns=[];
   let period=[];
   for(const [i,month] of months.entries()){
     const year=month.slice(0,4);
-    columns.push({month});
+    columns.push(committee?{month,actual:month<asOf}:{month});
     period.push(month);
     if(months[i+1]?.slice(0,4)!==year){
       const prior=yearMonths(year).filter(m=>m<asOf);
@@ -408,9 +408,11 @@ function archiveColumns(months,asOf='',source=''){
 }
 function archiveSheet(label,columns,rows,versions=true){
   const yearCount=columns.filter(c=>c.year).length;
-  const headers=columns.map(({month,year,title})=>year
-    ?`<th scope="col" class="annual-total calendar-plan" title="${esc(title)}">${esc(year)}总计</th>`
-    :`<th scope="col">${esc(shortMonth(month))}</th>`).join('');
+  const headers=columns.map(({month,year,title,actual})=>{
+    if(year)return `<th scope="col" class="annual-total calendar-plan" title="${esc(title)}">${esc(year)}总计</th>`;
+    const tag=actual===undefined?'':actual?'实际入库':versions?'版本计划':'计委量';
+    return `<th scope="col"${actual?' class="past-month"':''}>${esc(shortMonth(month))}${tag?`<span class="month-tag">${tag}</span>`:''}</th>`;
+  }).join('');
   return `<div class="annual-sheet archive-sheet"><div class="table-scroll" tabindex="0" aria-label="${esc(label)}">
     <table class="plan-table" style="--plan-month-count:${columns.length-yearCount};--archive-years:${yearCount}"><thead><tr>
     <th scope="col" class="sticky-name">品牌 / 车型${versions?' / 版本':''}</th>
@@ -472,13 +474,18 @@ function archiveYear(column,cells,receipts){
   return {...result,sop:archiveSum([actual,plan]).sop,conflict:plan.conflict,annualTitle:parts.join(' · ')};
 }
 function archiveMetricRows(label,columns,cells,metrics,{committee=false,infoFields=[],rowClass='model-row',modelKey,receipts}={}){
-  const data=columns.map(col=>col.year?archiveYear(col,cells,receipts):cells.get(col.month));
+  const data=columns.map(col=>col.year?archiveYear(col,cells,receipts):
+    col.actual?receipts?.get(col.month):cells.get(col.month));
   // Each group owns its name column, including optional maintenance fields.
   const rows=[...metrics,...infoFields].map(([field,name],i)=>{
     const primary=field==='sop',info=i>=metrics.length;
     const caption=i?'':`<th scope="rowgroup" class="sticky-name" rowspan="0">${label}</th>`;
-    const values=columns.map(({year,period},index)=>{
+    const values=columns.map(({year,period,actual},index)=>{
       const row=data[index],value=row?.[field];
+      if(actual){
+        const title=value==null?'无已结算入库量':row.partial?'仅合计已结算入库量':'已结算实际入库量';
+        return `<td class="number closed-month past-month" title="${title}">${value==null?'<span class="missing">—</span>':fmt(value)}</td>`;
+      }
       const annual=year?' annual-total calendar-plan':'';
       if(info)return `<td class="archive-text${annual}">${esc(value||'')}</td>`;
       if(year||rowClass!=='model-row'){
@@ -548,6 +555,7 @@ function archiveReceipts(columns,modelKeys,summaryModels,aliases={}){
 function committeeReceipts(columns,models,records,coverage,summaryModels,aliases={}){
   // Retired models can be absent even from the original "all" or brand selection.
   // Keep the union of effective scopes, including blank cells for model selections.
+  const reported=new Set([...models.keys()].map(id=>committeeModelInfo(id).brand));
   const all=records.some(r=>r?.scope==='all');
   const brands=new Set(records.flatMap(r=>r?.scope==='brands'?r.brands:[]));
   const current=id=>aliases[id]||id;
@@ -557,7 +565,8 @@ function committeeReceipts(columns,models,records,coverage,summaryModels,aliases
   for(const receipt of modelReceipts.values()){
     const id=receipt.model_key;
     if(ids.has(id)||!prior.has(receipt.month)||confirmedReceipt(receipt)==null)continue;
-    if(all||selected.has(id)||brands.has(committeeModelInfo(id).brand))ids.set(id,id);
+    const {brand}=committeeModelInfo(id);
+    if(reported.has(brand)&&(all||selected.has(id)||brands.has(brand)))ids.set(id,id);
   }
   // The ledger also contains parent totals derived from members outside the meeting.
   const parents={...summaryModels};
@@ -568,46 +577,43 @@ function committeeReceipts(columns,models,records,coverage,summaryModels,aliases
   for(const name of Object.keys(parents))parents[name]=ids.get(current(parents[name]))||parents[name];
   return archiveReceipts(columns,ids.values(),parents,aliases);
 }
-function committeeReceiptSubtotal(columns,groups){
-  const values=columns.map(({year,prior})=>{
-    if(!year)return '<td></td>';
-    const entries=groups.map(({id,cells})=>({id,sop:archiveSum(prior.map(m=>cells.get(m))).sop}))
-      .filter(row=>row.sop!=null);
-    const title=entries.map(({id,sop})=>`${committeeModelName(id)} ${fmt(sop)} 台`).join(' · ');
-    const total=archiveSum(entries).sop;
-    return `<td class="number annual-total calendar-plan" title="${esc(title)}">${total==null?'':fmt(total)}</td>`;
-  }).join('');
-  return `<tbody><tr class="receipt-subtotal metric-plan-row"><th scope="row" class="sticky-name">仅前月入库</th>
-    <td class="sticky-metric"><span class="metric-label">入库量</span></td>${values}</tr></tbody>`;
-}
-function committeeSheets(models,months,{products=[],plans=[],decision,summary_models={},amounts=[],batch_amounts=[]},combined){
-  const ids=combined?[...new Set(batch_amounts.map(row=>row.decision_id))]:[decision.id];
-  const records=ids.map(id=>id===decision.id?decision:committeeHistoryById.get(id));
+function committeeCalendar(decision,records,rows){
   const monthsHeld=new Set(records.map(d=>d?.meeting_date?.slice(0,7)).filter(Boolean));
-  const [held]=monthsHeld;
-  const columns=monthsHeld.size===1?archiveColumns(months,held,'决议月'):archiveColumns(months,decision.period,'按计委期次');
+  const asOf=monthsHeld.size===1?[...monthsHeld][0]:decision.period;
+  // A prior month's frozen SOP may itself be an old receipt correction. It cannot
+  // establish a plan for this meeting or fill a missing settled receipt.
+  const plans=filledCommitteeModels(rows.filter(row=>row.month>=asOf));
+  const models=archiveGroups(plans,row=>row.model_key||modelGroupKey(row));
+  const months=[...new Set([...yearMonths(asOf.slice(0,4)),...plans.map(row=>row.month)])].sort();
+  const columns=archiveColumns(months,asOf,monthsHeld.size===1?'决议月':'按计委期次',true);
+  return {models,months,columns,records};
+}
+function committeeSheets({models,months,columns,records},{products=[],plans=[],decision,summary_models={},amounts=[],batch_amounts=[]},combined){
+  if(!models.size)return '';
   const batchKey=[decision.period,decision.level,decision.meeting_no||1].join('|');
   const receipts=committeeReceipts(columns,models,records,combined?batch_amounts:amounts,summary_models,
     state.committee?.model_aliases?.[batchKey]);
   const items=[...models].map(([id,cells])=>({...committeeModelInfo(id),cells,modelKey:id}));
-  for(const [brand,groups] of receipts.contributions){
-    const extra=groups.filter(({id,cells})=>!models.has(id)&&[...cells.values()].some(row=>row.sop!=null));
-    if(extra.length)items.push({brand,extra});
+  for(const groups of receipts.contributions.values()){
+    for(const {id,cells} of groups){
+      if(!models.has(id)&&[...cells.values()].some(row=>row.sop!=null))
+        items.push({...committeeModelInfo(id),modelKey:id,cells:new Map(),actuals:cells});
+    }
   }
-  if(!items.length)return '';
   const byBrand=archiveBrandTotals(archiveContributions(models,summary_models),months);
   const modelRows=archiveWithTotals(sortedProducts(items),byBrand,months).map(({item,brand,label,cells,rowClass})=>{
-    if(item?.extra)return committeeReceiptSubtotal(columns,item.extra);
-    return archiveMetricRows(item?archiveLabel(item.name):label,columns,item?.cells||cells,[['sop','计委量']],{
-      committee:true,rowClass,modelKey:item?.modelKey,receipts:item?receipts.model(item.modelKey):receipts.aggregate(brand)
+    const actuals=item?item.actuals||receipts.model(item.modelKey):receipts.aggregate(brand);
+    const metric=item?.actuals?'入库量':columns[0].actual?'入库/计委':'计委量';
+    return archiveMetricRows(item?archiveLabel(item.name):label,columns,item?.cells||cells,[['sop',metric]],{
+      committee:true,rowClass,modelKey:item?.modelKey,receipts:actuals
     });
   }).join('');
   const table=archiveSheet('计委车型总量',columns,modelRows,false);
   const versions=archiveGroups(plans,row=>row.product_id);
-  const versionRows=sortedProducts(products).filter(p=>!p.read_only&&!isModelPlan(p)&&
-    months.some(m=>versions.get(p.id)?.get(m)?.sop!=null)).map(p=>
+  const versionRows=sortedProducts(products).filter(p=>!p.read_only&&!isModelPlan(p)&&byBrand.has(p.brand)&&
+    columns.some(c=>c.month&&!c.actual&&versions.get(p.id)?.get(c.month)?.sop!=null)).map(p=>
     archiveMetricRows(archiveLabel(committeeModelName(modelGroupKey(p)),p.version),columns,
-      versions.get(p.id),[['sop','版本计划量']],{committee:true,receipts:receipts.version(p,modelGroupKey(p))})).join('');
+      versions.get(p.id),[['sop',columns[0].actual?'入库/计划':'版本计划量']],{committee:true,receipts:receipts.version(p,modelGroupKey(p))})).join('');
   return table+(versionRows?`<details class="committee-version-detail"><summary>版本明细${combined?' · 记录 #'+esc(decision.id):''}</summary>
     ${archiveSheet('计委版本明细',columns,versionRows)}</details>`:'');
 }
@@ -625,10 +631,8 @@ function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
   const combined=!selectedOnly&&batch.some(row=>row.decision_id!==decision.id);
   const groups=recordIds.size>1||combined?filledCommitteeModels(committeeComparisonRows(batch)):[];
   const canCompare=recordIds.size>1&&groups.length>0;
-  const rows=combined?groups:filledCommitteeModels(amounts);
-  const calendar=rows.length?rows:combined?batch:amounts;
-  const months=[...new Set(calendar.map(row=>row.month))].sort();
-  const models=archiveGroups(rows,row=>row.model_key||modelGroupKey(row));
+  const records=combined?[...recordIds].map(id=>id===decision.id?decision:committeeHistoryById.get(id)):[decision];
+  const calendar=committeeCalendar(decision,records,combined?groups:amounts);
   const conflicts=combined?groups.filter(row=>row.conflict).length:0;
   const selected=`记录 #${esc(decision.id)}${decision.correction_status?' · '+esc(decision.correction_status):''}`;
   const editable=combined?[...recordIds].map(id=>committeeHistoryById.get(id)).find(item=>item&&canCorrectRecord(item.owner)):decision;
@@ -637,14 +641,14 @@ function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
   $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail">
     <div class="panel-head"><div><div class="committee-heading">
       <h2>${esc(committeeBatchTitle(decision))}${combined?'':' · '+selected}</h2>
-      ${combined?`<span>同次 ${recordIds.size} 条有效记录 · ${models.size} 个车型</span>`:''}
+      ${combined?`<span>同次 ${recordIds.size} 条有效记录 · ${calendar.models.size} 个填报车型</span>`:''}
       ${conflicts?`<span class="badge warn">${conflicts} 项冲突</span>`:''}
       ${canCompare&&amounts.length?`<button type="button" class="button small lock-toggle" id="committee-selected-only" aria-pressed="${selectedOnly}">仅看本条</button>`:''}
       </div><p>${combined?`<strong>已选${selected}</strong> · `:''}${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>
       <div class="toolbar">${correct}${amounts.length?button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small'):''}
         ${canDelete?'<button type="button" class="button small danger" id="delete-committee" aria-haspopup="dialog">删除记录</button>':''}
         ${canCompare?'<button type="button" class="button small" id="open-committee-comparison" aria-haspopup="dialog">同次计委决策核对</button>':''}
-      </div></div>${committeeSheets(models,months,detail,combined)||'<div class="empty-state compact">暂无已填写的计委量</div>'}</section>`;
+      </div></div>${committeeSheets(calendar,detail,combined)||'<div class="empty-state compact">暂无已填写的计委量</div>'}</section>`;
   const toggle=$('#committee-selected-only');
   if(toggle)toggle.onclick=()=>{
     renderCommitteeDecision(detail,!selectedOnly);
@@ -654,7 +658,7 @@ function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
   if(canDelete)$('#delete-committee').onclick=()=>confirmCommitteeDelete(detail);
   if(focusCell){
     const row=$$('[data-archive-model]').find(el=>el.dataset.archiveModel===focusCell.model_key);
-    const index=archiveColumns(months).findIndex(c=>c.month===focusCell.month);
+    const index=calendar.columns.findIndex(c=>c.month===focusCell.month);
     if(row&&index>=0)row.cells[index+2].scrollIntoView({block:'center',inline:'end'});
   }
 }

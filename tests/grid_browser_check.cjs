@@ -201,15 +201,19 @@ async function checkCommitteeComparison(page,state) {
     await selected(1);
     const totals=detail.locator('[aria-label="计委车型总量"]');
     const modelNames=totals.locator('.archive-model');
-    const cells=name=>totals.locator('tr.model-row').filter({hasText:name}).locator('td.number:not(.annual-total)');
+    const cells=name=>totals.locator('tr.model-row').filter({hasText:name}).locator('td.number:not(.annual-total,.past-month)');
+    const committeeColumns=(count,metric='计委量')=>[
+      ...Array.from({length:9},(_,i)=>'2026.0'+(i+1)+'实际入库'),
+      ...columns(count).map(label=>label.includes('总计')?label:label+metric)
+    ];
     assert.deepEqual(await brands(modelNames),order);
-    assert.deepEqual((await totals.locator('thead th').allTextContents()).slice(2),columns(5));
+    assert.deepEqual((await totals.locator('thead th').allTextContents()).slice(2),committeeColumns(5));
     assert.deepEqual(await totals.locator('.group-row .sticky-name').allTextContents(),order.map(b=>b+'总计'));
     assert.equal(await totals.locator('.total-row .sticky-name').innerText(),'全部总计');
-    assert.deepEqual(await totals.locator('.total-row .number').allTextContents(),['0','有冲突','9,500','有冲突','1,500','3,900','5,400']);
+    assert.deepEqual(await totals.locator('.total-row .number').allTextContents(),[...Array(9).fill('—'),'0','有冲突','9,500','有冲突','1,500','3,900','5,400']);
     assert.ok(await totals.locator('.group-row .number,.total-row .number,.annual-total').evaluateAll(els=>
       els.every(el=>getComputedStyle(el).color==='rgb(180, 35, 35)')));
-    assert.ok(await detail.getByText('同次 3 条有效记录 · 5 个车型').isVisible());
+    assert.ok(await detail.getByText('同次 3 条有效记录 · 5 个填报车型').isVisible());
     assert.ok(await detail.getByText('2 项冲突').isVisible());
     assert.equal(await cells('尊界').last().innerText(),'800');
     assert.equal(await cells('尚界').nth(3).innerText(),'1,500');
@@ -245,15 +249,15 @@ async function checkCommitteeComparison(page,state) {
     await onlySelected.click();
     assert.equal(await edit.getAttribute('data-kind'),'committee');
     assert.deepEqual(await brands(modelNames),['智界','享界','尚界']);
-    assert.deepEqual((await totals.locator('thead th').allTextContents()).slice(2),columns(4));
+    assert.deepEqual((await totals.locator('thead th').allTextContents()).slice(2),committeeColumns(4));
     assert.deepEqual(await totals.locator('.total-row .annual-total').allTextContents(),['20,000','1,500']);
     assert.deepEqual(await cells('享界').allTextContents(),['0','—','—','—']);
     assert.equal(await detail.getByText('数量冲突').count(),0);
     await detail.getByText('版本明细').click();
     const versions=detail.locator('[aria-label="计委版本明细"]');
     assert.deepEqual(await brands(versions.locator('.archive-model')),order.slice(0,2));
-    assert.deepEqual((await versions.locator('thead th').allTextContents()).slice(2),columns(4));
-    assert.deepEqual(await versions.locator('tbody tr').first().locator('td.number').allTextContents(),['0','—','—','0','12,345','12,345']);
+    assert.deepEqual((await versions.locator('thead th').allTextContents()).slice(2),committeeColumns(4,'版本计划'));
+    assert.deepEqual(await versions.locator('tbody tr').first().locator('td.number').allTextContents(),[...Array(9).fill('—'),'0','—','—','0','12,345','12,345']);
     await page.locator('[data-committee-decision="2"]').click();
     await selected(2);
     assert.deepEqual(await brands(modelNames),order);
@@ -291,9 +295,10 @@ async function checkCommitteeComparison(page,state) {
     await detail.getByRole('heading',{name:/记录 #3$/}).waitFor();
     assert.equal(await check.count(),0);
     assert.equal(await onlySelected.count(),0);
-    assert.deepEqual(await cells('享界 · S9T').allTextContents(),['0','—']);
-    assert.deepEqual(await totals.locator('.group-row .number').allTextContents(),['9,000','200','9,200']);
-    assert.deepEqual(await totals.locator('.total-row .number').allTextContents(),['9,000','200','9,200']);
+    assert.deepEqual(await cells('享界 · S9T').allTextContents(),['—','0','—']);
+    const yearTotals=[...Array(10).fill('—'),'9,000','200','9,200'];
+    assert.deepEqual(await totals.locator('.group-row .number').allTextContents(),yearTotals);
+    assert.deepEqual(await totals.locator('.total-row .number').allTextContents(),yearTotals);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const remove=detail.getByRole('button',{name:'删除记录'});
     await page.locator('[data-committee-decision="2"]').click();
@@ -443,7 +448,9 @@ async function checkArchiveReceipts(page,state){
     {...amounts[1],decision_id:22,model_key:child,sop:5},{...amounts[1],decision_id:22,model_key:'智界|空车型',sop:null}];
   await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[decision,{...decision,id:22}]}}));
   await page.route(origin+'/api/committee-decisions/21',route=>route.fulfill({json:{
-    decision,amounts,batch_amounts,summary_models:{[parent]:model_key}
+    decision,amounts,batch_amounts,summary_models:{[parent]:model_key},
+    products:[{id:'x',brand:'智界',model:'R7 2026款',version:'Pro'}],
+    plans:[{product_id:'x',month:'2026-09',sop:999},{product_id:'x',month:'2026-10',sop:10}]
   }}));
   // The snapshot includes a September plan, but the committee record starts in October.
   const months=['2026-09',...amounts.map(r=>r.month)];
@@ -473,7 +480,14 @@ async function checkArchiveReceipts(page,state){
     const committee=page.locator('[aria-label="计委车型总量"]');
     await committee.waitFor();
     await totals(committee,true);
-    assert.deepEqual(await committee.locator('.receipt-subtotal .annual-total').allTextContents(),['888','']);
+    assert.equal(await committee.locator('.total-row .past-month').last().innerText(),'938');
+    const previous=committee.locator('.model-row').filter({hasText:'空车型'});
+    assert.equal(await previous.locator('.past-month').last().innerText(),'888');
+    assert.deepEqual(await previous.locator('.annual-total').allTextContents(),['888','—']);
+    await page.locator('.committee-version-detail summary').click();
+    const versions=page.locator('[aria-label="计委版本明细"]');
+    assert.equal(await versions.locator('td.past-month').last().innerText(),'12');
+    assert.equal(await versions.locator('td.annual-total').first().innerText(),'22');
     assert.equal(await committee.locator('.model-row').filter({hasText:'单代际'}).locator('.annual-total').first().innerText(),'25');
     await page.locator('[data-snapshot="2"]').click();
     await page.locator('#snapshot-detail h2').filter({hasText:'月末快照'}).waitFor();
@@ -490,6 +504,8 @@ async function checkEarlyReceipts(page,state){
   const decision={id:31,level:2,meeting_no:1,period:'2026-09',meeting_date:'2026-09-12',
     recorded_at:'2026-10-01T10:00:00+08:00',scope:'brands',brands:['智界'],owner:'测试',model_count:1};
   const second={...decision,id:32,scope:'models',brands:[],model_keys:[other]};
+  const full={...decision,id:33,scope:'all',level:1,brands:[]};
+  const zero={...full,id:34,level:3};
   const amounts=[{decision_id:31,model_key:active,month:'2026-09',sop:300}];
   const batch_amounts=[...amounts,{decision_id:32,model_key:other,month:'2026-09',sop:null}];
   const months=[1,2,3,4,5].map(n=>'2026-0'+n);
@@ -499,9 +515,16 @@ async function checkEarlyReceipts(page,state){
   const actual=(model_key,month,quantity,status='settled')=>({model_key,month,quantity,status});
   state.receipt_actuals=[...months.map(m=>actual(retired,m,100)),actual(active,'2026-08',50),
     actual(retired,'2026-06',200,'pending'),actual(retired,'2026-09',700),actual(retired,'2025-12',900),
-    actual(other,'2026-01',0),actual('享界|S9 2026款','2026-01',400)];
-  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[decision,second]}}));
+    actual(active,'2026-01',0),actual(active,'2026-09',900),actual(other,'2026-01',400)];
+  const original=[...Array.from({length:8},(_,i)=>({model_key:active,month:'2026-0'+(i+1),sop:999})),
+    {model_key:active,month:'2026-09',sop:300}];
+  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[decision,second,full,zero]}}));
   await page.route(origin+'/api/committee-decisions/31',route=>route.fulfill({json:{decision,amounts,batch_amounts}}));
+  await page.route(origin+'/api/committee-decisions/32',route=>route.fulfill({json:{decision:second,amounts:batch_amounts.slice(1),batch_amounts}}));
+  await page.route(origin+'/api/committee-decisions/33',route=>route.fulfill({json:{decision:full,amounts:original}}));
+  await page.route(origin+'/api/committee-decisions/34',route=>route.fulfill({json:{
+    decision:zero,amounts:[{model_key:other,month:'2026-09',sop:0}]
+  }}));
   for(const width of [1440,375]){
     await page.setViewportSize({width,height:900});
     await page.reload();
@@ -509,15 +532,36 @@ async function checkEarlyReceipts(page,state){
     await page.locator('[data-committee-decision="31"]').click();
     const grid=page.locator('[aria-label="计委车型总量"]');
     await grid.waitFor();
-    assert.deepEqual(await grid.locator('.total-row .number').allTextContents(),['300','850']);
-    assert.deepEqual(await grid.locator('.group-row .annual-total').allTextContents(),['850','0']);
-    assert.deepEqual(await grid.locator('.model-row .annual-total').allTextContents(),['350']);
-    const extras=grid.locator('.receipt-subtotal .annual-total');
-    assert.deepEqual(await extras.allTextContents(),['500','0']);
-    assert.match(await extras.first().getAttribute('title'),/S7 2025款 500 台/);
+    const annual=['100','100','100','100','100','—','—','50','300','—','—','—','850'];
+    assert.deepEqual(await grid.locator('.total-row .number').allTextContents(),annual);
+    assert.deepEqual(await grid.locator('.group-row .sticky-name').allTextContents(),['智界总计']);
+    assert.deepEqual(await grid.locator('.group-row .number').allTextContents(),annual);
+    assert.deepEqual(await grid.locator('.model-row .annual-total').allTextContents(),['350','500']);
+    assert.deepEqual(await grid.locator('.model-row').filter({hasText:'S7'}).locator('.past-month').allTextContents(),
+      ['100','100','100','100','100','—','—','—']);
+    assert.equal(await grid.locator('.model-row').filter({hasText:'R7'}).locator('.past-month').first().innerText(),'0');
+    assert.doesNotMatch(await grid.innerText(),/仅前月入库|享界/);
+    assert.equal(await grid.locator('thead .past-month').count(),8);
+    assert.ok(await grid.locator('.model-row').first().evaluate(row=>{
+      const bg=n=>getComputedStyle(row.cells[n]).backgroundColor;
+      return bg(2)===bg(9)&&bg(9)!==bg(10);
+    }));
+    const combined=await grid.innerText();
     await page.locator('#committee-selected-only').click();
-    assert.deepEqual(await extras.allTextContents(),['500']);
-    assert.equal(await grid.locator('.total-row .annual-total').innerText(),'850');
+    assert.equal(await grid.innerText(),combined);
+    await page.locator('[data-committee-decision="32"]').click();
+    await page.getByText('已选记录 #32',{exact:true}).waitFor();
+    assert.equal(await grid.innerText(),combined);
+    await page.locator('#committee-selected-only').click();
+    await page.getByText('暂无已填写的计委量').waitFor();
+    await page.locator('[data-committee-decision="33"]').click();
+    await grid.waitFor();
+    assert.equal(await grid.innerText(),combined);
+    await page.locator('[data-committee-decision="34"]').click();
+    await page.locator('.committee-decision-detail h2').filter({hasText:'#34'}).waitFor();
+    assert.deepEqual(await grid.locator('.group-row .sticky-name').allTextContents(),['享界总计']);
+    assert.deepEqual(await grid.locator('.total-row .number').allTextContents(),
+      ['400',...Array(7).fill('—'),'0','—','—','—','400']);
   }
 }
 

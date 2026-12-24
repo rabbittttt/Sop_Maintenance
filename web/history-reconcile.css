@@ -120,6 +120,7 @@ dialog:has(#committee-comparison) { width: min(980px, calc(100vw - 32px)); }
   color: var(--plan-total); font-weight: 700;
 }
 #snapshot-detail .archive-sheet .group-row { --plan-row-bg: var(--surface-soft); }
+#snapshot-detail .archive-sheet thead th.past-month { background: #e8ecf1; }
 #snapshot-detail .archive-sheet .sticky-name { padding-inline: 12px; }
 #snapshot-detail .archive-version {
   display: block; font-size: var(--type-note); font-weight: 400; color: var(--muted); margin-top: 2px;
