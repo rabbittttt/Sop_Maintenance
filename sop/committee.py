@@ -5,6 +5,7 @@ from datetime import date
 from functools import lru_cache
 
 from . import correction_ledger
+from .order_identity import YEAR
 from .plan_scope import plan_total
 from .store import ConflictError, TZ, ValidationError, month_add, month_range, stamp, text_field, validate_month
 
@@ -177,6 +178,35 @@ def model_aliases(frozen_keys, current_keys):
             if key and current.get(k) and current[k] != key}
 
 
+def model_mapping(groups, catalog):
+    """Resolve against the entire catalog, never against a filtered report."""
+    def scope(key):
+        if key.startswith("["):
+            _, parent, brand, model = json.loads(key)
+        else:
+            parent = None
+            brand, _, model = key.partition("|")
+        return parent, brand, YEAR.findall("".join(model.split()))
+
+    current = set(catalog.values())
+    resolved = {key: key for key in groups if key in current}
+    resolved.update(model_aliases(groups, current))
+    occupied = set(resolved.values())
+    renamed = {}
+    for key, products in groups.items():
+        if key in resolved:
+            continue
+        candidates = {catalog[p["id"]] for p in products if p["id"] in catalog}
+        if len(candidates) == 1:
+            candidate = next(iter(candidates))
+            if candidate not in occupied and scope(candidate) == scope(key):
+                renamed.setdefault(candidate, []).append(key)
+    # An ID can support a one-to-one rename, never a merge into another
+    # model which already has its own confirmation.
+    resolved.update({keys[0]: target for target, keys in renamed.items() if len(keys) == 1})
+    return resolved
+
+
 def _selected_groups(request, before, after):
     after = {key: products for key, products in after.items()
              if any(product.get("active") is not False for product in products)}
@@ -258,23 +288,21 @@ def capture(store, request, before, sales, owner, recorded_at, *, operation_id, 
     return {"id": decision_id, **metadata}
 
 
-def matching_history(store, products_by_month, cutoffs):
+def matching_history(store, products_by_month, cutoffs, catalog=None):
     """Resolve each model/month once per elapsed Sunday, including backfilled dates."""
     if not cutoffs:
         return {}, {}
-    keys_by_id = {month: {p["id"]: _model_key(p) for p in products}
-                  for month, products in products_by_month.items()}
-    keys = {month: set(mapping.values()) for month, mapping in keys_by_id.items()}
+    keys = {month: {_model_key(p) for p in products} for month, products in products_by_month.items()}
+    if catalog is None:
+        groups = _model_groups(store._catalog_sales(store._read_source_sales()))
+        catalog = {p["id"]: key for key, group in groups.items() for p in group}
+    current = set(catalog.values())
 
     @lru_cache(maxsize=1)
-    def frozen(decision_id):
+    def resolve(decision_id):
         row = store.db.execute("SELECT payload FROM committee_decisions WHERE id=?", (decision_id,)).fetchone()
         payload = json.loads(row["payload"])
-        return _model_groups(payload)
-
-    @lru_cache(maxsize=36)
-    def aliases(decision_id, month):
-        return model_aliases(frozen(decision_id), keys[month])
+        return model_mapping(_model_groups(payload), catalog)
 
     latest = {month: {} for month in products_by_month}
     history = iter(store.db.execute("""
@@ -290,16 +318,8 @@ def matching_history(store, products_by_month, cutoffs):
     for cutoff in cutoffs:
         while row and row["effective_day"] < cutoff[:10]:
             month, key = row["month"], row["model_key"]
-            if keys.get(month) and key not in keys[month]:
-                # A catalog rename retains the product IDs frozen at confirmation.
-                groups = frozen(row["id"])
-                mapping = keys_by_id[month]
-                renamed = {mapping[p["id"]] for p in groups.get(key, []) if p["id"] in mapping}
-                candidate = next(iter(renamed)) if len(renamed) == 1 else None
-                # Do not let an old ID overwrite a different model explicitly
-                # covered by this meeting, even in a single-model report.
-                alias = aliases(row["id"], month).get(key)
-                key = alias or (candidate if candidate not in groups else None)
+            if keys.get(month) and key not in current:
+                key = resolve(row["id"]).get(key)
             if key in keys.get(month, ()):
                 latest[month][key] = (row["sop"], row["id"])
                 if row["id"] not in meetings:

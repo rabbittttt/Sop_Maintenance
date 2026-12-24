@@ -1505,7 +1505,7 @@ class SOPStore:
         return anchor
 
     def _matching_products(self, months, brand, model, product_id=""):
-        from .committee import _model_key
+        from .committee import _model_key, model_aliases
         from .receipt_actuals import actuals, applies
 
         sales = self.read_sales()
@@ -1515,6 +1515,7 @@ class SOPStore:
         """, (months[0], months[-1], months[0], months[-1]))}
         selection = sales["products"]
         member_products = sales.get("generation_members", {}).get("products", [])
+        catalog = {p["id"]: _model_key(p) for p in selection + member_products if not p.get("read_only")}
         if product_id:
             chosen = next((p for p in selection + member_products if p["id"] == product_id), None)
             if not chosen or (brand and brand != chosen["brand"]) or (model and model != chosen["model"]):
@@ -1528,13 +1529,20 @@ class SOPStore:
                      and (not model or p.get("model") == model)]
         amounts = actuals(self, sales, months[0] if len(months) == 1 else None)
         # A model entered after its lifecycle began can still have earlier confirmed history.
-        backfilled = {(key, month) for key, month in self.db.execute("""
-            SELECT a.model_key,a.month FROM valid_committee_amounts a JOIN committee_decisions d ON d.id=a.decision_id
-            WHERE d.operation_id LIKE 'history:%' AND a.month BETWEEN ? AND ?""", (months[0], months[-1]))}
+        batches = defaultdict(list)
+        for period, level, number, key, month in self.db.execute("""
+            SELECT d.period,d.level,d.meeting_no,a.model_key,a.month
+            FROM valid_committee_amounts a JOIN committee_decisions d ON d.id=a.decision_id
+            WHERE d.operation_id LIKE 'history:%' AND a.month BETWEEN ? AND ?""", (months[0], months[-1])):
+            batches[period, level, number].append((key, month))
+        backfilled = set()
+        for cells in batches.values():
+            aliases = model_aliases((k for k, _ in cells), catalog.values())
+            backfilled.update((aliases.get(k, k), month) for k, month in cells)
         products = {month: [p for p in selection if applies(p, month) or (p["id"], month) in existing
                             or (_model_key(p), month) in amounts or (_model_key(p), month) in backfilled]
                     for month in months}
-        return products, amounts
+        return products, amounts, catalog
 
     def _matching_zero(self, month, configured):
         if configured == "month_week_majority":
@@ -1588,14 +1596,14 @@ class SOPStore:
 
         validate_month(month)
         with self.lock:
-            products, amounts = self._matching_products([month], brand, model, product_id)
+            products, amounts, catalog = self._matching_products([month], brand, model, product_id)
             if not products[month]:
                 raise ValidationError("没有符合筛选条件的产品。")
             configured = zero_week_date or self.settings().get("zero_week_anchor", "month_week_majority")
             zero = self._matching_zero(month, configured)
             now = self.clock()
             cutoffs = [cutoff_for(zero - timedelta(weeks=week)) for week in range(13, -1, -1)]
-            history, decisions = matching_history(self, products, [stamp(t) for t in cutoffs if t <= now])
+            history, decisions = matching_history(self, products, [stamp(t) for t in cutoffs if t <= now], catalog)
             result = self._matching_result(month, products[month], zero, amounts, history, now)
             return {**result, "decisions": decisions}
 
@@ -1607,14 +1615,14 @@ class SOPStore:
             raise ValidationError("年份必须是 1900 至 2199 的四位年份。")
         months = [f"{year}-{m:02d}" for m in range(1, 13)]
         with self.lock:
-            products, amounts = self._matching_products(months, brand, model)
+            products, amounts, catalog = self._matching_products(months, brand, model)
             anchor = self.settings().get("zero_week_anchor", "month_week_majority")
             zeros = [self._matching_zero(month, anchor) for month in months]
             start = min(zeros) - timedelta(weeks=13)
             days = [start + timedelta(days=d) for d in range(0, (max(zeros) - start).days + 1, 7)]
             now = self.clock()
             cutoffs = [stamp(cutoff_for(day)) for day in days if cutoff_for(day) <= now]
-            history, decisions = matching_history(self, products, cutoffs)
+            history, decisions = matching_history(self, products, cutoffs, catalog)
 
         # Each subtotal uses the models applicable in that month, never a mean of model scores.
         groups = defaultdict(lambda: defaultdict(list))

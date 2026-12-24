@@ -349,7 +349,9 @@ def list_operations(store, entity=None, cursor=None):
 
     @lru_cache(maxsize=PAGE_SIZE)
     def operation_catalog(operation_id):
-        return db.execute("SELECT MAX(id) FROM catalog_versions WHERE operation_id=?", (operation_id,)).fetchone()[0]
+        return db.execute("""SELECT COALESCE((SELECT MAX(id) FROM catalog_versions WHERE operation_id=?),
+                            (SELECT catalog_id FROM plan_save_versions WHERE operation_id=?))""",
+                          (operation_id, operation_id)).fetchone()[0]
 
     def catalog_at(stamp, operation_id):
         # Grid and workbook edits can record new product names just after the plan rows.

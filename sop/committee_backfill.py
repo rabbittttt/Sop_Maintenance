@@ -9,6 +9,41 @@ from .source_rules import project_generation_hierarchy, project_generation_sourc
 from .store import TZ, ValidationError, horizon, stamp, text_field
 
 
+def saved_context(db, op, saved_at):
+    """Use the exact catalog and rules pinned to the original plan operation."""
+    versions = db.execute("SELECT * FROM plan_save_versions WHERE operation_id=?", (op,)).fetchone()
+    own_catalog = db.execute("SELECT MAX(id) FROM catalog_versions WHERE operation_id=?", (op,)).fetchone()[0]
+
+    def version(table, key, own=None):
+        version_id = own or (versions[key] if versions else None)
+        if version_id:
+            row = db.execute(f"SELECT id, payload FROM {table} WHERE id=?", (version_id,)).fetchone()
+        elif not versions:
+            # Older batches predate the context pointers but retain timestamped versions.
+            rows = db.execute(f"""SELECT id, recorded_at FROM {table} WHERE recorded_at<=?
+                                  ORDER BY recorded_at DESC,id DESC LIMIT 2""", (saved_at,)).fetchall()
+            if len(rows) == 2 and rows[0]["recorded_at"] == rows[1]["recorded_at"] == saved_at:
+                raise ValidationError("同一时刻存在多个历史版本，无法确定原保存使用的车型或规则。")
+            row = rows and db.execute(f"SELECT id, payload FROM {table} WHERE id=?", (rows[0]["id"],)).fetchone()
+        else:
+            row = None
+        if not row:
+            raise ValidationError("该次保存缺少历史车型目录、规则或计划设置，无法核对原车型。")
+        return row["id"], json.loads(row["payload"])
+
+    catalog_id, catalog = version("catalog_versions", "catalog_id", own_catalog)
+    rules_id, groups = version("generation_rules_versions", "rules_id")
+    settings_id, settings = version("settings_versions", "settings_id")
+    rules = {"groups": groups}
+    if settings.get("generation_mode") == "summary":
+        sales, _ = project_generation_hierarchy({"products": catalog}, rules)
+    else:
+        sales, _ = project_generation_sources(
+            {"products": [p for p in catalog if not p.get("summary_generation")]}, "detail", rules)
+
+    return catalog_id, rules_id, settings_id, settings, sales
+
+
 def _source(store, event_id):
     db = store.db
     if (not isinstance(event_id, (str, int)) or not str(event_id).isascii()
@@ -41,35 +76,7 @@ def _source(store, event_id):
                      UNION ALL SELECT 1 FROM committee_backfills WHERE event_id=?""", (op, last)).fetchone():
         raise ValidationError("该次保存已有计委标签，请刷新操作记录。")
 
-    versions = db.execute("SELECT * FROM plan_save_versions WHERE operation_id=?", (op,)).fetchone()
-    own_catalog = db.execute("SELECT MAX(id) FROM catalog_versions WHERE operation_id=?", (op,)).fetchone()[0]
-
-    def version(table, key, own=None):
-        version_id = own or (versions[key] if versions else None)
-        if version_id:
-            row = db.execute(f"SELECT id, payload FROM {table} WHERE id=?", (version_id,)).fetchone()
-        elif not versions:
-            # Older batches predate the context pointers but retain timestamped versions.
-            rows = db.execute(f"""SELECT id, recorded_at FROM {table} WHERE recorded_at<=?
-                                  ORDER BY recorded_at DESC,id DESC LIMIT 2""", (saved_at,)).fetchall()
-            if len(rows) == 2 and rows[0]["recorded_at"] == rows[1]["recorded_at"] == saved_at:
-                raise ValidationError("同一时刻存在多个历史版本，无法确定原保存使用的车型或规则。")
-            row = rows and db.execute(f"SELECT id, payload FROM {table} WHERE id=?", (rows[0]["id"],)).fetchone()
-        else:
-            row = None
-        if not row:
-            raise ValidationError("该次保存缺少历史车型目录、规则或计划设置，无法准确补标。")
-        return row["id"], json.loads(row["payload"])
-
-    catalog_id, catalog = version("catalog_versions", "catalog_id", own_catalog)
-    rules_id, groups = version("generation_rules_versions", "rules_id")
-    settings_id, settings = version("settings_versions", "settings_id")
-    rules = {"groups": groups}
-    if settings.get("generation_mode") == "summary":
-        sales, _ = project_generation_hierarchy({"products": catalog}, rules)
-    else:
-        sales, _ = project_generation_sources(
-            {"products": [p for p in catalog if not p.get("summary_generation")]}, "detail", rules)
+    catalog_id, rules_id, settings_id, settings, sales = saved_context(db, op, saved_at)
 
     # Event IDs order transactions even if the wall clock has not advanced.
     rows = db.execute("""WITH latest AS (

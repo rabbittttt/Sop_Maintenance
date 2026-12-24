@@ -3,7 +3,7 @@ from collections import defaultdict
 import json
 
 from .correction_ledger import revised_values
-from .committee import _model_groups
+from .committee import _model_groups, model_mapping
 from .plan_scope import effective_products, is_model_plan, plan_value
 from .reconcile_engine import MAX_SAFE_INTEGER
 from .store import month_add
@@ -39,6 +39,8 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
     slot_by_month = {m: slot for slot, m in slots.items()}
     by_key = {t["committee_model_key"]: t["id"] for t in targets if "committee_model_key" in t}
     product_models = {pid: t["id"] for t in targets for pid in t.get("product_ids", [])}
+    catalog = {pid: t["committee_model_key"] for t in targets if "committee_model_key" in t
+               for pid in t.get("product_ids", [])}
     version_months = {t["id"]: set(t["committee_plan_months"]) for t in targets if "committee_plan_months" in t}
     model_ids = set(by_key.values())
     formal_plans = {(r["target_id"], r["period"]): r for r in records if r["metric"] == "sop_plan"
@@ -90,22 +92,20 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
         payload, amounts = revised_values(db, decision["id"], captured_at, raw[0], amounts)
         frozen = json.loads(payload)
         models = _model_groups(frozen)
+        resolved = model_mapping(models, catalog)
         all_products = {p["id"]: p for p in frozen["products"]}
         plans = {(p["product_id"], p["month"]): p for p in frozen["plans"] if p["month"] in months}
         scoped = defaultdict(list)
         for a in amounts:
             old_key, period = a["model_key"], a["month"]
             old_products = models.get(old_key, [])
-            # Stable product IDs support renamed models while keeping split or
-            # merged model scopes from producing a partial comparison.
-            mapped = {product_models[p["id"]] for p in old_products if p["id"] in product_models}
-            exact = by_key.get(old_key)
-            if exact:
-                mapped.add(exact)
-            if len(mapped) == 1:
-                target = next(iter(mapped))
-                if (target, period) in waiting and (slot, target, period) not in selected:
-                    scoped[target, period].append((a["sop"], old_products))
+            # If versions now belong to multiple models the frozen sum cannot
+            # be assigned to just one part, even if its old label still exists.
+            if len({catalog[p["id"]] for p in old_products if p["id"] in catalog}) > 1:
+                continue
+            target = by_key.get(resolved.get(old_key))
+            if (target, period) in waiting and (slot, target, period) not in selected:
+                scoped[target, period].append((a["sop"], old_products))
         for (target, period), entries in scoped.items():
             selected.add((slot, target, period))
             plan, versions = None, {}

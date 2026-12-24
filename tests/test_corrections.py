@@ -128,6 +128,121 @@ class CorrectionsTest(unittest.TestCase):
         self.assertNotIn(260,[r["sop"] for r in self.s.view_plans()])
         self.assertEqual(f.amounts(),{(3,f.s9,f.target):220})
 
+    def create_pair(self, month=None):
+        labels = ["T6 2027款", "T6 精英版 2027款"]
+        ids = self.s.save_grid_batch(self.f.body(entries=[
+            {"client_id":str(i), "plan_level":"model", "brand":"智界", "model":model,
+             "plans":[{"month":month or self.f.target, "sop":qty}]}
+            for i,(model,qty) in enumerate(zip(labels,[30,5]))]))["entry_ids"]
+        return ids["0"], ids["1"]
+
+    def swap_pair(self, base, trim):
+        labels = {base:"T6精英版 2027款", trim:"T6 2027款"}
+        self.s.save_products({"owner":"目录", "changes":[
+            {"id":p["id"],"revision":p["revision"],"model":labels[p["id"]]}
+            for p in self.s.list_products()["items"] if p["id"] in labels]})
+
+    def test_filter_cannot_reassign_a_single_model_decision(self):
+        from sop.reconcile import Reconciliation
+
+        month = self.f.next_target
+        base, trim = self.create_pair(month)
+        did = self.f.dated("2026-12-10",[],scope="models",models=["智界|T6 精英版 2027款"],
+                           start_month=month,end_month=month)["committee"]["id"]
+        self.day(16)
+        self.swap_pair(base,trim)
+        self.day(28)
+        for label, expected in [("T6 2027款",None),("T6精英版 2027款",5)]:
+            detail = self.s.matching(month,brand="智界",model=label,zero_week_date="2026-12-20")
+            self.assertEqual(detail["rows"][-1]["plan"],expected)
+            annual = self.s.annual_matching("2027",brand="智界",model=label)
+            week = next(w for w in annual["weeks"] if w["business_date"]=="2026-12-20")
+            self.assertEqual(week["plans"][0],expected)
+        report = Reconciliation(self.s,self.f.root).detail("workspace")
+        groups = {g["current_sop_plan"]:g["plan_change"]["current_month_latest"]
+                  for g in report["result"]["groups"] if g["period"]==month and g["target_id"].startswith("model:")}
+        self.assertEqual((groups[30]["decision_id"],groups[30]["plan"]),(did,5))
+        self.assertIsNone(groups[5]["decision_id"])
+
+    def test_plan_correction_uses_original_catalog_and_rejects_crossed_ids_atomically(self):
+        base,trim = self.create_pair()
+        self.s.save_grid_batch(self.f.body(changes=[self.f.edit(base,42),self.f.edit("s9",81)]))
+        # Deliberately keep the same timestamp for the subsequent catalog edit.
+        self.swap_pair(base,trim)
+        item = list_operations(self.s,"plan")["items"][0]
+        self.assertIn("T6 2027款",next(c["subject"] for c in item["changes"] if "42" in c["detail"]))
+        eid = item["correction_event"]
+        preview = corrections.preview(self.s,"plan",eid,"复核人",True)
+        old = next(c for c in preview["cells"] if c["product_id"]==base)
+        self.assertIn("T6 2027款",old["label"])
+        self.assertTrue(old["identity_conflict"])
+        live, rev = self.s.view_plans(), self.s.data_revision()
+        for action in ("edit","void"):
+            changes = [dict(index=i,sop=0) if action=="edit" else dict(index=i) for i in range(2)]
+            with self.assertRaisesRegex(ValidationError,"原编号"):
+                corrections.save(self.s,dict(kind="plan",id=eid,action=action,base_revision=rev,
+                                             reason="复核",changes=changes),"复核人",True)
+            self.assertEqual((self.s.view_plans(),self.s.data_revision()),(live,rev))
+
+    def test_swapped_versions_in_one_model_reject_old_plan_write(self):
+        self.s.save_grid_batch(self.f.body(changes=[self.f.edit("r7-max",90)]))
+        eid = self.s.history("r7-max",self.f.target)["items"][0]["id"]
+        labels = {"r7-max":"Pro","r7-pro":"Max"}
+        self.s.save_products({"owner":"目录","changes":[
+            {"id":p["id"],"revision":p["revision"],"version":labels[p["id"]]}
+            for p in self.s.list_products()["items"] if p["id"] in labels]})
+        with self.assertRaisesRegex(ValidationError,"Max.*原编号"):
+            self.fix("plan",eid,0)
+        self.assertEqual((self.f.saved_plan("r7-max"),self.f.saved_plan("r7-pro")),(90,80))
+
+    def test_late_edit_and_void_keep_snapshot_model_and_unchanged_sibling(self):
+        base,trim = self.create_pair()
+        self.day(20)
+        self.s.state()
+        self.swap_pair(base,trim)
+        self.day(23)
+        day = "2026-12-15"
+        keys = ["智界|T6 2027款","智界|T6精英版 2027款"]
+        def daily():
+            return [self.f.daily_plan(day,pid) for pid in (base,trim)]
+        self.assertEqual(daily(),[30,5])
+        did = self.f.dated(day,[self.f.edit(trim,99)],scope="models",models=keys,
+                           end_month=self.f.target)["committee"]["id"]
+        amounts = {a["model_key"]:a["sop"] for a in self.s.get_committee_decision(did)["amounts"]}
+        self.assertEqual([amounts[key] for key in keys],[99,5])
+        self.assertEqual(daily(),[99,5])
+        self.fix("committee",did,0,lambda c:c["model_key"]==keys[0])
+        self.assertEqual(daily(),[0,5])
+        self.fix("committee",did,None,lambda c:c["model_key"]==keys[0])
+        self.assertEqual(daily(),[30,5])
+
+    def test_backdated_change_stops_at_later_save_under_previous_id(self):
+        base,trim = self.create_pair()
+        self.day(17)
+        self.s.save_grid_batch(self.f.body(changes=[self.f.edit(base,70)]))
+        self.day(20)
+        self.s.state()
+        self.swap_pair(base,trim)
+        live = self.s.view_plans()
+        self.day(23)
+        did = self.f.dated("2026-12-15",[self.f.edit(trim,99)],scope="models",models=["智界|T6 2027款"],
+                           end_month=self.f.target)["committee"]["id"]
+        self.assertEqual(self.f.daily_plan("2026-12-16",base),99)
+        self.assertEqual(self.f.daily_plan("2026-12-17",base),70)
+        self.assertEqual(self.fix("committee",did,0)["live_count"],0)
+        self.assertEqual(self.f.daily_plan("2026-12-16",base),0)
+        self.assertEqual(self.f.daily_plan("2026-12-17",base),70)
+        self.assertEqual(self.s.view_plans(),live)
+
+    def test_id_only_rename_cannot_cross_brand_year_or_merge_two_models(self):
+        old = {"智界|T6 2027款":[{"id":"x"}]}
+        renamed = "智界|新名称 2027款"
+        self.assertEqual(committee.model_mapping(old,{"x":renamed}),{"智界|T6 2027款":renamed})
+        for other in ("智界|T6 2028款","享界|T6 2027款"):
+            self.assertEqual(committee.model_mapping(old,{"x":other}),{})
+        merged = {**old,"智界|T6 精英版 2027款":[{"id":"y"}]}
+        self.assertEqual(committee.model_mapping(merged,{"x":renamed,"y":renamed}),{})
+
     def crossed_catalog(self):
         # A frozen trim and the present base model share an ID. The current
         # trim label also differs by a single space from its old spelling.

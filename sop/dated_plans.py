@@ -2,7 +2,56 @@
 import json
 from collections import defaultdict
 
-from .snapshot_plans import freeze_summary_plans
+from .order_identity import YEAR
+from .plan_scope import is_model_plan
+from .snapshot_plans import freeze_summary_plans, snapshot_catalog
+from .source_rules import product_display_model
+
+
+def _identity(product):
+    return (product.get("brand"), "".join(product_display_model(product).split()), product.get("summary_generation"),
+            product.get("parent_generation"), None if is_model_plan(product) else product.get("version", ""))
+
+
+def _snapshot_products(payload):
+    # Raw snapshot products can lack the displayed year or parent. Recreate
+    # them with that snapshot's own hierarchy before comparing any IDs.
+    catalog = snapshot_catalog(payload)
+    products = {p["id"]: p for p in payload["products"]}
+    products.update({p["id"]: p for p in catalog["products"] + catalog.get("generation_members", {}).get("products", [])
+                     if not p.get("read_only")})
+    return products
+
+
+def _indexed_products(products):
+    ids = defaultdict(set)
+    for p in products.values():
+        ids[_identity(p)].add(p["id"])
+    return ids
+
+
+def _resolve(product, products, ids):
+    """A recycled ID cannot override a unique complete model/version label."""
+    pid = product["id"]
+    identity = _identity(product)
+    matches = ids.get(identity)
+    if matches:
+        if len(matches) > 1:
+            exact = {i for i in matches if product_display_model(products[i]) == product_display_model(product)}
+            if not exact:
+                return None
+            matches = exact
+        if pid in matches:
+            return pid
+        return next(iter(matches)) if len(matches) == 1 else None
+    if pid in products:
+        old = _identity(products[pid])
+        if (old[0] != identity[0] or old[2:4] != identity[2:4] or YEAR.findall(old[1]) != YEAR.findall(identity[1])
+                or is_model_plan(products[pid]) != is_model_plan(product)):
+            return None
+    # A simple rename with no competing label keeps its stable ID. A product
+    # added after the snapshot can also be supplied by a backdated save.
+    return pid
 
 
 def create_schema(db):
@@ -58,7 +107,19 @@ def _next_days(db, groups, day, start, end):
     return result
 
 
-def _related(groups):
+def day_context(store, groups, day):
+    snapshot = store.db.execute("""SELECT id FROM snapshots WHERE business_date=?
+                                   AND kind IN ('daily','sunday') AND auto_key IS NOT NULL""", (day,)).fetchone()
+    if not snapshot:
+        return None, {}
+    detail = store.get_snapshot(snapshot["id"])
+    previous = _snapshot_products(detail)
+    identities = _indexed_products(previous)
+    historical = {p["id"]: _resolve(p, previous, identities) for group in groups.values() for p in group}
+    return detail, historical
+
+
+def _related(groups, historical):
     # A late total, including the first manual total for a version-only model,
     # must not mask newer detail. Conversely, respect an already set total.
     related = defaultdict(set)
@@ -70,6 +131,10 @@ def _related(groups):
             for member in p.get("summary_member_product_ids", []):
                 related[pid].add(member)
                 related[member].add(pid)
+    # A later save may have used the ID that belonged to the same product on
+    # the meeting day. It still ends the effect of the backdated entry.
+    for ids in related.values():
+        ids.update({historical[pid] for pid in ids if historical.get(pid)})
     return related
 
 
@@ -77,12 +142,13 @@ def split(store, prepared, groups, day, recorded_at):
     """Return writes to the current ledger and all dated SOP edits in this save."""
     today = recorded_at[:10]
     if day == today:
-        return prepared, []
+        return prepared, [], None
     cells = [(key, row) for key, row in prepared if key[1] >= today[:7]]
     if not cells:
-        return prepared, []
+        return prepared, [], None
     products = {p["id"]: p for group in groups.values() for p in group}
-    related = _related(groups)
+    context = day_context(store, groups, day)
+    related = _related(groups, context[1])
     months = [key[1] for key, _ in cells]
     later = _next_days(store.db, groups, day, min(months), max(months))
     dated, blocked = [], set()
@@ -93,20 +159,30 @@ def split(store, prepared, groups, day, recorded_at):
         # The physical ledger already represents this edit from its recording
         # day onwards if it won. Historical reads only need the missing interval.
         dated.append((row, products[pid], following or today))
-    return [(key, row) for key, row in prepared if key not in blocked], dated
+    return [(key, row) for key, row in prepared if key not in blocked], dated, context
 
 
-def decision_inputs(store, request, dated, recorded_at):
+def decision_inputs(store, request, dated, recorded_at, groups, context):
     """Use the day's other version inputs when reconstructing an earlier total."""
-    day = request["meeting_date"]
-    if not dated:
-        return None
-    snapshot = store.db.execute("""SELECT id FROM snapshots WHERE business_date=?
-                                   AND kind IN ('daily','sunday') AND auto_key IS NOT NULL""", (day,)).fetchone()
-    if snapshot:
-        source = store.get_snapshot(snapshot["id"])["plans"]
+    detail, historical = context
+    if detail:
+        from .store import ValidationError
+
+        current = {p["id"] for group in groups.values() for p in group}
+        current.update(p["id"] for _, p, _ in dated)
+        # Resolve every sibling, including those not edited in this save.
+        # Never let two current products claim one historical quantity.
+        linked = {}
+        for pid in current:
+            old = historical[pid]
+            if old is None or old in linked:
+                raise ValidationError("决议日快照与当前车型或版本无法一一对应，本批计划未保存。")
+            linked[old] = pid
         plans = {}
-        for row in source:
+        for row in detail["plans"]:
+            if row["product_id"] not in linked:
+                continue
+            row = {**row, "product_id":linked[row["product_id"]]}
             if "input_sop" in row:
                 raw = row["input_sop"]
                 row = {k: v for k, v in row.items() if k not in
@@ -167,6 +243,7 @@ def project(db, item, payload, *, cutoff=None):
     day = item["business_date"]
     rows = db.execute("""
         SELECT c.product_id,c.month,c.product_json,c.plan_json,c.effective_day,
+               c.operation_id AS source,0 AS voided,
                c.recorded_at AS written_at,c.batch_id AS decision_id,0 AS correction_id
         FROM dated_plan_inputs c
         WHERE c.effective_day<=? AND c.overlay_end>? AND (? IS NULL OR c.recorded_at<=?)
@@ -174,7 +251,7 @@ def project(db, item, payload, *, cutoff=None):
         SELECT c.product_id,c.month,c.product_json,
                json_object('product_id',c.product_id,'month',c.month,'sop',c.sop,
                            'owner',r.owner,'reason',r.reason,'updated_at',r.recorded_at),
-               c.effective_day,r.recorded_at,0,c.correction_id
+               c.effective_day,c.source,c.voided,r.recorded_at,0,c.correction_id
         FROM corrected_inputs c JOIN plan_corrections r ON r.id=c.correction_id
         WHERE c.effective_day<=? AND c.overlay_end>? AND (? IS NULL OR r.recorded_at<=?)
         ORDER BY written_at, correction_id, decision_id, effective_day
@@ -182,17 +259,31 @@ def project(db, item, payload, *, cutoff=None):
     if not rows:
         return
     plans = {(p["product_id"], p["month"]): p for p in payload["plans"]}
-    products = {p["id"] for p in payload["products"]}
+    frozen_days = {key: (p.get("updated_at") or "")[:10] for key, p in plans.items()}
+    products = _snapshot_products(payload)
+    identities = _indexed_products(products)
+    voided = {(c["source"], c["product_id"], c["month"]) for c in rows if c["voided"]}
     for p in plans.values():
         if "input_sop" in p:
             p["sop"] = p["input_sop"]
     for change in rows:
-        pid, month = change["product_id"], change["month"]
-        if pid not in products:
-            payload["products"].append(json.loads(change["product_json"]))
-            products.add(pid)
-        row = json.loads(change["plan_json"])
+        product = json.loads(change["product_json"])
+        pid, month = _resolve(product, products, identities), change["month"]
+        if pid is None or product["id"] != change["product_id"]:
+            continue
+        # A void carries the prior value of the recording-time ID. Where the
+        # snapshot used another ID, undo the overlay and retain its own prior.
+        if pid != change["product_id"] and (change["source"], change["product_id"], month) in voided:
+            continue
         previous = plans.get((pid, month), {})
+        if pid != change["product_id"] and frozen_days.get((pid, month), "") > change["effective_day"]:
+            continue
+        if pid not in products:
+            payload["products"].append(product)
+            products[pid] = product
+            identities[_identity(product)].add(pid)
+        row = json.loads(change["plan_json"])
+        row["product_id"] = pid
         for field in ("forecast", "actual_receipt"):
             row[field] = previous.get(field)
         plans[pid, month] = row

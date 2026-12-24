@@ -265,8 +265,9 @@ def save_grid_batch(store, body, *, can_manage_models=True):
                 if frozen_sales["generation_view"]["signature"] != view["signature"]:
                     raise ValidationError("共享规则正在变化，请重新加载表格后重试。")
                 if decision["meeting_date"]:
-                    prepared, dated = dated_plans.split(store, prepared, committee._model_groups(frozen_sales),
-                                                       decision["meeting_date"], recorded_at)
+                    groups = committee._model_groups(frozen_sales)
+                    prepared, dated, context = dated_plans.split(store, prepared, groups,
+                                                                decision["meeting_date"], recorded_at)
             saved = store._apply_changes(prepared, "plan", owner, reason, notes, operation_id=operation_id,
                                          historical_receipt_correction=receipt_month)
             if created or updated or deletions:
@@ -278,7 +279,11 @@ def save_grid_batch(store, body, *, can_manage_models=True):
             if deletions:
                 result["deleted_model_count"] = len(deletions)
             if decision:
-                inputs = dated_plans.decision_inputs(store, decision, dated, recorded_at)
+                inputs = None
+                if dated:
+                    selected = committee._selected_groups(decision, committee._model_groups(sales), groups)
+                    inputs = dated_plans.decision_inputs(store, decision, dated, recorded_at,
+                                                         committee.contributors(groups, selected), context)
                 result["committee"] = committee.capture(store, decision, sales, frozen_sales, owner, recorded_at,
                                                         operation_id=operation_id, historical_plans=inputs)
                 if dated:

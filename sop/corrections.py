@@ -2,7 +2,7 @@
 import json
 import uuid
 
-from . import committee, dated_plans
+from . import committee, committee_backfill, dated_plans
 from .correction_ledger import revision
 from .plan_scope import MODEL_PLAN_LABEL, is_model_plan, plan_total
 from .store import ConflictError, ValidationError, quantity, stamp, text_field
@@ -82,6 +82,26 @@ def _load(store, kind, entry, actor, admin):
     sales = store._catalog_sales(store._read_source_sales())
     groups = committee._model_groups(sales)
     products = {p["id"]:p for group in groups.values() for p in group}
+    blocked = set()
+    if kind == "plan":
+        # An event stores a product ID, not its label. Resolve the preview
+        # from the same catalog that a committee backfill would use.
+        original = committee_backfill.saved_context(db, origin["operation_id"], origin["recorded_at"])[-1]
+        original_groups = committee._model_groups(original)
+        catalog = {pid:committee._model_key(p) for pid, p in products.items()}
+        resolved = committee.model_mapping(original_groups, catalog)
+        saved = {p["id"]:p for group in original_groups.values() for p in group}
+        saved.update({p["id"]:p for p in frozen["products"]})
+        for pid in {pid for pid, _ in inputs}:
+            old, current = saved.get(pid), products.get(pid)
+            if old is None:
+                raise ValidationError("原计划缺少可核实的车型或版本，无法更正。")
+            key = committee._model_key(old)
+            if (not current or resolved.get(key, key) != catalog[pid] or is_model_plan(old) != is_model_plan(current)
+                    or (old.get("version") != current.get("version") and any(
+                        p.get("version") == old.get("version") for p in groups[catalog[pid]]))):
+                blocked.add(pid)
+            products[pid] = old
     products.update({p["id"]:p for p in frozen["products"]})
     cells = []
     if kind == "committee":
@@ -92,7 +112,8 @@ def _load(store, kind, entry, actor, admin):
             p = products.get(pid)
             if p:
                 label = " ".join([p["brand"],p["model"],"车型总量" if is_model_plan(p) else p["version"]])
-                cells.append({"label":label,"month":month,"product_id":pid,"sop":sop})
+                cells.append({"label":label,"month":month,"product_id":pid,"sop":sop,
+                              **({"identity_conflict":True} if pid in blocked else {})})
     if not cells:
         raise ValidationError("这笔记录没有可更正的计划量，或已全部作废。")
     preview = {"kind":kind,"id":int(entry),"day":day,"owner":origin["owner"],"cells":cells,
@@ -120,6 +141,8 @@ def _selected(body, preview):
             raise ValidationError("更正明细重复或不存在。")
         seen.add(index)
         cell = preview["cells"][index]
+        if cell.get("identity_conflict"):
+            raise ValidationError(f"{cell['label']} 的原编号与当前车型或版本冲突，本批更正未保存。")
         value = quantity(item["sop"], False) if action=="edit" else None
         if action=="void" or value!=cell["sop"]:
             selected.append({**cell,"after":value})
@@ -246,7 +269,8 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
             if (committee._model_key(p),m) in affected and (pid,m) in prior:
                 changes.setdefault((pid,m),None)
                 products.setdefault(pid,p)
-    related = dated_plans._related(groups)
+    _, historical = dated_plans.day_context(store, groups, day)
+    related = dated_plans._related(groups, historical)
     catalog = {p["id"]:p for p in store._catalog_items()}
     current_keys = {p["id"]:key for key, group in groups.items() for p in group}
     saved, created, identity_skipped = [], set(), 0
@@ -254,7 +278,9 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
         p = products[pid]
         model_key = committee._model_key(p)
         if did and ((pid in catalog and (current_keys.get(pid)!=model_key or is_model_plan(catalog[pid])!=is_model_plan(p))) or
-                    (is_model_plan(p) and any(is_model_plan(q) and q["id"]!=pid for q in groups.get(model_key,())))):
+                    any(q["id"] != pid and is_model_plan(q) == is_model_plan(p)
+                        and (is_model_plan(p) or q.get("version") == p.get("version"))
+                        for q in groups.get(model_key,()))):
             # Updating a historical decision does not authorize writing through
             # a reused ID or creating a second total in the current catalog.
             identity_skipped += 1
