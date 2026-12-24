@@ -80,6 +80,14 @@ function matchingFixture(params) {
 
 async function checkCommitteeComparison(page,state) {
   state.committee={amounts:[]};
+  const months=Array.from({length:12},(_,i)=>new Date(Date.UTC(2026,9+i,1)).toISOString().slice(0,7));
+  const products=[{id:'a',brand:'智界',model:'R7',version:'Pro'},{id:'b',brand:'智界',model:'R7',version:'Max'}];
+  const plans=[{product_id:'a',month:months[3],sop:12345,actual_receipt:0},
+    {product_id:'a',month:months[0],sop:0,forecast:50,owner:'维护人甲',reason:'复核',notes:'<原始说明>'},
+    {product_id:'b',month:months[2],sop:98}];
+  await page.route(origin+'/api/snapshots/2?view=plans',route=>route.fulfill({json:{
+    snapshot:{id:2,label:'月度快照',kind:'manual'},meta:{months},products,plans
+  }}));
   const items=[1,2,3,4].map(id=>({id,level:3,period:'2026-10',meeting_no:id===3?2:1,
     scope:'all',model_count:2,owner:'测试'+id,recorded_at:'2026-10-22T08:00:00+08:00'}));
   const amounts=(model_key,month,values)=>values.map((sop,i)=>({decision_id:[1,2,4][i],model_key,month,sop}));
@@ -109,6 +117,7 @@ async function checkCommitteeComparison(page,state) {
     const batch_amounts=rows.filter(row=>items[row.decision_id-1].meeting_no===decision.meeting_no);
     await page.route(origin+'/api/committee-decisions/'+decision.id,route=>route.fulfill({json:{
       decision,delete_revision:decision.id+':1:0',batch_amounts:batch_amounts.filter(row=>!deleted.has(row.decision_id)),
+      ...(decision.id===1?{products,plans}:{}),
       amounts:rows.filter(row=>row.decision_id===decision.id)
     }}));
   }
@@ -127,6 +136,43 @@ async function checkCommitteeComparison(page,state) {
     assert.match(await meetings.first().innerText(),/决议日 2026-10-20/);
     assert.deepEqual(await meetings.last().locator('strong').allTextContents(),['决议日 2026-10-03','决议日 2026-10-03','决议日 待补填']);
     assert.match(await page.locator('[data-committee-decision="4"] small').innerText(),/录入 2026-10-22/);
+    await page.locator('[data-snapshot="2"]').click();
+    await page.locator('#snapshot-detail h2').filter({hasText:'月度快照'}).waitFor();
+    const grid=page.locator('#snapshot-detail .table-scroll');
+    const headers=months.map(m=>m.replace('-','.'));
+    assert.deepEqual((await grid.locator('thead th').allTextContents()).slice(2),headers);
+    const primary=grid.locator('tbody .metric-plan-row');
+    assert.equal(await primary.count(),2);
+    assert.deepEqual((await primary.first().locator('td.number').allTextContents()).slice(0,4),['0','—','—','12,345']);
+    assert.equal(await grid.locator('tr').filter({hasText:'实际入库量'}).locator('td.number').nth(3).innerText(),'0');
+    assert.equal(await grid.locator('[data-edit],input').count(),0);
+    const notes=grid.getByText('<原始说明>');
+    assert.ok(await notes.isHidden());
+    await page.getByRole('button',{name:'维护信息'}).click();
+    assert.ok(await notes.isVisible());
+    assert.ok(await grid.getByText('维护人甲').isVisible());
+    await page.getByRole('button',{name:'维护信息'}).click();
+    if(width===1440){
+      assert.ok((await panels.first().boundingBox()).width<300);
+      assert.ok(await grid.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    }else{
+      assert.ok(await grid.evaluate(el=>{
+        const columns=[...el.querySelectorAll('thead th')].slice(0,2);
+        const left=columns.map(c=>c.getBoundingClientRect().left);
+        el.scrollLeft=el.scrollWidth;
+        return el.scrollLeft>0&&columns.every((c,i)=>Math.abs(c.getBoundingClientRect().left-left[i])<1);
+      }));
+    }
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.locator('[data-committee-decision="1"]').click();
+    await detail.getByRole('heading',{name:/记录 #1$/}).waitFor();
+    const totals=detail.locator('[aria-label="计委车型总量"]');
+    assert.deepEqual((await totals.locator('thead th').allTextContents()).slice(2),headers.slice(0,4));
+    assert.deepEqual(await totals.locator('tbody tr').first().locator('td.number').allTextContents(),['0','未填写','—','—']);
+    await detail.getByText('版本明细').click();
+    const versions=detail.locator('[aria-label="计委版本明细"]');
+    assert.deepEqual((await versions.locator('thead th').allTextContents()).slice(2),headers.slice(0,4));
+    assert.deepEqual(await versions.locator('tbody tr').first().locator('td.number').allTextContents(),['0','—','—','12,345']);
     await page.locator('[data-committee-decision="2"]').click();
     await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
     assert.equal(await detail.getByText('数量冲突').count(),0);

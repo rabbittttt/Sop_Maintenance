@@ -59,11 +59,16 @@ assert.equal(get("sumSales(state.products,'2026-08',salesIndex,true).value"),200
 assert.equal(get("sumSales(state.products,'2026-08',salesIndex,false).value"),66,'Model plan records never become version lock records');
 assert.equal((get("planVersionRows(state.products,['2026-08'])").match(/<tr\b/g)||[]).length,6);
 vm.runInContext("state.products.pop();planIndex.delete('model-total|2026-08')",context);
-const frozenRows=get("snapshotRows({products:[{id:'a'}],meta:{months:['2026-10']},plans:[{product_id:'old-version',month:'2026-09',sop:0,forecast:8}]})");
-assert.equal(frozenRows.length,4);
-assert.deepEqual(frozenRows.find(r=>r.product_id==='old-version'&&r.month==='2026-09'),
+const frozen=get(`(() => {
+  const {months,products,groups}=snapshotMatrix({products:[{id:'a'}],meta:{months:['2026-10']},
+    plans:[{product_id:'old-version',month:'2026-09',sop:0,forecast:8}]});
+  return {months,products,old:groups.get('old-version').get('2026-09'),hasCurrent:groups.has('a')};
+})()`);
+assert.deepEqual(frozen.months,['2026-09','2026-10']);
+assert.deepEqual(frozen.products.map(p=>p.id),['a','old-version']);
+assert.deepEqual(frozen.old,
   {product_id:'old-version',month:'2026-09',sop:0,forecast:8});
-assert.equal(frozenRows.find(r=>r.product_id==='a'&&r.month==='2026-10').sop,null);
+assert.equal(frozen.hasCurrent,false);
 
 // A long snapshot grows on scroll. Printing or searching adds all remaining rows once.
 {
@@ -71,8 +76,11 @@ assert.equal(frozenRows.find(r=>r.product_id==='a'&&r.month==='2026-10').sop,nul
   const scroll={scrollHeight:1800,scrollTop:0,clientHeight:500,
     addEventListener(event,fn){this[event]=fn;},removeEventListener(event){delete this[event];}};
   const body={closest:()=>scroll,insertAdjacentHTML:(_,html)=>{panel.innerHTML+=html;}};
-  context.document={querySelector:selector=>selector==='#snapshot-detail tbody'?body:panel};
-  vm.runInContext("renderSnapshot({snapshot:{kind:'backfill'},products:[{id:'a'}],plans:Array.from({length:240},(_,i)=>({product_id:'a',month:'2026-09',notes:'row-'+i}))})",context);
+  context.document={querySelector:selector=>selector==='#snapshot-detail .plan-table'?body:panel};
+  vm.runInContext(`renderSnapshot({snapshot:{kind:'backfill'},meta:{months:['2026-11']},products:[{id:'a'}],
+    plans:Array.from({length:240},(_,i)=>({product_id:'v-'+i,month:'2026-09',notes:'row-'+i}))})`,context);
+  assert.match(panel.innerHTML,/2026\.09/);
+  assert.doesNotMatch(panel.innerHTML,/2026\.11/);
   const notes=()=>[...panel.innerHTML.matchAll(/row-(\d+)</g)].map(match=>Number(match[1]));
   const initial=notes().length;
   assert.ok(initial>0&&initial<240);

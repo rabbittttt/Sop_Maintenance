@@ -68,9 +68,13 @@ function committeeHistory(items,selectedId){
     if(!batches.has(title))batches.set(title,[]);
     batches.get(title).push(item);
   }
-  const records=[...batches].map(([title,batch])=>`<section class="committee-batch"><h3>${esc(title)}</h3>${batch.map(item=>`<button class="snapshot-item${item.id===selectedId?' active':''}" type="button" data-committee-decision="${esc(item.id)}">
-    <div><strong>决议日 ${esc(item.meeting_date||'待补填')}</strong><span>记录 #${esc(item.id)}</span><span class="badge neutral">${item.correction_status||item.model_count+' 个车型'}</span></div>
-    <p>${esc(committeeScopeName(item)+committeeHistoryMonths(item))}</p><small>录入 ${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`).join('')}</section>`).join('');
+  const record=item=>{
+    const scope=esc(committeeScopeName(item)+committeeHistoryMonths(item));
+    return `<button class="snapshot-item${item.id===selectedId?' active':''}" type="button" data-committee-decision="${esc(item.id)}">
+      <div><strong>决议日 ${esc(item.meeting_date||'待补填')}</strong><span>#${esc(item.id)}</span><span class="badge neutral">${esc(item.correction_status||item.model_count+' 个车型')}</span></div>
+      <p title="${scope}">${scope}</p><small>录入 ${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`;
+  };
+  const records=[...batches].map(([title,batch])=>`<section class="committee-batch"><h3>${esc(title)}</h3>${batch.map(record).join('')}</section>`).join('');
   return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2><button type="button" class="button small" id="open-adjustments" data-page="adjustments">计委调整复盘</button></div>${records?`<div class="snapshot-list">${records}</div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
 }
 const adjustmentView={model:'',brand:'',month:''};
@@ -359,17 +363,59 @@ function openCommitteeComparison(decision,rows){
   model.onchange=month.onchange=render;
   render();
 }
+// Both archives display frozen cells. The live planning grid can substitute
+// receipts or today's catalog, so only share its layout and formatting here.
+function archiveSheet(label,months,rows,versions=true){
+  const headers=months.map(month=>`<th scope="col">${esc(shortMonth(month))}</th>`).join('');
+  return `<div class="annual-sheet archive-sheet"><div class="table-scroll" tabindex="0" aria-label="${esc(label)}">
+    <table class="plan-table" style="--plan-month-count:${months.length}"><thead><tr>
+    <th scope="col" class="sticky-name">品牌 / 车型${versions?' / 版本':''}</th>
+    <th scope="col" class="sticky-metric">指标（台）</th>${headers}</tr></thead>${rows}</table></div></div>`;
+}
+function archiveGroups(rows,identity){
+  const groups=new Map();
+  for(const row of rows){
+    const id=identity(row);
+    if(!groups.has(id))groups.set(id,new Map());
+    groups.get(id).set(row.month,row);
+  }
+  return groups;
+}
+function archiveLabel(name,version){
+  return `<span class="archive-model">${esc(name)}</span>${version?`<span class="archive-version">${esc(version)}</span>`:''}`;
+}
+function archiveMetricRows(label,months,cells,metrics,{committee=false,infoFields=[]}={}){
+  // Each group owns its name column, including optional maintenance fields.
+  const rows=[...metrics,...infoFields].map(([field,name],i)=>{
+    const primary=field==='sop',info=i>=metrics.length;
+    const caption=i?'':`<th scope="rowgroup" class="sticky-name" rowspan="0">${label}</th>`;
+    const values=months.map(month=>{
+      const row=cells.get(month),value=row?.[field];
+      if(info)return `<td class="archive-text">${esc(value||'')}</td>`;
+      const missing=!row?'未覆盖':committee?'未填写':field==='actual_receipt'?'暂无入库量':'待维护';
+      const number=value==null?`<span class="missing" title="${missing}">${committee&&row?'未填写':'—'}</span>`:fmt(value);
+      return `<td class="number"${primary&&row?.partial?' title="仅已知项合计，仍有缺项"':''}>${number}</td>`;
+    }).join('');
+    return `<tr class="model-row ${primary?'metric-plan-row':'metric-lock-row'}${info?' archive-info':''}">
+      ${caption}<td class="sticky-metric"${field==='forecast'?' title="计划代表预测销量"':''}><span class="metric-label${primary?' plan-label':''}">${name}</span></td>${values}</tr>`;
+  }).join('');
+  return `<tbody>${rows}</tbody>`;
+}
+function committeeSheets(amounts,products,plans){
+  const months=[...new Set(amounts.map(row=>row.month))].sort();
+  const models=archiveGroups(amounts,row=>row.model_key||`${row.brand}|${row.model}`);
+  const modelRows=[...models].map(([id,cells])=>archiveMetricRows(
+    archiveLabel(committeeModelName(id)),months,cells,[['sop','计委量']],{committee:true})).join('');
+  const table=archiveSheet('计委车型总量',months,modelRows,false);
+  const versions=archiveGroups(plans,row=>row.product_id);
+  const versionRows=products.filter(p=>!p.read_only&&!isModelPlan(p)&&versions.has(p.id)).map(p=>
+    archiveMetricRows(archiveLabel(committeeModelName(modelGroupKey(p)),p.version),months,
+      versions.get(p.id),[['sop','版本计划量']],{committee:true})).join('');
+  return table+(versionRows?`<details class="committee-version-detail"><summary>版本明细</summary>
+    ${archiveSheet('计委版本明细',months,versionRows)}</details>`:'');
+}
 function renderCommitteeDecision(detail){
   const {decision,amounts,products=[],plans=[]}=detail;
-  const byId=new Map(products.map(product=>[product.id,product]));
-  const versions=plans.filter(row=>{const product=byId.get(row.product_id);return product&&!product.read_only&&!isModelPlan(product);});
-  const quantity=value=>value==null?'':fmt(value);
-  const modelName=row=>row.model_key?committeeModelName(row.model_key):`${row.brand} · ${row.model}`;
-  const table=`<div class="table-scroll" tabindex="0" aria-label="计委车型总量"><table class="detail-table"><thead><tr><th>品牌 / 车型</th><th>目标月</th><th class="number">计委量</th></tr></thead><tbody>${amounts.map(row=>`<tr><td>${esc(modelName(row))}</td><td>${esc(row.month)}</td><td class="number">${quantity(row.sop)}</td></tr>`).join('')}</tbody></table></div>`;
-  const details=versions.length?`<details class="committee-version-detail"><summary>版本明细</summary><div class="table-scroll" tabindex="0" aria-label="计委版本明细"><table class="detail-table"><thead><tr><th>品牌 / 车型</th><th>版本</th><th>目标月</th><th class="number">计委量</th></tr></thead><tbody>${versions.map(row=>{
-    const product=byId.get(row.product_id);
-    return `<tr><td>${esc(committeeModelName(modelGroupKey(product)))}</td><td>${esc(product.version)}</td><td>${esc(row.month)}</td><td class="number">${quantity(row.sop)}</td></tr>`;
-  }).join('')}</tbody></table></div></details>`:'';
   const batch=detail.batch_amounts||[];
   const canCompare=new Set(batch.map(row=>row.decision_id)).size>1;
   const canDelete=access.canWrite&&access.canManageModels&&detail.delete_revision;
@@ -379,7 +425,7 @@ function renderCommitteeDecision(detail){
       <div class="toolbar">${amounts.length?correctionButton('committee',decision.id,decision.owner)+button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small'):''}
         ${canDelete?'<button type="button" class="button small danger" id="delete-committee" aria-haspopup="dialog">删除记录</button>':''}
         ${canCompare?'<button type="button" class="button small" id="open-committee-comparison" aria-haspopup="dialog">同次计委决策核对</button>':''}
-      </div></div>${amounts.length?table+details:''}</section>`;
+      </div></div>${amounts.length?committeeSheets(amounts,products,plans):''}</section>`;
   if(canCompare)$('#open-committee-comparison').onclick=()=>openCommitteeComparison(decision,batch);
   if(canDelete)$('#delete-committee').onclick=()=>confirmCommitteeDelete(detail);
 }
@@ -550,48 +596,57 @@ async function historyPage(saved=null,deleted=null) {
 }
 const snapshotRowLoaders=new WeakMap();
 function finishSnapshotRows(){
-  snapshotRowLoaders.get($('#snapshot-detail tbody'))?.();
+  snapshotRowLoaders.get($('#snapshot-detail .plan-table'))?.();
 }
 function renderSnapshot(detail) {
   const snapshot=detail.snapshot, meta=detail.meta||snapshot.meta||{};
-  const lookup=new Map(snapshotProducts(detail).map(product=>[product.id,product]));
-  const plans=snapshotRows(detail);
-  const rowHtml=plan=>{
-    const product=lookup.get(plan.product_id);
-    return `<tr><td>${esc(product.brand)} / ${esc(product.model)}</td><td>${esc(product.version||plan.product_id)}</td>
-      <td>${esc(plan.month)}</td><td class="number">${plan.forecast==null?'待维护':fmt(plan.forecast)}</td><td class="number">${plan.sop==null?'待维护':fmt(plan.sop)}</td>
-      <td class="number">${plan.actual_receipt==null?'—':fmt(plan.actual_receipt)}</td><td>${esc(plan.owner)}</td><td>${esc(plan.reason)}</td><td>${esc(plan.notes)}</td></tr>`;
+  const {months,products,groups}=snapshotMatrix(detail);
+  const infoFields=[['owner','维护人'],['reason','调整原因'],['notes','调整说明']];
+  const hasInfo=detail.plans?.some(row=>infoFields.some(([field])=>row[field]));
+  const rowHtml=product=>{
+    const cells=groups.get(product.id)||new Map();
+    const label=archiveLabel([product.brand,product.model].filter(Boolean).join(' · '),product.version||product.id);
+    const values=[...cells.values()];
+    const metrics=[['sop','SOP计划量']];
+    if(values.some(row=>row.forecast!=null))metrics.push(['forecast','预测销量']);
+    if(values.some(row=>row.actual_receipt!=null))metrics.push(['actual_receipt','实际入库量']);
+    return archiveMetricRows(label,months,cells,metrics,{
+      infoFields:infoFields.filter(([field])=>values.some(row=>row[field]))
+    });
   };
-  const batchSize=48;
-  const rows=plans.slice(0,batchSize).map(rowHtml).join('');
+  const batchSize=32;
+  const rows=products.slice(0,batchSize).map(rowHtml).join('');
   const through=meta.data_through_label||meta.data_through;
   const salesDate=meta.sales_available_at_cutoff===false?'截点时暂无销量参考数据':
     through?`销量参考数据截至 ${through}`:'销量参考数据截止时间未记录';
   $('#snapshot-detail').innerHTML=`<div class="card page-section"><div class="panel-head"><div>
     <h2>${esc(snapshot.label||snapshot.business_date)} · 快照明细</h2>
     <p>截点 ${dateText(snapshot.cutoff_at)} · 实际生成 ${dateText(snapshot.created_at)} · 历史只读</p></div>
-    ${button('下载Excel备份','export-snapshot')}</div>
-    <div class="table-scroll" tabindex="0" aria-label="快照计划明细"><table class="detail-table"><thead><tr>
-      <th>品牌 / 车型</th><th>版本</th><th>目标月</th><th class="number">计划代表预测销量</th><th class="number">SOP计划量</th><th class="number">实际入库量</th><th>维护人</th><th>调整原因</th><th>调整说明</th>
-    </tr></thead><tbody>${rows||'<tr><td colspan="9" class="empty-state">此截点暂无计划明细</td></tr>'}</tbody></table></div>
+    <div class="toolbar">${hasInfo?'<button type="button" id="snapshot-info" class="button small lock-toggle" aria-pressed="false">维护信息</button>':''}
+    ${button('下载Excel备份','export-snapshot','small')}</div></div>
+    ${rows?archiveSheet('快照计划明细',months,rows):'<div class="empty-state">此截点暂无计划明细</div>'}
     <div class="table-footer">${esc(salesDate)}</div></div>`;
-  if(plans.length<=batchSize)return;
+  if(hasInfo){
+    const toggle=$('#snapshot-info');
+    toggle.onclick=()=>toggle.setAttribute('aria-pressed',String(toggle.getAttribute('aria-pressed')!=='true'));
+  }
+  if(products.length<=batchSize)return;
   // Only extend the visible snapshot. Detached tables take their listeners with them.
-  const body=$('#snapshot-detail tbody');
-  const scroller=body.closest('.table-scroll');
+  const table=$('#snapshot-detail .plan-table');
+  const scroller=table.closest('.table-scroll');
   let offset=batchSize;
   function append(count){
-    body.insertAdjacentHTML('beforeend',plans.slice(offset,offset+count).map(rowHtml).join(''));
+    table.insertAdjacentHTML('beforeend',products.slice(offset,offset+count).map(rowHtml).join(''));
     offset+=count;
-    if(offset>=plans.length){
+    if(offset>=products.length){
       scroller.removeEventListener('scroll',loadMore);
-      snapshotRowLoaders.delete(body);
+      snapshotRowLoaders.delete(table);
     }
   }
   function loadMore(){
     if(scroller.scrollHeight-scroller.scrollTop<=scroller.clientHeight*2)append(batchSize);
   }
-  snapshotRowLoaders.set(body,()=>append(plans.length-offset));
+  snapshotRowLoaders.set(table,()=>append(products.length-offset));
   scroller.addEventListener('scroll',loadMore,{passive:true});
 }
 function snapshotProducts(d) {
@@ -601,11 +656,13 @@ function snapshotProducts(d) {
   }
   return prods;
 }
-function snapshotRows(d) {
-  if(d.snapshot?.kind==='backfill')return d.plans||[];
-  const saved=new Map((d.plans||[]).map(r=>[key(r.product_id,r.month),r]));
-  const visible=[...new Set([...(d.meta?.months||[]),...(d.plans||[]).map(r=>r.month)])].sort();
-  return snapshotProducts(d).flatMap(p=>visible.map(month=>saved.get(key(p.id,month))||{product_id:p.id,month,forecast:null,sop:null,owner:'',notes:''}));
+function snapshotMatrix(d) {
+  const sparse=d.snapshot?.kind==='backfill',plans=d.plans||[];
+  const calendar=sparse?[]:(d.meta?.months||d.snapshot?.meta?.months||[]);
+  const months=[...new Set([...calendar,...plans.map(row=>row.month)])].sort();
+  const groups=archiveGroups(plans,row=>row.product_id);
+  const products=months.length?snapshotProducts(d).filter(p=>!sparse||groups.has(p.id)):[];
+  return {months,products,groups};
 }
 async function compareSnapshots() {
   const left=$('#snapshot-left').value,right=$('#snapshot-right').value;
