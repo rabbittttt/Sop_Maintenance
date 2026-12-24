@@ -66,7 +66,7 @@ function matchingFixture(params) {
   const months=Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0'));
   if(year!=='2026')return {year,months,rows:[],weeks:[]};
   const row=(kind,brand='',model='')=>({kind,brand,model,scores:[0,95,...Array(10).fill(null)],
-    actuals:[0,95,...Array(10).fill(null)],statuses:months.map((_,i)=>i<2?'official':'missing')});
+    actuals:[5,95,1000,...Array(9).fill(null)],statuses:months.map((_,i)=>i<2?'official':i===2?'pending':'missing')});
   const rows=[['智界','R7 2026款'],['享界','S9 2026款']]
     .filter(([b,m])=>(!params.get('brand')||params.get('brand')===b)&&(!params.get('model')||params.get('model')===m))
     .flatMap(([b,m])=>[row('model',b,m),row('brand',b)]);
@@ -719,8 +719,9 @@ async function checkAnnualMatching(page) {
     assert.equal(await page.locator('main input[type="month"]').count(),0);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     assert.deepEqual(await scores.locator('thead th').allTextContents(),
-      ['品牌 / 车型',...Array.from({length:12},(_,i)=>'2026.'+String(i+1).padStart(2,'0')),'年均匹配率']);
-    assert.equal(await scores.locator('.match-total .match-sum').innerText(),'47.5%');
+      ['品牌 / 车型',...Array.from({length:12},(_,i)=>'2026.'+String(i+1).padStart(2,'0')),'年度匹配率']);
+    assert.equal(await scores.locator('.match-total .match-sum').innerText(),'90.3%');
+    assert.match(await page.locator('.match-report .sheet-meta').innerText(),/90\.3%/);
     const toggle=scores.locator('[data-match-brand="享界"]');
     const modelRow=scores.locator('.match-model[data-brand="享界"]');
     assert.equal(await modelRow.locator('th').innerText(),'S9 2026款');
@@ -731,8 +732,8 @@ async function checkAnnualMatching(page) {
     assert.equal(await weeks.count(),0);
     assert.equal(await modelRow.isVisible(),false);
     assert.equal(await scores.locator('.match-model[data-brand="智界"]').isVisible(),true);
-    assert.deepEqual((await scores.locator('.match-total [data-month]').allTextContents()).slice(0,3),['0','95','—']);
-    assert.equal(await scores.locator('.match-total .match-sum').innerText(),'95');
+    assert.deepEqual((await scores.locator('.match-total [data-month]').allTextContents()).slice(0,3),['5','95','1,000']);
+    assert.equal(await scores.locator('.match-total .match-sum').innerText(),'1,100');
     const weekly=page.getByRole('button',{name:'周度计委确认量',exact:true});
     await weekly.click();
     assert.equal(await weekly.getAttribute('aria-pressed'),'true');
@@ -774,7 +775,7 @@ async function checkAnnualMatching(page) {
     assert.equal(await scores.locator('.match-brand:visible').count(),2);
     await all.click();
     assert.equal(await scores.locator('.match-model:visible').count(),2);
-    assert.equal(await scores.locator('.match-total .match-sum').innerText(),'47.5%');
+    assert.deepEqual(await scores.locator('tbody .match-sum').allTextContents(),Array(5).fill('90.3%'));
     await weekly.click();
     if(width===390)await page.locator('#tools-btn').click();
     await page.getByRole('button',{name:'下一年'}).click();
@@ -787,6 +788,8 @@ async function checkAnnualMatching(page) {
       const csv=await download('[data-action="export-match-year"]');
       assert.match(csv,/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29","100","100".*"200".*2025\/09\/30 · 二级计委 第2次/);
       assert.ok(csv.includes('2026/12/28'));
+      assert.ok(csv.includes('年度匹配率（按实际入库量加权）'));
+      assert.equal(csv.split('"90.3%"').length-1,5);
     }
     await page.locator('[data-match-metric="scores"]').click();
     for(const [kind,model] of [['brand',''],['model','S9 2026款']]) {
@@ -1174,7 +1177,7 @@ async function checkLegacyMatching(page,state) {
   assert.equal(await page.locator('.match-total [data-month]').count(),12);
   assert.equal(await page.locator('.match-total [data-month="2026-02"]').innerText(),'0.0%');
   assert.equal(await page.locator('.match-total [data-month="2026-03"]').innerText(),'—');
-  assert.equal(await page.locator('.match-total .match-sum').innerText(),'47.5%');
+  assert.equal(await page.locator('.match-total .match-sum').innerText(),'95.0%');
   await page.locator('[data-match-metric="weeks"]').click();
   assert.equal(await page.locator('.match-weeks tbody tr').first().locator('td').first().innerText(),'100');
   assert.equal(await page.locator('.match-weeks tbody .match-second').last().innerText(),'2026/12/28');

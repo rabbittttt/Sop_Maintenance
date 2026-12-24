@@ -208,7 +208,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.db.execute("SELECT payload FROM snapshots WHERE id=?",
                                                (snapshot_id,)).fetchone()[0], original)
 
-    def test_matching_aggregates_before_ratio_and_requires_all_weeks(self):
+    def test_matching_weights_model_scores_by_receipts(self):
         self.save(self.plan(sop=200), self.plan(pid="b", sop=20))
         confirm_month(self.store, "2026-10")
         self.finish_month()
@@ -219,9 +219,56 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(result["rows"][0]["business_date"], "2026-07-05")
         self.assertEqual(result["complete_weeks"], 14)
         self.assertEqual(result["actual"], 160)
-        self.assertAlmostEqual(result["score"], 160 / 220 * 100)
+        expected = (100 * 50 + 60 * (20 / 60 * 100)) / 160
+        self.assertAlmostEqual(result["score"], expected)
+        for row in result["rows"]:
+            self.assertEqual(row["plan"], 220)
+            self.assertAlmostEqual(row["match"], expected)
+            self.assertAlmostEqual(row["contribution"], expected * WEIGHTS[row["week"]])
         self.assertEqual(result["status"], "official")
         self.assertEqual([row["week"] for row in result["rows"]], list(range(13, -1, -1)))
+
+    def test_annual_matching_weights_scored_months_by_receipts(self):
+        # Opposite model errors cancel in the raw total, but not in the matching rate.
+        for period, plans in [("2026-10", (200, 900)), ("2026-11", (50, 50))]:
+            self.save(*(self.plan(pid, period, value) for pid, value in zip(("a", "b"), plans)))
+            confirm_month(self.store, period)
+        self.current = datetime(2027, 1, 1, tzinfo=TZ)
+        for pid, value in (("a", 100), ("b", 1000)):
+            self.receive(pid, value)
+            self.receive(pid, 50, month="2026-11")
+            self.receive(pid, 500, month="2026-12")  # No committee decision this month.
+
+        report = self.store.annual_matching("2026")
+        october = (50 * 100 + 90 * 1000) / 1100
+        for row in report["rows"]:
+            if row["kind"] == "model":
+                expected = (50 * 100 + 100 * 50) / 150 if row["model"] == "M" else (90 * 1000 + 100 * 50) / 1050
+                self.assertAlmostEqual(row["annual_score"], expected)
+                continue
+            self.assertEqual(row["actuals"][-3:], [1100, 100, 1000])
+            self.assertAlmostEqual(row["scores"][9], october)
+            self.assertAlmostEqual(row["scores"][10], 100)
+            self.assertIsNone(row["scores"][11])
+            self.assertAlmostEqual(row["annual_score"], 87.5)
+        self.assertAlmostEqual(self.store.matching("2026-10")["score"], october)
+
+    def test_matching_zero_receipt_weights_and_incomplete_scopes(self):
+        self.save(self.plan(sop=0), self.plan(pid="b", sop=100))
+        confirm_month(self.store, "2026-10")
+        self.finish_month()
+        self.receive(value=0)
+        self.receive("b", 0)
+        result = self.store.matching("2026-10")
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["rows"][0]["status"], "zero_weight")
+        self.assertIsNone(self.store.annual_matching("2026")["rows"][-1]["annual_score"])
+        self.receive("b", 100, revision=1, status="pending")
+        self.assertIsNone(self.store.matching("2026-10")["score"])
+        self.receive("b", 100, revision=2)
+        self.assertAlmostEqual(self.store.matching("2026-10")["score"], 100)
+        self.receive(value=100, revision=1)
+        self.assertAlmostEqual(self.store.matching("2026-10")["score"], 50)
 
     def test_missing_pending_unfinished_and_zero_are_distinct(self):
         self.save(self.plan(sop=0))

@@ -332,18 +332,18 @@ def matching_history(store, products_by_month, cutoffs, catalog=None):
     return weeks, {str(did): meetings[did] for did in sorted(used)}
 
 
-def matching_total(history, cutoff, month, keys):
-    """A partial committee scope must never be published as a total."""
+def matching_plans(history, cutoff, month, keys):
+    """Keep the model keys for receipt weighting and require the whole scoring scope."""
     if cutoff not in history:
         return None, [], "future"
     latest = history[cutoff][month]
-    amounts = [latest[key] for key in keys if key in latest]
-    sources = sorted({decision for _, decision in amounts})
-    if not keys or len(amounts) != len(keys):
+    plans = {key: latest[key][0] for key in keys if key in latest}
+    sources = sorted({latest[key][1] for key in plans})
+    if not keys or len(plans) != len(keys):
         return None, sources, "missing_decision"
-    if any(value is None for value, _ in amounts):
+    if any(value is None for value in plans.values()):
         return None, sources, "missing_plan"
-    return sum(value for value, _ in amounts), sources, "complete"
+    return plans, sources, "complete"
 
 
 def state(store, current_period, base_revision, months, catalog):

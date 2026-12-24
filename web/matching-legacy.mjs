@@ -41,9 +41,13 @@ function addMonth(row, month, keys, amounts, history, zero, current) {
     if (plans.includes(undefined)) { status = 'missing_decision'; continue; }
     if (plans.some(r=>r.sop == null)) { status = 'missing_plan'; continue; }
     if (notSettled) { status = notSettled; continue; }
-    const plan = plans.reduce((sum,r)=>sum+r.sop,0);
-    if (plan === 0 && actual === 0) { status = 'undefined_zero'; continue; }
-    score += Math.min(plan,actual)/Math.max(plan,actual)*100*weight(n);
+    if (!actual && keys.length>1) { status = 'zero_weight'; continue; }
+    if (!actual && !plans[0].sop) { status = 'undefined_zero'; continue; }
+    const weighted = plans.reduce((sum,{sop},i)=>{
+      const quantity = receipts[i].quantity;
+      return quantity ? sum + quantity * (Math.min(sop,quantity)/Math.max(sop,quantity)) : sum;
+    },0);
+    score += (actual ? weighted/actual : 0)*100*weight(n);
   }
   row.actuals.push(actual);
   row.scores.push(status === 'official' ? score : null);

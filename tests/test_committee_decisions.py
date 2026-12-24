@@ -375,6 +375,13 @@ class CommitteeDecisionsTest(unittest.TestCase):
                 self.assertEqual(row["scores"][:11], [None] * 11)
                 self.assertAlmostEqual(row["scores"][11], monthly["score"])
                 self.assertEqual(row["actuals"][11], monthly["actual"])
+        # R7 versions share one model score, and brand volumes differ.
+        zhijie = next(r for r in rows if r["kind"] == "brand" and r["brand"] == "智界")
+        # The second meeting changed R7 only for W2, W1 and W0 (40% combined).
+        r7_score = (80 / 100 * .60 + 80 / 120 * .40) * 100
+        weighted = r7_score * 80 + (40 / 70 * 100) * 70 + 0 * 5
+        self.assertAlmostEqual(zhijie["scores"][11], weighted / 155)
+        self.assertAlmostEqual(rows[-1]["annual_score"], (weighted + 100 * (75 + 30)) / 260)
         # A confirmed zero plan against positive receipts has a real zero score.
         self.assertEqual(next(r["scores"][11] for r in rows if r["model"] == "S7 2026款"), 0)
         weeks = {row["business_date"]: row["plans"][11] for row in report["weeks"]}

@@ -29,6 +29,20 @@ WEIGHTS = {**{i: 0.02 for i in range(9, 14)}, **{i: 0.075 for i in range(5, 9)},
            **{i: 0.10 for i in range(1, 5)}, 0: 0.20}
 
 
+def _receipt_weighted_score(pairs):
+    """Weight eligible model or month scores by their unrounded receipt quantities."""
+    weighted, total = 0.0, 0
+    for score, quantity in pairs:
+        if score is not None and quantity:
+            weighted += score * quantity
+            total += quantity
+    return weighted / total if total else None
+
+
+def _model_match(plan, actual):
+    return min(plan, actual) / max(plan, actual) * 100 if plan or actual else None
+
+
 class ValidationError(ValueError):
     pass
 
@@ -1645,11 +1659,12 @@ class SOPStore:
 
     @staticmethod
     def _matching_result(month, products, zero, amounts, history, now):
-        from .committee import _model_key, matching_total
+        from .committee import _model_key, matching_plans
         from .receipt_actuals import combined
 
-        keys = {_model_key(p) for p in products}
-        actual_record = combined([amounts.get((key, month)) for key in keys])
+        keys = sorted({_model_key(p) for p in products})
+        receipts = {key: amounts.get((key, month)) for key in keys}
+        actual_record = combined(receipts.values())
         actual = actual_record["quantity"]
         current_month = now.astimezone(TZ).strftime("%Y-%m")
         actual_status = ("missing" if actual is None else "pending" if actual_record["status"] == "pending"
@@ -1658,16 +1673,23 @@ class SOPStore:
         rows = []
         for week, day in days:
             cutoff = cutoff_for(day)
-            plan, decision_ids, status = matching_total(history, stamp(cutoff), month, keys)
+            plans, decision_ids, status = matching_plans(history, stamp(cutoff), month, keys)
+            plan = sum(plans.values()) if plans is not None else None
             match = None
-            if plan is not None:
+            if plans is not None:
                 if actual_status != "settled":
                     status = actual_status
-                elif actual == 0 and plan == 0:
-                    status = "undefined_zero"
+                elif len(keys) == 1:
+                    match = _model_match(plan, actual)
+                    if match is None:
+                        status = "undefined_zero"
                 else:
-                    match = min(plan, actual) / max(plan, actual) * 100
-                    status = "complete"
+                    # Monthly receipt weights are constant across all 14 weekly contributions.
+                    match = _receipt_weighted_score(
+                        (_model_match(plans[key], receipts[key]["quantity"]), receipts[key]["quantity"])
+                        for key in keys)
+                    if match is None:
+                        status = "zero_weight"
             rows.append({"week": week, "business_date": day.isoformat(), "cutoff_at": stamp(cutoff),
                          "snapshot_id": None, "decision_ids": decision_ids, "plan": plan, "actual": actual,
                          "match": match, "weight": WEIGHTS[week],
@@ -1681,7 +1703,9 @@ class SOPStore:
                 "score": sum(r["contribution"] for r in rows) if official else None,
                 "status": "official" if official else "incomplete", "rows": rows,
                 "product_count": len(products), "weight_total": sum(WEIGHTS.values()),
-                "formula": "min(actual, committee_plan) / max(actual, committee_plan) * 100", "official": official}
+                "formula": ("min(actual, committee_plan) / max(actual, committee_plan) * 100" if len(keys) == 1
+                            else "sum(model_match_percent * model_actual) / sum(model_actual)"),
+                "official": official}
 
     def matching(self, month, brand="", model="", product_id="", zero_week_date=""):
         from .committee import matching_history
@@ -1724,7 +1748,7 @@ class SOPStore:
             cutoffs = [stamp(t) for t in map(cutoff_for, timeline) if t <= now]
             history, decisions = matching_history(self, products, cutoffs, catalog)
 
-        # Each subtotal uses the models applicable in that month, never a mean of model scores.
+        # The set of applicable models and their receipt weights can change each month.
         groups = defaultdict(lambda: defaultdict(list))
         for month, items in products.items():
             for p in items:
@@ -1752,7 +1776,8 @@ class SOPStore:
                 statuses.append(next((r["status"] for r in reversed(detail["rows"])
                                       if r["status"] != "complete"), "official"))
             rows.append({"kind": kind, "brand": name, "model": label, "scores": scores,
-                         "statuses": statuses, "actuals": actuals})
+                         "statuses": statuses, "actuals": actuals,
+                         "annual_score": _receipt_weighted_score(zip(scores, actuals))})
 
         # The timeline is already filtered and keyed by model. The weekly matrix can
         # show confirmed quantities even when the scoring scope is still incomplete.
