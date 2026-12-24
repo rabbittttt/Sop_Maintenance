@@ -53,12 +53,31 @@ def _decision(store, body, products, plans, cells, owner, now, request_id):
     months = sorted({p["month"] for p in plans})
     sales = {"products": products}
     fields = body.get("committee")
-    if not isinstance(fields, dict) or set(fields) != {"level", "period", "meeting_no", "meeting_date"}:
-        raise ValidationError("请核对计委级别、期次、次数和实际决议日期。")
+    required = {"level", "period", "meeting_no", "meeting_date"}
+    allowed = required | {"scope", "brands", "model_keys"}
+    if not isinstance(fields, dict) or not required <= fields.keys() <= allowed:
+        raise ValidationError("请核对计委级别、期次、次数、实际决议日期和决策范围。")
+    # Clients predating the scope selector only supplied the four meeting fields.
+    if fields.keys() == required:
+        fields = {**fields, "scope": "models", "model_keys": list(cells)}
     req = committee.validate_request({
-        **fields, "scope": "models", "model_keys": list(cells), "base_revision": body["base_revision"],
+        **fields, "base_revision": body["base_revision"],
         "start_month": months[0], "end_month": months[-1]},
         store, sales, now[:7], months[-1], historical={"months": months, "base_revision": committee.revision(store)})
+    # Historic entries can cover retired models. Only the explicitly filled cells are frozen.
+    if req["scope"] != "all":
+        groups = committee._model_groups(sales)
+        if req["scope"] == "brands":
+            brands = set(req["brands"])
+            if brands - {group[0]["brand"] for group in groups.values()}:
+                raise ValidationError("所选计委品牌已不在车型目录中。")
+            selected = {key for key, group in groups.items() if group[0]["brand"] in brands}
+        else:
+            selected = set(req["model_keys"])
+            if selected - groups.keys():
+                raise ValidationError("所选计委车型已不在车型目录中。")
+        if cells.keys() - selected:
+            raise ValidationError("补录车型超出所选计委决策范围。")
     # The selected calendar can start before the first nonblank cell.
     start = validate_month(body.get("plan_start", req["period"]))
     if "plan_end" in body:

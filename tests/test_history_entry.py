@@ -120,6 +120,28 @@ class HistoricalEntriesTest(unittest.TestCase):
         self.submit(self.body(changes=[dict(model_key=self.model, month="2026-12", quantity=75)]))
         self.assertEqual(len(self.store.committee_decisions()["items"]), 2)
 
+    def test_entry_scope_preserves_selection_but_only_freezes_filled_cells(self):
+        for i, selection in enumerate([dict(scope="all"), dict(scope="brands", brands=["智界"]),
+                                       dict(scope="models", model_keys=[self.model, self.f.s7])], 1):
+            with self.subTest(scope=selection["scope"]):
+                meeting = dict(self.body()["committee"], meeting_no=i, **selection)
+                saved = self.submit(self.body(committee=meeting))
+                detail = self.store.get_committee_decision(saved["decision_id"])
+                decision = detail["decision"]
+                self.assertEqual(decision["scope"], selection["scope"])
+                self.assertEqual(decision["brands"], selection.get("brands", []))
+                self.assertEqual(decision["model_keys"], [self.model])
+                self.assertEqual([(r["month"], r["sop"]) for r in detail["amounts"]], [("2026-10", 110)])
+
+    def test_entry_rejects_out_of_scope_or_invalid_selections(self):
+        for selection in [dict(scope="brands", brands=["享界"]), dict(scope="models", model_keys=[self.f.s7]),
+                          dict(scope="brands", brands=["智界", "不存在"]), dict(scope="models", model_keys=[]),
+                          dict(scope="models", model_keys=[self.model, "不存在"]), dict(scope=""),
+                          dict(scope="all", brands=["智界"]), dict(brands=["智界"])]:
+            with self.subTest(selection=selection), self.assertRaises(ValidationError):
+                self.submit(self.body(committee={**self.body()["committee"], **selection}))
+        self.assertFalse(self.store.committee_decisions()["items"])
+
     def test_backfill_bounds_follow_selected_start_and_committee_level(self):
         def cell(month):
             return dict(model_key=self.model, month=month, quantity=0)

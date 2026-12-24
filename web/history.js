@@ -50,7 +50,8 @@ function committeeModelName(modelKey){
 function committeeScopeName(decision){
   if(decision.scope==='all')return '全部';
   if(decision.scope==='brands')return (decision.brands||[]).join('、');
-  return (decision.model_keys||[]).map(committeeModelName).join('、');
+  const keys=decision.model_keys||[];
+  return keys.length===1?committeeModelName(keys[0]):'按车型';
 }
 function committeeHistoryMonths({start_month,end_month}){
   if(!start_month||!end_month)return '';

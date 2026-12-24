@@ -485,9 +485,16 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   padding: 12px 14px; border-bottom: 1px solid var(--border);
 }
 .entry-fields .field { flex: 0 1 166px; min-width: 0; }
+.entry-fields .entry-meetings { flex-basis: 342px; grid-column: 1 / -1; }
+#receipt-meeting { text-overflow: ellipsis; }
+#receipt-selection { padding: 0 14px 10px; border-bottom: 1px solid var(--border); }
+#receipt-selection .committee-options-list { max-height: min(9rem,20dvh); }
+#receipt-selection label { overflow-wrap: anywhere; }
 .entry-fields :is(input,select) { width: 100%; min-width: 0; }
 #receipt-count { min-height: var(--control-height); margin-left: auto; }
 #receipt-form .inline-error:not(:empty) { margin: 10px 14px; }
+.entry-table .entry-qty[readonly] { background: var(--blue-soft); color: var(--text); border-color: transparent; }
+.entry-table .entry-qty + small { text-align: right; }
 #receipt-preview .panel-head strong { overflow-wrap: anywhere; font-size: var(--type-table); }
 #receipt-preview .table-scroll { max-height: 60dvh; }
 #receipt-preview :is(th,td) { padding: 6px 12px; }
@@ -510,6 +517,8 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   #receipt-through { flex: 1 0 100%; justify-content: end; }
   .entry-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; padding: 10px; }
   .entry-fields :is(input,select) { padding-inline: 6px; }
+  #receipt-count { min-height: 24px; grid-column: 1 / -1; }
+  #receipt-selection { padding-inline: 10px; }
   .entry-table tbody .match-first { padding-inline: 6px; }
   .entry-qty { min-height: 42px; }
   #receipt-preview .detail-table :is(th,td) { padding: 7px 5px; min-width: 0; font-size: var(--type-note); }

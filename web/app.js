@@ -1667,15 +1667,17 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   const initialKind=(month || matchMetric==='actuals')?'receipt':'committee';
   month ||= defaultReceiptMonth();
   const request=++activeRequest;
-  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=committee-template-1');
+  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=committee-records-1');
   if(request!==activeRequest||page!=='matching'||!access.canWrite)return;
   const catalog=new Map();
   for(const p of allProducts()){
-    if(p.read_only || (brand && brand!==p.brand) || (model && model!==p.model))continue;
+    if(p.read_only)continue;
     const key=modelGroupKey(p);
-    if(!catalog.has(key))catalog.set(key,{key,brand:p.brand,model:p.model,parent_generation:p.parent_generation});
+    if(!catalog.has(key))catalog.set(key,{key,value:key,brand:p.brand,model:p.model,
+      parent_generation:p.parent_generation,parent:p.parent_generation,summary:!!p.summary_generation});
   }
-  const models=[...catalog.values()].sort((a,b)=>compareBrands(a.brand,b.brand)||a.model.localeCompare(b.model,'zh-CN',{numeric:true}));
+  const scopeModels=[...catalog.values()].sort((a,b)=>compareBrands(a.brand,b.brand)||a.model.localeCompare(b.model,'zh-CN',{numeric:true}));
+  const models=scopeModels.filter(p=>(!brand || p.brand===brand) && (!model || p.model===model));
   if(!models.length)return toast('没有可维护的车型',true);
   const targets=models.filter(p=>p.brand===receiptBrand && p.model===receiptModel);
   if(receiptModel&&!targets.length)return toast('该车型为只读汇总，请按单代际维护',true);
@@ -1692,7 +1694,8 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   entryEditing=true;
   openReceiptEditor({host:$('#receipt-entry'),actions:$('#primary-actions'),models,initial:targets.length===1?targets[0]:null,
     records:state.receipt_actuals||[],month,yearMonths,shift,today:state.now.slice(0,10),
-    kind:initialKind,icon:planToolIcon,
+    kind:initialKind,icon:planToolIcon,api,committeeBatchTitle,committeeSelectionControls,
+    scopeModels,initialScope:model?'models':brand?'brands':'',
     owner:access.user||owner,identified:hasTrustedOperator(),esc,opt,requestId:gridUUID,canWrite:()=>access.canWrite,
     cancel:()=>{exit();matchingPage();},
     save:async body=>{

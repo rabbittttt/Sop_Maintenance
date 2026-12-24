@@ -495,6 +495,18 @@ async function checkHistoryEntry(page,state) {
     posts.push(route.request().postDataJSON());
     return route.fulfill({json:{ok:true,saved_count:1}});
   });
+  const decision={id:15,level:2,period:'2025-10',meeting_no:2,meeting_date:'2025-11-09',
+    recorded_at:'2025-11-09T10:00:00+08:00',start_month:'2025-09',end_month:'2027-01',
+    scope:'models',model_keys:[key,'享界|S9 2026款'],model_count:2,owner:'测试'};
+  const batch_amounts=[{decision_id:15,model_key:key,month:'2025-09',sop:180},
+    {decision_id:16,model_key:key,month:'2025-10',sop:0},
+    {decision_id:16,model_key:'享界|S9 2026款',month:'2025-11',sop:120}];
+  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[
+    decision,{...decision,id:16,correction_status:'已更正'},{...decision,id:17,meeting_no:3,correction_status:'已作废'}
+  ]}}));
+  await page.route(origin+'/api/committee-decisions/15',route=>route.fulfill({json:{
+    decision,amounts:batch_amounts.slice(0,1),batch_amounts
+  }}));
   await page.route(origin+'/api/history-entries',route=>{
     posts.push(route.request().postDataJSON());
     return route.fulfill({json:{ok:true,decision_id:1}});
@@ -519,6 +531,10 @@ async function checkHistoryEntry(page,state) {
   assert.deepEqual(await page.locator('#receipt-form [data-kind]').allTextContents(),['计委决策量','实际入库量']);
   assert.equal(await page.locator('#receipt-date,#receipt-label').count(),0);
   assert.equal(await page.locator('#receipt-level').inputValue(),'');
+  const scope=page.locator('#receipt-scope'), meeting=page.locator('#receipt-meeting');
+  assert.deepEqual(await scope.locator('option').allTextContents(),['选择范围','全部','按品牌','按车型']);
+  assert.ok(await page.locator('#receipt-import').isDisabled());
+  await scope.selectOption('all');
   const start=page.locator('#receipt-start'), end=page.locator('#receipt-end'), level=page.locator('#receipt-level');
   const reset=page.locator('#receipt-reset-end');
   assert.ok(await end.isEnabled());
@@ -553,13 +569,18 @@ async function checkHistoryEntry(page,state) {
   assert.equal(posts[1].plan_start,'2025-10');
   assert.equal(posts[1].plan_end,'2025-12');
   assert.deepEqual(posts[1].changes.map(c=>c.month),['2025-10','2025-12','2025-10','2025-11']);
-  assert.deepEqual(posts[1].committee,{level:1,meeting_date:'2026-01-10',period:'2026-01',meeting_no:1});
+  assert.deepEqual(posts[1].committee,{level:1,meeting_date:'2026-01-10',period:'2026-01',meeting_no:1,scope:'all'});
   assert.ok(!('business_date' in posts[1]) && !('label' in posts[1]));
   assert.deepEqual(posts[1].changes.map(c=>c.quantity),[10,0,12,15]);
   await page.locator('[data-match-metric="actuals"]').click();
   await open();
   await page.locator('#receipt-batch').waitFor();
   await page.locator('[data-kind="committee"]').click();
+  await scope.selectOption('brands');
+  const choices=page.locator('#receipt-selection');
+  await choices.locator('input[value="智界"]').check();
+  await choices.locator('input[value="享界"]').check();
+  assert.equal(await page.locator('#receipt-grid tbody tr').count(),3);
   await level.selectOption('2');
   await page.locator('#receipt-day').fill('2025-11-09');
   await page.locator('#receipt-period').fill('2025-10');
@@ -612,7 +633,8 @@ async function checkHistoryEntry(page,state) {
   assert.equal(posts[2].base_revision,12);
   assert.equal(posts[2].plan_start,'2025-09');
   assert.equal(posts[2].plan_end,'2027-01');
-  assert.deepEqual(posts[2].committee,{level:2,meeting_date:'2025-11-09',period:'2025-10',meeting_no:1});
+  assert.deepEqual(posts[2].committee,{level:2,meeting_date:'2025-11-09',period:'2025-10',meeting_no:1,
+    scope:'brands',brands:['智界','享界']});
   assert.deepEqual(posts[2].changes.map(c=>[c.month,c.quantity]),[['2025-09',0],['2026-01',123],['2027-01',45]]);
   await open();
   await page.locator('#receipt-range').selectOption('rolling');
@@ -636,6 +658,53 @@ async function checkHistoryEntry(page,state) {
   await page.locator('.match-scores').waitFor();
   assert.equal(posts[3].changes.length,52);
   assert.equal(posts[3].changes.at(-1).batch,'CSV批次');
+
+  await page.locator('[data-match-metric="scores"]').click();
+  await open();
+  await meeting.selectOption({index:1});
+  assert.equal(await meeting.locator('option').count(),2,'One choice per active meeting');
+  assert.equal(await page.locator('#receipt-day').inputValue(),'2025-11-09');
+  assert.equal(await page.locator('#receipt-period').inputValue(),'2025-10');
+  assert.equal(await start.inputValue(),'2025-09');
+  assert.equal(await end.inputValue(),'2027-01');
+  const saved=page.locator('#receipt-grid input[readonly]');
+  await saved.first().waitFor();
+  assert.deepEqual(await saved.evaluateAll(inputs=>inputs.map(input=>input.value)),['180','0','120']);
+  assert.ok(await page.locator('#receipt-save').isDisabled());
+  await page.locator('#receipt-number').fill('1');
+  assert.equal(await saved.count(),0);
+  await page.locator('#receipt-number').fill('2');
+  await saved.first().waitFor();
+  await scope.selectOption('models');
+  await choices.locator('input[value="智界|R7 2026款"]').check();
+  assert.equal(await page.locator('#receipt-grid tbody tr').count(),1);
+  assert.equal(await saved.count(),2);
+  await page.setViewportSize({width:390,height:850});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await paste('90\t0\t200');
+  assert.equal(await page.locator('#receipt-grid input.changed').count(),0);
+  await paste('180\t0\t200');
+  assert.equal(await page.locator('#receipt-grid input.changed').count(),1);
+  await page.locator('#receipt-grid input.changed').first().fill('');
+  const upload=qty=>page.locator('#receipt-file').setInputFiles({name:'补录.csv',mimeType:'text/csv',
+    buffer:Buffer.from('品牌,车型,2025-09,2025-10,2025-11\r\n智界,R7 2026款,'+qty+',0,200')});
+  await upload(99);
+  await preview.locator('[data-existing]').first().waitFor();
+  assert.equal(await preview.locator('[data-existing]').first().innerText(),'180');
+  assert.ok(await page.locator('#receipt-save').isDisabled());
+  await preview.getByRole('button',{name:'移除文件'}).click();
+  await upload(180);
+  await preview.locator('[data-existing]').first().waitFor();
+  assert.match(await page.locator('#receipt-count').innerText(),/待保存 1 条/);
+  await page.locator('#receipt-save').click();
+  await page.locator('.match-scores').waitFor();
+  assert.deepEqual(posts[4].changes,[{model_key:key,month:'2025-11',quantity:200}]);
+  assert.deepEqual(posts[4].committee,{level:2,meeting_date:'2025-11-09',period:'2025-10',
+    meeting_no:2,scope:'models',model_keys:[key]});
+  await page.setViewportSize({width:1440,height:900});
+  await page.locator('[data-page="history"]').click();
+  await page.locator('[data-committee-decision="15"]').waitFor();
+  assert.equal(await page.locator('[data-committee-decision="15"] p').innerText(),'按车型 · 计划月份 2025-09—2027-01');
 }
 
 async function checkLegacyMatching(page,state) {
