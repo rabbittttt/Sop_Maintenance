@@ -10,7 +10,7 @@ from uuid import uuid4
 from openpyxl import load_workbook
 
 from sop.committee import _model_key
-from sop.reconcile import Reconciliation
+from sop.reconcile import Reconciliation, _saved_report
 from sop.reconcile_committee import _frozen_values
 from sop.reconcile_export import summary_bytes, workbook_bytes
 from sop.store import SOPStore, TZ
@@ -62,6 +62,33 @@ class CommitteeReconciliationTest(unittest.TestCase):
     def groups(self):
         return self.service.detail("workspace")["result"]["groups"]
 
+    def model_group(self, groups, model="M"):
+        return next(g for g in groups if g["period"] == self.period and g["model"] == f"A {model} 2026款")
+
+    def test_version_redistribution_has_no_change_alert_even_in_saved_reports(self):
+        self.edit(a=60, b=40, c=20)
+        self.decide("2026-10-10", 1)
+        self.edit(a=90, b=10, c=30)
+        report = self.service.detail("workspace")
+        result = report["result"]
+        m, n = (self.model_group(result["groups"], key) for key in ("M", "N"))
+        self.assertEqual(m["plan_change"]["current_month_latest"]["delta"], 0)
+        self.assertEqual(n["plan_change"]["current_month_latest"]["delta"], 10)
+        version = next(g for g in result["groups"] if g["target_id"] == "a")
+        self.assertNotIn("plan_change", version)
+        alert, = [i for i in result["issues"] if i.get("view") == "change"]
+        self.assertEqual((alert["group_key"], alert["type"]), (n["key"], "plan_change_large"))
+
+        # A legacy snapshot can contain both change and supply alerts for the same trim.
+        version["plan_change"] = m["plan_change"]
+        result["issues"].extend([{**alert, "id":"old", "group_key":version["key"]},
+                                 {**alert, "id":"keep", "type":"missing_data", "view":"supply", "group_key":version["key"]}])
+        saved = _saved_report(json.dumps(report))["result"]
+        self.assertEqual([i["id"] for i in saved["issues"] if i["id"] in ("old", "keep")], ["keep"])
+        self.assertEqual(saved["stats"]["issue_count"], len(saved["issues"]))
+        self.assertNotIn("plan_change", next(g for g in saved["groups"] if g["target_id"] == "a"))
+        self.assertEqual(self.model_group(saved["groups"])["plan_change"], m["plan_change"])
+
     def test_receipt_correction_cannot_become_a_committee_change_or_supply_plan(self):
         self.period = "2026-11"
         self.now = datetime(2026,10,27,9,tzinfo=TZ)
@@ -87,7 +114,9 @@ class CommitteeReconciliationTest(unittest.TestCase):
             group = next(g for g in result["groups"] if g["target_id"] == "a" and g["period"] == self.period)
             self.assertEqual((group["current_sop_plan"],group["values"]["inbound_actual"],group["supply_gap"]),
                              (3000,1800,100))
-            self.assertEqual(group["plan_change"]["two_months_prior_l1"]["delta"],0)
+            self.assertNotIn("plan_change", group)
+            model = self.model_group(result["groups"])
+            self.assertEqual(model["plan_change"]["two_months_prior_l1"]["delta"],0)
             issues = {i["type"] for i in result["issues"] if i["group_key"] == group["key"]}
             self.assertTrue({"plan_missed","supply_gap"} <= issues)
             self.assertFalse(any(i["type"] == "plan_change_large" for i in result["issues"]))
@@ -108,7 +137,7 @@ class CommitteeReconciliationTest(unittest.TestCase):
         self.edit(a=1250)
         snapshot = self.service.create_manual({"request_id":str(uuid4()), "owner":"计划员", "name":"排产复核"})
         saved = self.service.manual(snapshot["id"])
-        group = next(g for g in saved["result"]["groups"] if g["target_id"] == "a" and g["period"] == self.period)
+        group = self.model_group(saved["result"]["groups"])
         issue, = [i for i in saved["result"]["issues"] if i["group_key"] == group["key"] and i["type"] == "plan_change_large"]
         for date in ("2026-11-24", "2026-12-08"):
             self.assertIn(date, issue["detail"])
@@ -149,15 +178,16 @@ class CommitteeReconciliationTest(unittest.TestCase):
         self.decide("2026-12-10", 2, target="2027-02")
         self.edit(a=42, c=7)
         groups = {g["target_id"]:g for g in self.groups() if g["period"] == self.period}
-        compare = groups["a"]["plan_change"]
-        self.assertEqual(groups["a"]["current_sop_plan"], 42)
+        model = self.model_group(groups.values())
+        compare = model["plan_change"]
+        self.assertEqual(model["current_sop_plan"], 52)
         self.assertEqual([(v["decision_id"], v["level"], v["plan"], v["delta"]) for v in compare.values()],
-                         [(oct_id,1,30,12), (nov_id,1,33,9), (last_dec,3,40,2)])
-        other = groups["c"]["plan_change"]
+                         [(oct_id,1,40,12), (nov_id,1,43,9), (last_dec,3,50,2)])
+        other = self.model_group(groups.values(), "N")["plan_change"]
         self.assertEqual((other["current_month_latest"]["decision_id"], other["current_month_latest"]["delta"]), (first_dec,7))
         self.assertEqual(other["previous_month_l1"]["plan"], 0)
-        model = next(g for g in groups.values() if g["target_id"].startswith("model:") and g["current_sop_plan"] == 52)
-        self.assertEqual(model["plan_change"]["previous_month_l1"]["plan"], 43)
+        for pid in ("a", "b", "c"):
+            self.assertNotIn("plan_change", groups[pid])
         self.now = datetime(2026, 12, 11, 15, tzinfo=TZ)
         self.service.ensure_weekly()
         frozen = self.service.weekly("latest")
@@ -174,12 +204,11 @@ class CommitteeReconciliationTest(unittest.TestCase):
         self.edit(a=12, b=10)
         groups = {g["target_id"]:g for g in self.groups() if g["period"] == self.period}
         model = next(g for g in groups.values() if g["target_id"].startswith("model:") and g["current_sop_plan"] == 22)
-        for group in (model, groups["b"]):
-            last = group["plan_change"]["current_month_latest"]
-            self.assertEqual((last["decision_id"],last["plan"],last["delta"]), (latest,None,None))
-            previous = group["plan_change"]["previous_month_l1"]
-            self.assertEqual((previous["month"],previous["decision_id"],previous["delta"]), ("2026-11",None,None))
-        self.assertEqual(groups["a"]["plan_change"]["current_month_latest"]["delta"], 3)
+        last = model["plan_change"]["current_month_latest"]
+        self.assertEqual((last["decision_id"],last["plan"],last["delta"]), (latest,None,None))
+        previous = model["plan_change"]["previous_month_l1"]
+        self.assertEqual((previous["month"],previous["decision_id"],previous["delta"]), ("2026-11",None,None))
+        self.assertNotIn("plan_change", groups["a"])
 
     def test_catalog_rename_retains_scope_and_a_conflicting_import_blocks_delta(self):
         self.now = datetime(2026, 12, 9, 9, tzinfo=TZ)
@@ -193,14 +222,14 @@ class CommitteeReconciliationTest(unittest.TestCase):
         self.assertEqual(model["plan_change"]["current_month_latest"]["plan"], 50)
         report = self.service.import_sources("workspace", {"owner":"资料", "revision":report["revision"],
             "source":{"name":"消息", "type":"text", "raw_text":"SOP 77辆"},
-            "records":[{"target_id":"a","model":"重命名","source_ref":"原文","metric":"sop_plan","quantity":77,
+            "records":[{"target_id":model["target_id"],"model":"重命名","source_ref":"原文","metric":"sop_plan","quantity":77,
                         "period":self.period,"granularity":"month","scope":"total"}]})
         report = self.service.update_records("workspace", {"owner":"资料","revision":report["revision"],
             "changes":[{"id":report["records"][0]["id"],"status":"confirmed"}]})
-        version = next(g for g in report["result"]["groups"] if g["target_id"] == "a")
-        self.assertIsNone(version["current_sop_plan"])
-        self.assertEqual(version["plan_change"]["current_month_latest"]["plan"], 30)
-        self.assertIsNone(version["plan_change"]["current_month_latest"]["delta"])
+        updated = next(g for g in report["result"]["groups"] if g["key"] == model["key"])
+        self.assertIsNone(updated["current_sop_plan"])
+        self.assertEqual(updated["plan_change"]["current_month_latest"]["plan"], 50)
+        self.assertIsNone(updated["plan_change"]["current_month_latest"]["delta"])
 
     def test_summary_uses_frozen_members_or_explicit_override_once(self):
         members = [{"id":key,"brand":"A","model":key,"version":"V","parent_generation":"G"} for key in ("a","b")]
@@ -216,25 +245,28 @@ class CommitteeReconciliationTest(unittest.TestCase):
 
     def test_export_distinguishes_negative_zero_and_missing_committee_comparisons(self):
         self.now = datetime(2026, 12, 9, 9, tzinfo=TZ)
-        self.edit(a=8, b=5)
+        self.edit(a=8, b=5, c=0)
         last = self.decide("2026-12-04", 2)
-        self.edit(b=1, c=0)
+        self.edit(b=1)
         detail = self.service.detail("workspace", include_baseline=True)
         labels = {t["id"]:t["label"] for t in detail["targets"]}
         book = load_workbook(BytesIO(workbook_bytes(detail)), read_only=True)
         self.addCleanup(book.close)
         headers, *rows = list(book["对账结果"].values)
-        version = next(r for r in rows if r[0] == labels["b"])
-        self.assertEqual([version[headers.index("计划量改动（" + name + "）")] for name in
+        model = self.model_group(detail["result"]["groups"])["model"]
+        row = next(r for r in rows if r[0] == model)
+        self.assertEqual([row[headers.index("计划量改动（" + name + "）")] for name in
                           ("两个月前一级计委","上月一级计委","本月最近一次计委")], [None,None,-4])
         matrix = {row[0]:row for row in rows}
-        self.assertEqual(matrix[labels["a"]][headers.index("计划量改动（本月最近一次计委）")], 0)
-        self.assertIsNone(matrix[labels["c"]][headers.index("计划量改动（本月最近一次计委）")])
+        for pid in ("a", "b", "c"):
+            self.assertIsNone(matrix[labels[pid]][headers.index("计划量改动（本月最近一次计委）")])
+        self.assertEqual(matrix["A N 2026款"][headers.index("计划量改动（本月最近一次计委）")], 0)
         header, *rows = list(book["计委对照"].values)
-        row = next(dict(zip(header,r)) for r in rows if r[0] == labels["b"] and r[3] == "本月最近一次计委")
+        self.assertEqual({r[0] for r in rows}, {model, "A N 2026款"})
+        row = next(dict(zip(header,r)) for r in rows if r[0] == model and r[3] == "本月最近一次计委")
         self.assertEqual([row[k] for k in ("计划所属月","基准月份","计委日期","计委级别","当前SOP计划量",
                                          "计委计划量","计划量改动","结论编号")],
-                         [self.period, "2026-12", "2026-12-04", 2, 1, 5, -4, last])
+                         [self.period, "2026-12", "2026-12-04", 2, 9, 13, -4, last])
 
     def test_model_total_override_blocks_superseded_version_plans(self):
         self.now = datetime(2026, 12, 9, 9, tzinfo=TZ)
@@ -250,11 +282,11 @@ class CommitteeReconciliationTest(unittest.TestCase):
         self.assertEqual(total["plan_change"]["current_month_latest"]["delta"], 30)
         version = next(g for g in groups if g["target_id"] == "a")
         self.assertIsNone(version["current_sop_plan"])
-        self.assertIsNone(version["plan_change"]["current_month_latest"]["delta"])
+        self.assertNotIn("plan_change", version)
 
     def test_newer_import_changes_display_slice_and_preserves_formal_sop_for_comparison(self):
         self.now = datetime(2026, 12, 2, 9, tzinfo=TZ)
-        self.edit(a=90)
+        self.edit(a=90, b=0)
         self.decide("2026-12-02", 1)
         self.now = datetime(2026, 12, 6, 9, tzinfo=TZ)
         self.edit(a=100)
@@ -263,13 +295,14 @@ class CommitteeReconciliationTest(unittest.TestCase):
             detail = self.service.detail("workspace")
             detail = self.service.import_sources("workspace", {"owner":"资料", "revision":detail["revision"],
                 "source":{"name":"SOP消息", "type":"text", "raw_text":str(quantity), "as_of":day},
-                "records":[{"target_id":"a","model":"M","source_ref":"消息","metric":"sop_plan","quantity":quantity,
+                "records":[{"target_id":self.model_group(detail["result"]["groups"])["target_id"],
+                            "model":"M","source_ref":"消息","metric":"sop_plan","quantity":quantity,
                             "period":self.period,"granularity":"month","scope":"total"}]})
             self.service.update_records("workspace", {"owner":"资料","revision":detail["revision"], "changes":[
                 {"id":detail["records"][-1]["id"],"status":"confirmed"}]})
             return self.service.detail("workspace", include_baseline=True)
         report = import_sop("2026-12-08", 110)
-        group = next(g for g in report["result"]["groups"] if g["target_id"] == "a")
+        group = self.model_group(report["result"]["groups"])
         self.assertEqual((group["values"]["sop_plan"],group["baseline_values"]["sop_plan"],group["current_sop_plan"],
                           group["plan_change"]["current_month_latest"]["delta"]), (110,100,100,10))
         book = load_workbook(BytesIO(workbook_bytes(report)), read_only=True)
@@ -281,6 +314,6 @@ class CommitteeReconciliationTest(unittest.TestCase):
         row = next(r for r in rows if r[0] == group["model"] and r[3] == "本月最近一次计委")
         self.assertEqual([row[header.index(k)] for k in ("当前SOP计划量","计委计划量","计划量改动")], [100,90,10])
         report = import_sop("2026-12-06", 105)
-        group = next(g for g in report["result"]["groups"] if g["target_id"] == "a")
+        group = self.model_group(report["result"]["groups"])
         self.assertIsNone(group["current_sop_plan"])
         self.assertIsNone(group["plan_change"]["current_month_latest"]["delta"])

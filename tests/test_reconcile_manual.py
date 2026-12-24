@@ -88,12 +88,11 @@ class ManualReportTest(unittest.TestCase):
         db = self.service.db
         db.execute("UPDATE reconcile_manual_results SET payload=? WHERE id=?", (payload,key))
         saved = self.service.manual(key)
-        self.assertEqual([i["title"] for i in saved["result"]["issues"]],
-                         ["缺少月初快照", "缺少SOP计划量", "缺少计划代表预测销量"])
-        self.assertEqual([i["view"] for i in saved["result"]["issues"]], ["forecast", "change", "forecast_live"])
-        self.assertEqual(saved["result"]["stats"]["issue_count"], 3)
-        self.assertEqual(saved["result"]["issues"][1]["missing_metrics"], ["sop_plan"])
-        self.assertNotIn("预测", saved["result"]["issues"][1]["detail"])
+        self.assertEqual([i["title"] for i in saved["result"]["issues"]], ["缺少月初快照", "缺少计划代表预测销量"])
+        self.assertEqual([i["view"] for i in saved["result"]["issues"]], ["forecast", "forecast_live"])
+        self.assertEqual(saved["result"]["stats"]["issue_count"], 2)
+        self.assertEqual(saved["result"]["issues"][1]["missing_metrics"], ["rep_forecast"])
+        self.assertNotIn("SOP", saved["result"]["issues"][1]["detail"])
         self.assertIn("计划代表预测销量", saved["result"]["issues"][0]["detail"])
         self.assertNotIn("要货计划", saved["result"]["issues"][0]["detail"])
         self.assertEqual(saved["result"]["groups"], report["result"]["groups"])
@@ -122,9 +121,11 @@ class ManualReportTest(unittest.TestCase):
         self.assertEqual(db.execute("SELECT payload FROM reconcile_manual_results WHERE id=?", (key,)).fetchone()[0], payload)
 
     def test_saved_plan_and_forecast_checks_keep_separate_evidence(self):
+        self.service.store.save_plans({"owner":"计划员", "changes":[
+            {"product_id":"a", "month":"2026-12", "sop":10, "forecast":None, "revision":0}]})
         key = self.service.create_manual(self.body)["id"]
         report = self.service.manual(key)
-        group = report["result"]["groups"][0]
+        group = next(g for g in report["result"]["groups"] if g["target_id"].startswith("model:"))
         common = {"view":"change", "group_key":group["key"]}
         report["result"]["issues"] = [
             {**common, "id":"m", "type":"missing_data", "title":"缺少SOP计划量、要货计划、计划代表预测销量",

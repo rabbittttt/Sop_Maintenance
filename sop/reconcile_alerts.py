@@ -408,7 +408,7 @@ def _missing(group, target, current_month, today, labels, gap_keys):
         return
     if period >= current_month:
         # The committee comparison uses the SOP page, never a later imported total.
-        if (group.get("current_sop_plan", live.get("sop_plan")) is None
+        if (target["level"] != "version" and group.get("current_sop_plan", live.get("sop_plan")) is None
                 and group.get("baseline_values", {}).get("sop_plan") is None and "sop_plan" not in group["conflicts"]):
             yield _missing_issue(group, "change", {"sop_plan": labels["sop_plan"]},
                                  ["取数时 SOP 计划页未记录" + labels["sop_plan"]])

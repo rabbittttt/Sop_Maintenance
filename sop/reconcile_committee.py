@@ -38,14 +38,13 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
              "current_month_latest": month}
     slot_by_month = {m: slot for slot, m in slots.items()}
     by_key = {t["committee_model_key"]: t["id"] for t in targets if "committee_model_key" in t}
-    product_models = {pid: t["id"] for t in targets for pid in t.get("product_ids", [])}
     catalog = {pid: t["committee_model_key"] for t in targets if "committee_model_key" in t
                for pid in t.get("product_ids", [])}
     version_months = {t["id"]: set(t["committee_plan_months"]) for t in targets if "committee_plan_months" in t}
     model_ids = set(by_key.values())
     formal_plans = {(r["target_id"], r["period"]): r for r in records if r["metric"] == "sop_plan"
                     and (r.get("as_of") or "") <= cutoff}
-    waiting = defaultdict(list)
+    waiting = {}
     for g in groups:
         comparable = g["granularity"] == "month" and not g["location"]
         formal = formal_plans.get((g["target_id"], g["period"])) if comparable else None
@@ -61,11 +60,13 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
                 current = formal["quantity"]
                 g["current_sop_record_id"] = formal["id"]
         g["current_sop_plan"] = current
+        # Model totals already account for version inputs and explicit overrides.
+        # Comparing trims as well would flag a redistribution with no net change.
+        if not comparable or g["target_id"] not in model_ids:
+            continue
         g["plan_change"] = {slot: {"month": m, "decision_id": None, "meeting_date": None,
                                    "level": None, "plan": None, "delta": None} for slot, m in slots.items()}
-        model = g["target_id"] if g["target_id"] in model_ids else product_models.get(g["target_id"])
-        if comparable and model:
-            waiting[model, g["period"]].append(g)
+        waiting[g["target_id"], g["period"]] = g
     if not waiting:
         return
     months = {period for _, period in waiting}
@@ -108,13 +109,12 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
                 scoped[target, period].append((a["sop"], old_products))
         for (target, period), entries in scoped.items():
             selected.add((slot, target, period))
-            plan, versions = None, {}
+            plan = None
             if len(entries) == 1:
                 published, products = entries[0]
-                plan, versions = _frozen_values(products, all_products, plans, period, published)
-            for g in waiting[target, period]:
-                quantity = plan if g["target_id"] == target else versions.get(g["target_id"])
-                current = g["current_sop_plan"]
-                g["plan_change"][slot].update(decision_id=decision["id"], meeting_date=decision["day"],
-                                              level=decision["level"], plan=quantity,
-                                              delta=current - quantity if current is not None and quantity is not None else None)
+                plan, _ = _frozen_values(products, all_products, plans, period, published)
+            g = waiting[target, period]
+            current = g["current_sop_plan"]
+            g["plan_change"][slot].update(decision_id=decision["id"], meeting_date=decision["day"],
+                                          level=decision["level"], plan=plan,
+                                          delta=current - plan if current is not None and plan is not None else None)

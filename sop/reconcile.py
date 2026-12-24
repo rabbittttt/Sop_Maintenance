@@ -109,29 +109,39 @@ def _digest(value):
 
 
 def _saved_report(payload):
-    """Give old warnings a readable title using only the evidence saved with the batch."""
+    """Apply current display scopes and labels using only the saved batch."""
     report = json.loads(payload)
     result = report.get("result", {})
     labels = {**METRICS, **report.get("metrics", {})}
+    # Older batches also compared trims. Keep the captured model totals and
+    # the other trim metrics, without recomputing anything from today's catalog.
+    levels = {t["id"]: t.get("level") for t in report.get("targets", [])}
+    version_keys = set()
+    for group in result.get("groups", []):
+        if levels.get(group.get("target_id")) == "version":
+            group.pop("plan_change", None)
+            version_keys.add(group["key"])
+        progress = group.get("plan_difficulty")
+        if progress and progress.get("plan_reason") == "缺少正式 SOP 计划":
+            progress["plan_reason"] = "缺少 SOP 计划量"
     if result.get("issues"):
-        result["issues"] = list(saved_alerts(result["issues"], labels))
+        def version_change(issue):
+            change = issue.get("view") == "change" or issue.get("type") in ("plan_change_large", "plan_reversal")
+            return change and issue.get("group_key") in version_keys
+
+        result["issues"] = [issue for issue in saved_alerts(result["issues"], labels) if not version_change(issue)]
         if "stats" in result:
             result["stats"]["issue_count"] = len(result["issues"])
         for issue in result["issues"]:
             if issue.get("detail") and issue.get("type") in ("plan_change_large", "missing_data"):
                 issue["detail"] = issue["detail"].replace("本次正式 SOP 计划", "取数时 SOP 计划量").replace(
                     "缺少正式 SOP 计划", "缺少 SOP 计划量")
-    for group in result.get("groups", []):
-        progress = group.get("plan_difficulty")
-        if progress and progress.get("plan_reason") == "缺少正式 SOP 计划":
-            progress["plan_reason"] = "缺少 SOP 计划量"
     legacy = [i for i in result.get("issues", []) if i.get("type") == "missing_data" and i.get("detail")
               and (i.get("title") == "关键数据缺失" or
                    (i.get("view") == "forecast" and i.get("title", "").endswith(("的冻结值", "的资料日期晚于冻结时点"))))]
     if not legacy:
         return report
     groups = {g["key"]: g for g in result["groups"]}
-    levels = {t["id"]: t["level"] for t in report.get("targets", [])}
     for issue in legacy:
         text = issue["detail"].rstrip("。").removeprefix("对账时")
         if issue.get("view") == "forecast":

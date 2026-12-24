@@ -89,6 +89,7 @@ class PlanningAlertsTest(unittest.TestCase):
         target["level"] = "version"
         result = reconcile([record("r", "rep_forecast", 100)])
         group, = result["groups"]
+        self.assertNotIn("change", warnings())
         group.update(opening={"reason":"缺少月初快照", "values":{}}, plan_difficulty={"plan":None, "locked":None})
         past = warnings("2026-12")
         self.assertEqual(past["forecast"]["title"], "缺少月初快照")
