@@ -300,7 +300,7 @@ function committeeComparisonRows(rows){
   return [...groups.values()].map(group=>{
     const values=[...group.amounts.values()];
     const conflict=new Set(values).size>1;
-    const status=conflict?'数量冲突':values[0]==null?'未填写':values.length===1?'单条记录':'一致';
+    const status=conflict?'数量冲突':values[0]==null?'—':values.length===1?'单条记录':'一致';
     const spread=values.length>1&&values.every(Number.isFinite)?Math.max(...values)-Math.min(...values):null;
     return {...group,conflict,status,spread,sop:conflict?null:values[0]};
   }).sort((a,b)=>compareBrands(a.brand,b.brand)||Number(b.conflict)-Number(a.conflict));
@@ -339,7 +339,7 @@ function openCommitteeComparison(decision,groups,recordIds){
   const renderRow=group=>{
     const cells=records.map(({id,mobile})=>{
       const value=group.amounts.get(id);
-      const text=!group.amounts.has(id)?'未覆盖':value==null?'未填写':fmt(value);
+      const text=!group.amounts.has(id)?'未覆盖':value==null?'—':fmt(value);
       return `<td class="number check-amount${value==null?' check-missing':''}">${mobile}<span>${text}</span></td>`;
     }).join('');
     return `<tr${group.conflict?' class="check-conflict"':''}>
@@ -453,11 +453,12 @@ function archiveMetricRows(label,columns,cells,metrics,{committee=false,infoFiel
       }
       if(committee&&row?.conflict){
         const entries=[...row.amounts].map(([id,qty])=>
-          `<span><small>#${esc(id)}</small> ${qty==null?'未填写':fmt(qty)}</span>`).join('');
+          `<span><small>#${esc(id)}</small> ${qty==null?'—':fmt(qty)}</span>`).join('');
         return `<td class="number committee-conflict"><strong>数量冲突</strong>${entries}</td>`;
       }
-      const missing=!row?'未覆盖':committee?'未填写':field==='actual_receipt'?'暂无入库量':'待维护';
-      const number=value==null?`<span class="missing" title="${missing}">${committee&&row?'未填写':'—'}</span>`:fmt(value);
+      if (committee && row && value==null) return '<td class="number" aria-label="未填写"><span class="missing">—</span></td>';
+      const missing=!row?'未覆盖':field==='actual_receipt'?'暂无入库量':'待维护';
+      const number=value==null?`<span class="missing" title="${missing}">—</span>`:fmt(value);
       return `<td class="number"${primary&&row?.partial?' title="仅已知项合计，仍有缺项"':''}>${number}</td>`;
     }).join('');
     return `<tr class="${rowClass} ${primary?'metric-plan-row':'metric-lock-row'}${info?' archive-info':''}">

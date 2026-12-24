@@ -225,6 +225,10 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
   let meetings=null, activeMeeting=null, existing=new Map(), visibleCount=0;
   let loading=false, failure='', autoDay='', pending=[], readVersion=0;
   const previous=row=>existing.get(cellKey(row.model_key,row.month));
+  const existingAmount=row=>{
+    const cell=previous(row);
+    return cell?esc(cell.text):'<span class="missing">—</span>';
+  };
   const same=(cell,qty)=>cell.values.size===1 && cell.values.has(qty);
 
   // The meeting, not the latest model plan, determines which cells are occupied.
@@ -294,7 +298,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
         } else note?.remove();
       }
       for (const td of preview.querySelectorAll('[data-existing]')) {
-        td.textContent=previous(imported[td.dataset.existing])?.text??'—';
+        td.innerHTML=existingAmount(imported[td.dataset.existing]);
       }
     }
     sync();
@@ -572,7 +576,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
         const end=Math.min(start+pageSize,rows.length);
         preview.querySelector('tbody').innerHTML=rows.slice(start,end).map((r,i)=>`<tr><td>${esc(labels.get(r.model_key))}</td><td>${r.month}</td>
           ${kind==='receipt'?`<td class="number">${record(r.model_key,r.month)?.quantity??'—'}</td>`:
-            `<td class="number" data-existing="${start+i}">${esc(previous(r)?.text??'—')}</td>`}<td class="number">${r.quantity}</td></tr>`).join('');
+            `<td class="number" data-existing="${start+i}">${existingAmount(r)}</td>`}<td class="number">${r.quantity}</td></tr>`).join('');
         preview.querySelector('.table-scroll').scrollTop=0;
         pager.querySelector('span').textContent=`${start+1}–${end} / ${rows.length}`;
         prev.disabled=start===0;next.disabled=end===rows.length;
