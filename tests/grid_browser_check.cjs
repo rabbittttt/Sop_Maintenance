@@ -547,12 +547,13 @@ async function checkHistoryEntry(page,state) {
   const bytes=await fs.readFile(await template.path());
   const filled=await page.evaluate(data=>{
     const book=XLSX.read(new Uint8Array(data),{type:'array'}), sheet=book.Sheets[book.SheetNames[0]];
-    const headers=XLSX.utils.sheet_to_json(sheet,{header:1})[0].slice(4);
-    XLSX.utils.sheet_add_aoa(sheet,[[0,null,null,null,123]],{origin:'E2'});
-    XLSX.utils.sheet_add_aoa(sheet,[[45]],{origin:'U3'});
-    return {headers,file:XLSX.write(book,{bookType:'xlsx',type:'base64'})};
+    const [headers,firstRow]=XLSX.utils.sheet_to_json(sheet,{header:1});
+    XLSX.utils.sheet_add_aoa(sheet,[[0,null,null,null,123]],{origin:'D2'});
+    XLSX.utils.sheet_add_aoa(sheet,[[45]],{origin:'T3'});
+    return {headers,firstRow,file:XLSX.write(book,{bookType:'xlsx',type:'base64'})};
   },Array.from(bytes));
-  assert.deepEqual(filled.headers,[...expectedMonths,'2027-01']);
+  assert.deepEqual(filled.headers,['品牌','车型','补录类型',...expectedMonths,'2027-01']);
+  assert.deepEqual(filled.firstRow,['智界','R7 2026款','计委决策量']);
   await page.locator('#receipt-file').setInputFiles({name:'test.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from(filled.file,'base64')});
   await page.locator('#receipt-preview tbody tr').first().waitFor();
   assert.ok(await start.isDisabled() && await end.isDisabled() && await level.isDisabled());

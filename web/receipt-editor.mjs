@@ -111,9 +111,15 @@ async function template(kind,models,months,scope) {
   await loadWorkbookParser();
   const {utils,writeFile}=globalThis.XLSX;
   const book=utils.book_new(), metric=metrics[kind];
-  const sheet=utils.aoa_to_sheet([['品牌','车型','所属汇总代际','补录类型',...months],
-    ...models.map(p=>[p.brand,p.model,p.parent_generation||'—',metric])]);
-  sheet['!cols']=[12,30,24,18,...months.map(()=>13)].map(wch=>({wch}));
+  const columns=[
+    {name:'品牌',width:12,value:p=>p.brand},
+    {name:'车型',width:30,value:p=>p.model}
+  ];
+  if (kind==='receipt') columns.push({name:'所属汇总代际',width:24,value:p=>p.parent_generation||'—'});
+  columns.push({name:'补录类型',width:18,value:()=>metric});
+  const sheet=utils.aoa_to_sheet([[...columns.map(c=>c.name),...months],
+    ...models.map(p=>columns.map(c=>c.value(p)))]);
+  sheet['!cols']=[...columns.map(c=>c.width),...months.map(()=>13)].map(wch=>({wch}));
   utils.book_append_sheet(book,sheet,metric);
   const name=scope?`${scope}_${months[0]}至${months.at(-1)}`:months[0].slice(0,4);
   writeFile(book,`${metric}补录模板_${name}.xlsx`);
