@@ -1192,6 +1192,12 @@ async function checkLegacyMatching(page,state) {
   await page.locator('#brand-filter').selectOption('');
   await page.locator('.match-scores .match-model[data-brand="享界"]').first().waitFor();
   assert.equal(await page.locator('.match-total [data-month="2026-01"]').innerText(),'—');
+  await page.locator('[data-match-metric="actuals"]').click();
+  const receipts=page.locator('.match-scores .match-total');
+  assert.deepEqual((await receipts.locator('[data-month]').allTextContents()).slice(0,3),['95','0','—']);
+  assert.equal(await receipts.locator('.match-sum').innerText(),'95');
+  assert.equal(await receipts.locator('.match-partial').count(),2);
+  assert.match(await receipts.locator('.match-partial').first().getAttribute('title'),/已录入 1\/\d+ 个车型/);
   await page.locator('[data-match-metric="weeks"]').click();
   const first=page.locator('.match-weeks tbody tr').first();
   assert.equal(await first.locator('td').first().innerText(),'100');

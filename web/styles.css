@@ -1012,7 +1012,7 @@ dialog:has(#weekly-maintenance) { width: min(500px, calc(100vw - 24px)); }
 .match-weeks thead th:last-child { width: var(--source-width); }
 .match-weeks tbody .match-first { text-align: center; font-weight: 500; }
 .match-weeks .match-window { background: var(--blue-soft); }
-.match-weeks .match-partial { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
+.match-table .match-partial { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
 .match-weeks tbody .match-sources { text-align: center; padding-block: 1px; }
 .match-sources [data-match-decision] {
   display: block; width: 100%; padding: 3px 2px; text-align: left; white-space: normal;

@@ -1764,6 +1764,7 @@ class SOPStore:
         for kind, name, label in sorted(groups, key=row_order):
             selected = groups[kind, name, label]
             scores, statuses, actuals = [], [], []
+            partial_actuals = {}
             for month, zero in zip(months, zeros):
                 if month not in selected:
                     scores.append(None)
@@ -1772,11 +1773,20 @@ class SOPStore:
                     continue
                 detail = self._matching_result(month, selected[month], zero, amounts, history, now)
                 scores.append(detail["score"])
-                actuals.append(detail["actual"])
+                actual = detail["actual"]
+                # Receipt totals may be partial. Never pass them back into the scoring calculation.
+                if kind != "model" and actual is None:
+                    keys = {_model_key(p) for p in selected[month]}
+                    known = [r["quantity"] for key in keys
+                             if (r := amounts.get((key, month))) and r["quantity"] is not None]
+                    if known:
+                        actual = sum(known)
+                        partial_actuals[month] = {"filled": len(known), "total": len(keys)}
+                actuals.append(actual)
                 statuses.append(next((r["status"] for r in reversed(detail["rows"])
                                       if r["status"] != "complete"), "official"))
             rows.append({"kind": kind, "brand": name, "model": label, "scores": scores,
-                         "statuses": statuses, "actuals": actuals,
+                         "statuses": statuses, "actuals": actuals, "partial_actuals": partial_actuals,
                          "annual_score": _receipt_weighted_score(zip(scores, actuals))})
 
         # The timeline is already filtered and keyed by model. The weekly matrix can

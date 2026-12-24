@@ -518,6 +518,37 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual(weeks()[-1]["decision_ids"], [other["id"]])
         self.assertEqual(set(self.store.matching(month, **scope)["decisions"]), {str(other["id"])})
 
+    def test_annual_receipt_subtotals_include_only_known_models_without_scoring(self):
+        self.dated("2026-08-08", [])
+        self.now = datetime(2027, 1, 4, tzinfo=TZ)
+        self.store.save_receipts({"scope": "model", "owner": "Test", "changes": [
+            {"model_key": self.older_r7, "month": self.target, "quantity": 100, "revision": 0},
+            {"model_key": self.newer_r7, "month": self.target, "quantity": 40, "revision": 0, "status": "pending"},
+            {"model_key": self.s9, "month": self.target, "quantity": 75, "revision": 0},
+            {"model_key": self.s7, "month": "2026-11", "quantity": 0, "revision": 0}]})
+
+        report = self.store.annual_matching("2026")
+        rows = {(r["kind"], r["brand"]): r for r in report["rows"] if r["kind"] != "model"}
+        brand = rows["brand", "智界"]
+        total = rows["total", ""]
+        # The two versions of R7 2026 share one model receipt.
+        self.assertEqual(brand["actuals"][-3:], [None, 0, 140])
+        self.assertEqual(brand["partial_actuals"][self.target], {"filled": 2, "total": 3})
+        self.assertEqual(total["actuals"][-3:], [None, 0, 215])
+        self.assertEqual(total["partial_actuals"][self.target], {"filled": 3, "total": 5})
+        self.assertEqual(rows["brand", "享界"]["partial_actuals"], {})
+        self.assertIsNone(brand["scores"][-1])
+        self.assertIsNone(total["annual_score"])
+        self.assertIsNone(self.store.matching(self.target, brand="智界")["actual"])
+        filtered = self.store.annual_matching("2026", brand="智界")["rows"][-1]
+        self.assertEqual(filtered["actuals"], brand["actuals"])
+        self.store.save_receipts({"scope": "model", "owner": "Test", "changes": [
+            {"model_key": self.s7, "month": self.target, "quantity": 25, "revision": 0}]})
+        updated = self.store.annual_matching("2026", brand="智界")["rows"][-1]
+        self.assertEqual(updated["actuals"][-1], 165)
+        self.assertNotIn(self.target, updated["partial_actuals"])
+        self.assertIsNone(updated["scores"][-1])  # Still pending settlement.
+
     def test_receipt_batch_without_sources_preserves_legacy_cells_only(self):
         def save(*rows):
             self.store.save_receipts({"scope": "model", "owner": "Test", "changes": list(rows)})

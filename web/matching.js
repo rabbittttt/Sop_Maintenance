@@ -50,6 +50,29 @@ function matchHeader(months,weekly) {
     <th scope="col" class="match-sum">${summary}</th>${weekly ? '<th scope="col">计委结论</th>' : ''}</tr></thead>`;
 }
 
+// Older annual responses and the local fallback require every model for a receipt total.
+function fillLegacyReceiptTotals({months,rows}) {
+  const models = rows.filter(row=>row.kind==='model');
+  for (const row of rows) {
+    if (row.kind==='model' || row.partial_actuals) continue;
+    const members = models.filter(m=>row.kind==='total' || m.brand===row.brand);
+    row.partial_actuals = {};
+    months.forEach((month,i)=>{
+      if (row.actuals[i]!=null) return;
+      const active = members.filter(m=>m.statuses[i]!=='inactive');
+      const known = active.map(m=>m.actuals[i]).filter(value=>value!=null);
+      if (!known.length) return;
+      row.actuals[i] = matchQuantityTotal(known);
+      if (known.length < active.length) row.partial_actuals[month] = {filled:known.length,total:active.length};
+    });
+  }
+}
+
+function matchReceiptCoverage(row,month) {
+  const partial = row.partial_actuals?.[month];
+  return partial ? `已录入 ${partial.filled}/${partial.total} 个车型` : '';
+}
+
 function matchSummary(row) {
   const count = row[matchMetric].filter(v=>v != null).length;
   return matchMetric === 'scores'
@@ -78,10 +101,11 @@ function matchScoreTable({months,rows}) {
       const status = row.statuses[i];
       if (status === 'inactive') return '<td class="match-empty" title="无适用车型">—</td>';
       const actual = row.actuals[i];
-      const title = [label,months[i],statusText(status),actual == null ? '' : '实际入库 '+fmt(actual)+' 辆',
+      const coverage = matchReceiptCoverage(row,months[i]);
+      const title = [label,months[i],coverage || statusText(status),actual == null ? '' : '实际入库 '+fmt(actual)+' 辆',
         row.scores[i] == null ? '' : '匹配率 '+pct(row.scores[i])].filter(Boolean).join(' · ');
       const edit = editable ? `data-action="edit-receipts" data-brand="${esc(row.brand)}" data-model="${esc(row.model)}"` : '';
-      return `<td><button type="button" class="match-score${value == null ? ' match-empty' : ''}" data-match-row="${index}" data-month="${months[i]}" ${edit}
+      return `<td><button type="button" class="match-score${value == null ? ' match-empty' : !scoring && coverage ? ' match-partial' : ''}" data-match-row="${index}" data-month="${months[i]}" ${edit}
         aria-label="${esc(title)}" title="${esc(title)}">${scoring?pct(value):fmt(value)}</button></td>`;
     }).join('');
     const sum = matchSummary(row);
@@ -231,6 +255,7 @@ async function matchingPage() {
     return;
   }
   if (request !== activeRequest || page !== 'matching') return;
+  fillLegacyReceiptTotals(report);
   const empty = !report.rows.length;
   tools.innerHTML = `<div class="match-year"><button type="button" data-year-step="-1" aria-label="上一年" ${matchYear==='1900'?'disabled':''}>‹</button>
       <strong>${matchYear}年</strong><button type="button" data-year-step="1" aria-label="下一年" ${matchYear==='2199'?'disabled':''}>›</button></div>
@@ -290,11 +315,13 @@ async function openMatchDetail(row,month,annualDecisions) {
   const cutoff = d.zero_week || d.rows.find(r=>r.week===0)?.business_date;
   const missing = d.rows.filter(r=>r.status==='missing_decision').length;
   const decisions=d.decisions ?? annualDecisions;
+  const coverage = d.actual==null ? matchReceiptCoverage(row,month) : '';
+  const reported = coverage ? row.actuals[Number(month.slice(-2))-1] : d.actual;
   openDialog(`<div class="match-detail"><h2>${esc(title)} · ${shortMonth(month)} <span>匹配率 ${pct(d.score)}</span></h2>
     <div class="match-detail-info sheet-meta">
       <span class="match-key">计委确认量（辆） <strong>${d.complete_weeks} / 14 周</strong></span>
-      <span class="match-key match-actual-key">实际入库 <strong>${fmt(d.actual)}</strong> 辆</span>
-      <span>${esc(statusText(d.actual_status))}${d.actual_source==='SOP入库'?' · SOP入库':''}</span>
+      <span class="match-key match-actual-key">实际入库 <strong>${fmt(reported)}</strong> 辆</span>
+      <span>${esc(coverage || statusText(d.actual_status))}${d.actual_source==='SOP入库'?' · SOP入库':''}</span>
       ${cutoff?`<span>W0 截止日 ${esc(cutoff)}</span>`:''}
       ${missing?`<span class="badge warn">缺 ${missing} 周计委结论</span>`:''}</div>
     ${matchChart(d)}
