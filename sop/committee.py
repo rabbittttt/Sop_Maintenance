@@ -331,16 +331,23 @@ def list_decisions(store):
     # The first occurrence of each meeting sets its group position in History.
     # Keep undated entries last instead of treating a late entry as a new decision.
     rows = store.db.execute("""SELECT d.id, d.period, d.level, d.meeting_no, d.scope, d.brands, d.model_keys, d.model_count,
-        d.owner, d.recorded_at, t.meeting_date, t.date_revision, MIN(a.month) AS start_month, MAX(a.month) AS end_month
+        d.owner, d.recorded_at, t.meeting_date, t.date_revision, MIN(a.month) AS start_month, MAX(a.month) AS end_month,
+        COUNT(DISTINCT CASE WHEN a.sop IS NOT NULL THEN a.model_key END) AS filled_count
         FROM committee_decisions AS d LEFT JOIN committee_amounts AS a ON a.decision_id=d.id
         JOIN committee_dates AS t ON t.id=d.id
         GROUP BY d.id ORDER BY t.meeting_date DESC, d.recorded_at DESC, d.id DESC""")
     items = [_metadata(row) for row in rows]
-    changes = {r[0]: r[1] for r in store.db.execute("SELECT decision_id,json_array_length(amounts) FROM revised_decisions")}
-    for item in items:
-        if item["id"] in changes:
-            item["correction_status"] = "已更正" if changes[item["id"]] else "已作废"
-    return {"items": items}
+    # Keep the original scope and counts intact for audit and deletion confirmations.
+    filled = {item["id"]: item.pop("filled_count") for item in items}
+    by_id = {item["id"]: item for item in items}
+    for did, size, count in store.db.execute("""
+            SELECT decision_id, json_array_length(amounts),
+                   (SELECT COUNT(DISTINCT json_extract(value,'$.model_key')) FROM json_each(amounts)
+                    WHERE json_extract(value,'$.sop') IS NOT NULL)
+            FROM revised_decisions"""):
+        by_id[did]["correction_status"] = "已更正" if size else "已作废"
+        filled[did] = count
+    return {"items": items, "filled_model_counts": filled}
 
 
 def get_decision(store, decision_id):
@@ -369,14 +376,28 @@ def get_decision(store, decision_id):
         members = contributors(groups, groups)
         active = {(p["id"], a["month"]) for a in amounts for p in members.get(a["model_key"], ())}
         payload["plans"] = [p for p in payload["plans"] if (p["product_id"], p["month"]) in active]
+    batch = (metadata["period"], metadata["level"], metadata["meeting_no"])
     batch_amounts = [dict(item) for item in store.db.execute("""
         SELECT a.model_key, a.month, a.sop, a.decision_id
         FROM committee_decisions d JOIN valid_committee_amounts a ON a.decision_id=d.id
         WHERE d.period=? AND d.level=? AND d.meeting_no=?
-        ORDER BY a.model_key, a.month, d.id""", (metadata["period"], metadata["level"], metadata["meeting_no"]))]
+        ORDER BY a.model_key, a.month, d.id""", batch)]
+    # A parent and its members may have been recorded separately. Use the frozen
+    # parent identity, never the current catalog or a guess from its display name.
+    summary_models = {}
+    if any(item["model_key"].startswith("[") for item in batch_amounts):
+        for product in store.db.execute("""
+                SELECT DISTINCT json_extract(p.value,'$.summary_generation') AS generation,
+                                json_extract(p.value,'$.brand') AS brand, json_extract(p.value,'$.model') AS model
+                FROM committee_decisions d LEFT JOIN revised_decisions r ON r.decision_id=d.id
+                JOIN json_each(COALESCE(r.payload,d.payload), '$.products') p
+                WHERE d.period=? AND d.level=? AND d.meeting_no=?
+                AND json_extract(p.value,'$.summary_generation') IS NOT NULL
+                AND NOT COALESCE(json_extract(p.value,'$.read_only'),0)""", batch):
+            summary_models[product["generation"]] = f"{product['brand']}|{product['model']}"
     revision = f"{decision_id}:{metadata['date_revision']}:{revised['id'] if revised else 0}"
     return {"decision": metadata, "amounts": amounts, "batch_amounts": batch_amounts, **payload,
-            "delete_revision": revision}
+            "summary_models": summary_models, "delete_revision": revision}
 
 
 def save_meeting_date(store, body):

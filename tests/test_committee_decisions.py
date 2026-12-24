@@ -612,6 +612,8 @@ class CommitteeDecisionsTest(unittest.TestCase):
                 "plans": [{"month": self.target, "sop": 0}],
             }]))
         model_id = confirmed["entry_ids"]["model-total"]
+        self.assertEqual(confirmed["committee"]["model_count"], 2)
+        self.assertEqual(self.store.committee_decisions()["filled_model_counts"][confirmed["committee"]["id"]], 1)
         amounts = self.amounts()
         self.assertEqual(amounts[(1, self.older_r7, self.target)], 0)
         self.assertEqual(amounts[(1, self.older_r7, self.next_target)], 110)
@@ -630,7 +632,9 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual(self.amounts()[(1, self.parent_model, self.target)], 30)
         self.assertEqual(self.amounts()[(1, child_key, self.target)], 12)
         self.store.save_grid_batch(self.confirm(scope="models", models=[self.parent_model], changes=[self.edit(parent["id"], 70)]))
-        self.store.save_grid_batch(self.confirm(scope="models", models=[child_key], changes=[self.edit("member-a", 19)]))
+        child = self.store.save_grid_batch(self.confirm(scope="models", models=[child_key], changes=[self.edit("member-a", 19)]))
+        self.assertEqual(self.store.get_committee_decision(child["committee"]["id"])["summary_models"],
+                         {self.group: self.parent_model})
         self.assertEqual(self.amounts()[(1, self.parent_model, self.target)], 70)
         self.assertEqual(self.amounts()[(1, child_key, self.target)], 19)
         original = self.store.get_committee_decision(first["committee"]["id"])["amounts"]

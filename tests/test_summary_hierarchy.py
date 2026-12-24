@@ -12,6 +12,7 @@ from tests.committee_fixture import confirm_month
 from sop.committee_adjustments import adjustment_report
 from sop.plan_scope import MODEL_PLAN_LABEL, is_model_plan, plan_total
 from sop.reconcile_baseline import capture_baseline
+from sop.snapshot_plans import snapshot_brand_totals
 from sop.store import ConflictError, SOPStore, TZ, ValidationError
 
 
@@ -240,6 +241,8 @@ class SummaryHierarchyTest(unittest.TestCase):
         self.groups = {self.group: ["智界 R7 2026款"]}
         self.write_rules(); self.store.state()
         original = self.store.get_snapshot(manual["snapshot"]["id"])
+        totals = snapshot_brand_totals(original)
+        self.assertEqual([r["sop"] for r in totals if r["month"] == "2026-11" and r["brand"] == "智界"], [30])
         self.assertEqual(next(row["sop"] for row in original["plans"] if row["product_id"] == parent["id"] and row["month"] == "2026-11"), 30)
         self.assertEqual(original["generation_rules"]["groups"][self.group], ["智界 R7 2025款", "智界 R7 2026款"])
         self.current = datetime(2026, 12, 1, 12, tzinfo=TZ)

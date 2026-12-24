@@ -1,4 +1,6 @@
 """Plan quantities and differences in immutable historical snapshots."""
+from collections import defaultdict
+
 from .plan_scope import effective_products, plan_total
 from .source_rules import (_generations as source_generations, generation_parent,
                            normalize_generation, project_generation_hierarchy, project_generation_sources)
@@ -46,6 +48,26 @@ def freeze_summary_plans(payload, groups):
                        auto_known_members=known, auto_total_members=len(chosen))
             plans[key] = row
     payload["plans"] = list(plans.values())
+
+def snapshot_brand_totals(payload):
+    """Use the full frozen catalog before the history endpoint drops hierarchy fields."""
+    products = {p["id"]: p for p in payload.get("products", [])}
+    plans = {(row["product_id"], row["month"]): row for row in payload.get("plans", [])}
+    by_brand = defaultdict(list)
+    for product in products.values():
+        by_brand[product.get("brand") or "未归类"].append(product)
+    fields = defaultdict(set)
+    for (pid, month), row in plans.items():
+        if pid not in products:
+            products[pid] = {"id": pid, "brand": "未归类", "model": pid}
+            by_brand["未归类"].append(products[pid])
+        for field in ("sop", "forecast", "actual_receipt"):
+            if row.get(field) is not None:
+                fields[products[pid].get("brand") or "未归类", month].add(field)
+    return [{"brand": brand, "month": month,
+             **{field: plan_total(by_brand[brand], month, plans, field) for field in sorted(metrics)}}
+            for (brand, month), metrics in fields.items()]
+
 
 def compare_plans(a, b):
     before = {(r["product_id"], r["month"]): r for r in a["plans"]}

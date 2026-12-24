@@ -109,8 +109,17 @@ dialog:has(#committee-comparison) { width: min(980px, calc(100vw - 32px)); }
 #snapshot-detail .toolbar { margin-inline-start: auto; }
 #snapshot-detail .archive-sheet {
   --plan-name-width: clamp(156px, 13vw, 206px); --plan-metric-width: 88px;
-  --plan-month-width: 68px; --plan-total-width: 0px; min-width: 0;
+  --plan-month-width: 68px; --plan-total-width: 88px; min-width: 0;
 }
+#snapshot-detail .archive-sheet .plan-table {
+  width: max(100%, calc(var(--plan-name-width) + var(--plan-metric-width) +
+    var(--plan-month-count) * var(--plan-month-width) + var(--archive-years) * var(--plan-total-width)));
+}
+#snapshot-detail .archive-sheet .plan-table :is(.group-row,.total-row) :is(.sticky-name,.number),
+#snapshot-detail .archive-sheet .plan-table .annual-total {
+  color: var(--plan-total); font-weight: 700;
+}
+#snapshot-detail .archive-sheet .group-row { --plan-row-bg: var(--surface-soft); }
 #snapshot-detail .archive-sheet .sticky-name { padding-inline: 12px; }
 #snapshot-detail .archive-version {
   display: block; font-size: var(--type-note); font-weight: 400; color: var(--muted); margin-top: 2px;

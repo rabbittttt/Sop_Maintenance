@@ -30,6 +30,7 @@ from sop.corrections import CorrectionDenied
 from sop.lock_progress import LockProgress
 from sop.model_admin import can_manage_models
 from sop.backup import SnapshotBackup
+from sop.snapshot_plans import snapshot_brand_totals
 from sop.export import ExportError, MAX_REQUEST_BYTES, PlanExport
 from sop.refresh import SalesRefresh
 from sop.source_rules import MergeRuleError
@@ -495,6 +496,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                         detail = store.get_snapshot(snapshot_id)
                         self._json({
                             "snapshot": detail["snapshot"], "plans": detail.get("plans", []),
+                            "brand_totals": snapshot_brand_totals(detail),
                             "meta": {key: detail.get("meta", {}).get(key) for key in
                                      ("months", "data_through", "data_through_label", "sales_available_at_cutoff")},
                             "products": [{key: product.get(key) for key in ("id", "brand", "model", "version")}
@@ -679,6 +681,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     result = store.update_settings(body)
                 elif path == "/api/snapshots":
                     result = store.manual_snapshot(body.get("label", ""))
+                    result["brand_totals"] = snapshot_brand_totals(result)
                     if snapshot_backup:
                         result["excel_backup"] = snapshot_backup.ensure(result["snapshot"]["id"])
                 elif path == "/api/refresh":

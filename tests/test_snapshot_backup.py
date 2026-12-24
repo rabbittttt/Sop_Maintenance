@@ -173,6 +173,7 @@ class SnapshotBackupTest(unittest.TestCase):
             view = json.loads(raw)
             self.assertEqual(code, 200)
             self.assertEqual(view["plans"], full["plans"])
+            self.assertEqual(view["brand_totals"], [{"brand": "A", "month": "2026-10", "sop": 0, "forecast": 45}])
             self.assertEqual(view["snapshot"], full["snapshot"])
             self.assertEqual(view["meta"]["months"], full["meta"]["months"])
             self.assertEqual(view["products"], [{k: p.get(k) for k in ("id", "brand", "model", "version")}
@@ -188,6 +189,7 @@ class SnapshotBackupTest(unittest.TestCase):
             self.assertEqual(code, 503)
             self.assertEqual(json.loads(raw)["excel_backup"]["status"], "error")
             code, raw = request("POST", "/api/snapshots", {"label": "HTTP手工"})
+            self.assertEqual(json.loads(raw)["brand_totals"], [{"brand": "A", "month": "2026-10", "sop": 999, "forecast": 933}])
             self.assertEqual(json.loads(raw)["excel_backup"]["status"], "ready")
             failed = self.store.manual_snapshot("故障仍保留")
             self.backup.writer = lambda _: (_ for _ in ()).throw(RuntimeError("模拟写失败"))
