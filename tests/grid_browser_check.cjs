@@ -1218,20 +1218,14 @@ async function main() {
           await page.locator('#refresh-btn').evaluate(button=>button.click());
           assert.equal(apiPaths.filter(path=>path==='/api/session').length,sessionsWhileEditing);
           assert.equal(await page.locator('[data-grid-remove-model],[data-grid-choose-model],[data-grid-add-brand],[data-action=grid-add]').count(),0);
-          const pencil=page.locator(`[data-grid-edit-model="${key}"]`);
           assert.equal(await rename.count(),0);
-          assert.equal(await pencil.count(),admin?1:0);
-          if(admin){
-            await pencil.click();
-            assert.equal(await rename.evaluate(el=>el===document.activeElement),true);
-            assert.equal(await page.locator('[data-grid-group-field="model"]').count(),1);
-            assert.equal(await rename.isEnabled(),true);
-          }
-          assert.equal(await rename.count(),admin?1:0);
+          assert.equal(await page.locator('[data-grid-edit-model],[data-grid-group-field]').count(),0);
+          assert.equal(await page.locator(`[data-expand="${key}"]`).isEnabled(),true);
           await page.locator('[data-action="grid-cancel"]').click();
           if(await page.locator('#tools-btn').isVisible())await page.locator('#tools-btn').click();
           await page.getByRole('button',{name:'车型设置',exact:true}).click();
           const catalog=page.locator('#catalog-manager');
+          assert.equal(await catalog.getByRole('button',{name:'车型改名'}).count(),admin?1:0);
           const direct=catalog.getByRole('button',{name:'删除车型 享界 S9 2026款'});
           assert.equal(await direct.count(),admin?1:0);
           if(!admin){
@@ -1712,7 +1706,7 @@ async function main() {
     assert.equal(state.products.filter(p=>p.plan_level==='model').length,1);
     console.log('PASS: model-year default, total override, zero, clear fallback, unchanged details, compact layout and reload persistence.');
 
-    // Numeric-cell shortcuts and model/version edits use the same main-table session.
+    // Numeric-cell shortcuts open the same plan-only session for existing models.
     await ensureVersionsExpanded();
     await page.locator('[data-hide-level="version"][data-hide-id="b"]').first().click();
     await page.locator('[data-edit="a"][data-month="2026-10"]').click();
@@ -1720,9 +1714,7 @@ async function main() {
     assert.equal(await page.locator('#edit-dialog').evaluate(el=>el.open),false);
     assert.equal(await page.locator('#grid-level').count(),0);
     const groupId='享界|S9 2026款';
-    await page.locator(`[data-grid-edit-model="${groupId}"]`).click();
-    await page.locator(`[data-grid-group="${groupId}"][data-grid-group-field="model"]`).fill('S9 更新 2026款');
-    assert.equal(await page.locator('[data-grid-remove-model],[data-grid-anchor]').count(),0);
+    assert.equal(await page.locator('[data-grid-edit-model],[data-grid-group-field],[data-grid-remove-model],[data-grid-anchor]').count(),0);
     await cell('a','2026-10').fill('25');
     assert.equal(await cell('a','2026-10').isEnabled(),true);
     await page.locator(`[data-expand="${groupId}"]`).click();
@@ -1732,16 +1724,16 @@ async function main() {
     assert.equal(await cell('a','2026-10').inputValue(),'25');
     await click('grid-save');
     await page.locator('#grid-owner').waitFor({state:'detached'});
-    assert.ok(savedRequests.at(-1).catalog_changes.some(c=>c.id==='b'&&c.model==='S9 更新 2026款'),'Renaming includes the hidden version');
+    assert.deepEqual(savedRequests.at(-1).catalog_changes,[]);
+    assert.equal(savedRequests.at(-1).model_groups,undefined);
     assert.deepEqual(savedRequests.at(-1).entries,[]);
     assert.equal(state.products.find(p=>p.id==='old').model,'S9 2024款','A different year stays independent');
     await ensureVersionsExpanded();
-    const renamedModel='享界|S9 更新 2026款';
     await page.locator('[data-hide-level="version"][data-hide-id="a"]').first().click();
-    assert.equal(await page.locator(`[data-hide-level="model"][data-hide-id="${renamedModel}"]`).count(),1);
-    const restoredModelToggle=page.locator('[data-expand="享界|S9 更新 2026款"]');
+    assert.equal(await page.locator(`[data-hide-level="model"][data-hide-id="${groupId}"]`).count(),1);
+    const restoredModelToggle=page.locator('[data-expand="享界|S9 2026款"]');
     assert.equal(await restoredModelToggle.count(),0,'The model stays visible even when all versions are hidden');
-    const modelTypography=()=>page.locator('[data-hide-id="享界|S9 更新 2026款"]').locator('..').locator('.model-name > span').evaluate(label=>{
+    const modelTypography=()=>page.locator('[data-hide-id="享界|S9 2026款"]').locator('..').locator('.model-name > span').evaluate(label=>{
       const style=getComputedStyle(label);
       return [label.getBoundingClientRect().left,style.fontFamily,style.fontSize,style.fontWeight,style.lineHeight];
     });
@@ -1752,7 +1744,7 @@ async function main() {
     assert.equal(await restoredModelToggle.count(),1,'Restoring a version makes the model expandable again');
     assert.deepEqual(await modelTypography(),leafStyle,'Adding a disclosure preserves text alignment and typography');
     assert.equal(state.products.find(p=>p.id==='a').active,true,'Hiding and restoring preserves status');
-    console.log('PASS: one inline editing path, model rename with no model delete button, hidden members, year isolation and single-row restore.');
+    console.log('PASS: one inline editing path, read-only model names, hidden members, year isolation and single-row restore.');
 
     // A new installation with no catalog or maintenance Excel can add its first row directly.
     state={...fixture(),products:[],plans:[],sales:[],model_sales:[],sources:[]};

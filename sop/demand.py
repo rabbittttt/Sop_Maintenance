@@ -155,13 +155,16 @@ def import_content(store, content, *, base_revision, owner):
                 store.db.execute("ROLLBACK")
                 return conflict
             operation_id = uuid.uuid4().hex
+            created_ids = []
             for labels in new_models.values():
+                pid = "manual_" + uuid.uuid4().hex
+                created_ids.append(pid)
                 store.db.execute("""INSERT INTO product_catalog
                     (id,source_json,overrides_json,active,source_present,revision,created_at,updated_at,start_month,end_month)
                     VALUES (?,?,?,1,0,1,?,?,?,NULL)""",
-                    ("manual_" + uuid.uuid4().hex, "{}", json.dumps(labels, ensure_ascii=False), current, current, current[:7]))
+                    (pid, "{}", json.dumps(labels, ensure_ascii=False), current, current, current[:7]))
             if new_models:
-                store._validate_model_plan_catalog()
+                store._validate_model_plan_catalog(created_ids)
                 store._ensure_catalog_fields()
                 store._record_catalog(owner, "要货计划导入新增车型", operation_id=operation_id)
             for key, brand, model, month, value, before in prepared:

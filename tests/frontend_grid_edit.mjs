@@ -67,7 +67,7 @@ assert.equal(plain(run('gridPayload()')).entries[0].plan_level,'model');
 assert.equal(plain(run('gridPayload()')).entries[0].plans[0].sop,80);
 assert.equal(initial.plans[0].sop,10,'Typing a model total must preserve the saved version plan');
 const liveTotal=()=>run(`gridLineAmount(gridDraft.totalLines.find(r=>r.level==='total'),'2026-10',
-  gridMonthDrafts(months(),yearMonths('2026')).get('2026-10')).value`);
+  gridMonthDrafts().get('2026-10')).value`);
 assert.equal(liveTotal(),100);
 run("gridRow('a').values['2026-10']='45';gridRow(totalId).values['2026-10']='0'");
 assert.equal(liveTotal(),20,'A manual zero overrides unsaved versions');
@@ -103,8 +103,8 @@ assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-month="2026-09"/);
 assert.throws(()=>run('gridPayload()'),/已修改，请勾选/);
 run("delete gridRow('a').values['2026-09'];delete gridRow(gridDraft.modelRows.get('享界|S9 2025款')).values['2026-09']");
 assert.equal(run("gridPayload().historical_receipt_correction"),undefined);
-assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-group-field/);
-assert.match(nodes.get('#app').innerHTML,/data-grid-edit-model="享界[|]S9 2025款"/);
+assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-group-field|data-grid-edit-model/);
+assert.match(nodes.get('#app').innerHTML,/data-expand="享界[|]S9 2025款"/);
 assert.deepEqual(plain(run('[...gridDraft.rows.values()].filter(r=>!r.virtual).map(r=>r.id)')),['a','b']);
 await assert.rejects(run('load()'),/保存或取消/);
 run("gridRow('a').values['2026-10']='0';gridRow('b').values['2026-10']='';gridRow('a').version='Max 更新';");
@@ -165,30 +165,20 @@ savedViews.views.find(view=>view.id===savedViews.active).config.hidden={'["detai
 await run('hiddenRows={};viewsRestored=false;restoreInitialView()');
 assert.equal(run("rowHidden('version','a')"),false);
 assert.equal(run("rowHidden('version','b')"),true);
-// Whole-model edits include hidden versions without affecting another year.
+// Plan maintenance cannot rename the model or brand, even for an administrator.
 run("state={...initial,products:[...initial.products,{...initial.products[0],id:'hidden',version:'Lite'}],plans:[...initial.plans,{product_id:'hidden',month:'2026-10',sop:5,revision:2}]};gridDraft=null;hiddenRows={};brand='';model='';query='';hideRow('version','hidden','Lite');indexData();bulkPlan()");
-run("gridChangeModel('享界|S9 2025款','model','不应生效 2025款');gridEditModel('享界|S9 2025款')");
-assert.deepEqual(plain(run('gridPayload().catalog_changes')),[]);
-assert.match(nodes.get('#app').innerHTML,/data-grid-group="享界[|]S9 2025款" data-grid-group-field="model"/);
-assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-group="享界[|]S9 2026款"/);
-run("gridChangeModel('享界|S9 2025款','model','S9 改名 2025款');gridRow(gridDraft.modelRows.get('享界|S9 2025款')).values['2026-10']='60'");
+assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-edit-model|data-grid-group-field|data-grid-remove-model/);
+run("gridRow('a').model='不应改名 2025款';gridRow('a').brand='其他';gridRow(gridDraft.modelRows.get('享界|S9 2025款')).values['2026-10']='60'");
 payload=plain(run('gridPayload()'));
-assert.deepEqual(payload.catalog_changes.map(c=>c.id).sort(),['a','hidden']);
-assert.deepEqual(payload.model_groups.map(group=>group.sort()),[['a','hidden']]);
-assert.ok(payload.catalog_changes.every(c=>c.model==='S9 改名 2025款'));
-assert.equal(payload.entries[0].plans[0].sop,60);
-assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-remove-model|data-grid-anchor|data-action="grid-add"/);
-assert.ok(payload.catalog_changes.every(c=>c.active!==false),'The model row cannot deactivate the model or any of its versions');
+assert.deepEqual(payload.catalog_changes,[]);
+assert.equal(payload.model_groups,undefined);
 assert.equal(payload.entries.length,1);
-assert.equal(payload.entries[0].model,'S9 改名 2025款');
+assert.equal(payload.entries[0].model,'S9 2025款');
+assert.equal(payload.entries[0].plans[0].sop,60);
 run("toggleModel('享界|S9 2025款')");
 assert.equal(plain(run('gridPayload()')).entries.find(c=>c.plan_level==='model').plans[0].sop,60);
-run("gridChangeModel('享界|S9 2025款','model','S9 2024款')");
-assert.throws(()=>run('gridPayload()'),/保留年款/);
 run("access.canManageModels=false;state=initial;gridDraft=null;indexData();bulkPlan();gridRender()");
-run("gridEditModel('享界|S9 2025款')");
 assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-edit-model|data-grid-remove-model|data-grid-group-field/);
-run("gridChangeModel('享界|S9 2025款','model','S9 改名 2025款')");
 assert.deepEqual(plain(run('gridPayload().catalog_changes')),[]);
 run("state={...initial,products:[],plans:[]};gridDraft=null;hiddenRows={};brand='';model='';query='';range='rolling';indexData();planning()");
 assert.match(nodes.get('#page-tools').innerHTML,/data-action="manage-products"/);
@@ -205,7 +195,7 @@ run(`
   gridDraft=null;query='Max';model='S9 2025款';bulkPlan();
   gridRow(gridDraft.modelRows.get('享界|S9 2025款')).values['2026-10']='600';
 `);
-assert.equal(run("displayedSop(products(),'2026-10',true,gridMonthDrafts(['2026-10'],[]).get('2026-10')).value"),10);
+assert.equal(run("displayedSop(products(),'2026-10',true,gridMonthDrafts().get('2026-10')).value"),10);
 assert.equal(run('gridPayload().entries[0].plans[0].sop'),600);
 // A paused service still lets readers apply templates locally, without issuing a write.
 run(`

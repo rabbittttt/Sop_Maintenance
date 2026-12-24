@@ -243,7 +243,7 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
                 products.setdefault(pid,p)
     related = dated_plans._related(groups)
     catalog = {p["id"]:p for p in store._catalog_items()}
-    saved, created = [], False
+    saved, created = [], set()
     for (pid,month), desired in changes.items():
         p = products[pid]
         model_key = committee._model_key(p)
@@ -264,7 +264,7 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
                 (id,source_json,overrides_json,active,source_present,revision,created_at,updated_at,start_month)
                 VALUES (?,'{}',?,1,0,1,?,?,?)""", (pid,_json(labels),now,now,now[:7]))
             catalog[pid] = p
-            created = True
+            created.add(pid)
         old = db.execute("SELECT * FROM plans WHERE product_id=? AND month=?", (pid,month)).fetchone()
         if (old and old["actual_receipt"] is not None) or (old["sop"] if old else None)==value:
             continue
@@ -273,7 +273,7 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
                                  "reason":reason,"notes":old["notes"] if old else ""}))
     op = "correct:"+str(cid)
     if created:
-        store._validate_model_plan_catalog()
+        store._validate_model_plan_catalog(created)
         store._record_catalog(owner,reason,operation_id=op)
     store._apply_changes(saved,"plan",owner,reason,"",operation_id=op)
     return len(saved)

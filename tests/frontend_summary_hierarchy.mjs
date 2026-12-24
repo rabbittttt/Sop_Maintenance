@@ -136,16 +136,12 @@ assert.match(committeeRow(3),/data-plan-year="2026">0<\/td>/);
 run("planYear='2027';planning()");
 assert.match(committeeRow(1),/data-plan-year="2027"><\/td><\/tr>$/,'A year with no prior decision remains blank.');
 run("range='rolling';bulkPlan();gridRow('summary-total').values['2026-10']='120'");
-const previousAdmin=run('access.canManageModels');
-run('access.canManageModels=false');
-assert.doesNotMatch(run("gridModelLabel(parentKey,false,'generations')"),/data-grid-choose-model|data-grid-remove-model/);
-run('access.canManageModels=true');
-const mergedActions=run("gridModelLabel(parentKey,false,'generations')");
-assert.match(mergedActions,/data-expand/);
-assert.doesNotMatch(mergedActions,/data-grid-choose-model|data-grid-remove-model/);
-assert.doesNotMatch(run("gridModelLabel(memberKey,false,'versions')"),/data-grid-remove-model|data-grid-anchor/);
-context.previousAdmin=previousAdmin;
-run('access.canManageModels=previousAdmin');
+for(const admin of [false,true]){
+  context.testAdmin=admin;
+  run('access.canManageModels=testAdmin;gridRender()');
+  assert.doesNotMatch(app.innerHTML,/data-grid-edit-model|data-grid-group-field|data-grid-choose-model|data-grid-remove-model/);
+  assert.match(app.innerHTML,/data-expand/);
+}
 await run("handleAction('toggle-committee',{dataset:{committeeLevel:'3'}})");
 assert.equal(run("gridRow('summary-total').values['2026-10']"),'120','Changing a level while editing must preserve the draft.');
 run('gridDraft=null');
@@ -209,7 +205,7 @@ assert.equal(payload.entries.length,0);assert.equal(payload.catalog_changes.leng
 run("gridDraft=null;bulkPlan();gridRow('a1').values['2026-10']='15'");
 payload=plain(run('gridPayload()'));
 assert.deepEqual(payload.changes,[{product_id:'a1',month,sop:15,revision:6}]);assert.equal(payload.catalog_changes.length,0);
-const liveSop=()=>run(`displayedSop(products(),'2026-10',true,gridMonthDrafts(months(),yearMonths('2026')).get('2026-10')).value`);
+const liveSop=()=>run(`displayedSop(products(),'2026-10',true,gridMonthDrafts().get('2026-10')).value`);
 assert.equal(liveSop(),110,'Member override still takes precedence over a version edit');
 run("gridRow('member-total').values['2026-10']=''");
 assert.equal(liveSop(),95,'The edited versions roll into the member, summary and total once');

@@ -14,6 +14,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from server import make_handler
+from sop.order_identity import subject_id
+from sop.plan_scope import MODEL_PLAN_LABEL
 from sop.store import ConflictError, ModelAdminRequired, SOPStore, TZ, ValidationError
 
 
@@ -66,6 +68,65 @@ class GridBatchTest(unittest.TestCase):
     def tables(self):
         return {name: [tuple(r) for r in self.store.db.execute(f"SELECT * FROM {name} ORDER BY rowid")]
                 for name in ("product_catalog", "plans", "events", "catalog_versions", "grid_batch_requests")}
+
+    def test_switch_to_order_rules_keeps_the_summary_plan_identity(self):
+        self.store.update_settings({"generation_mode": "summary"})
+        name = "智界 Together 2026款汇总"
+        original = next(p for p in self.store.state()["products"]
+                        if p.get("summary_generation") == name and not p.get("read_only"))
+        pid = original["id"]
+        self.store.save_grid_batch(self.body(changes=[self.edit(123, pid=pid)]))
+        source = self.store.sales_path
+        data = json.loads(source.read_text(encoding="utf-8"))
+        subjects = {p["generation"]: {"id": subject_id(p["generation"]), "brand": "智界",
+                                      "members": [], "is_aggregate": False} for p in data["products"]}
+        subjects[name] = {"id": subject_id(name), "brand": "智界", "is_aggregate": True,
+                          "members": ["智界 A 2026款", "智界 B 2026款"]}
+        data["meta"]["order_subjects"] = subjects
+        source.write_text(json.dumps(data), encoding="utf-8")
+        state = self.store.state()
+        self.assertEqual([p["id"] for p in self.store._catalog_items()
+                          if p.get("summary_generation") == name], [pid])
+        parent = next(p for p in state["products"] if p["id"] == pid)
+        self.assertEqual(parent["subject_id"], subject_id(name))
+        self.assertEqual(self.plan(pid)["sop"], 123)
+        self.store._validate_model_plan_catalog()
+
+    def test_existing_duplicate_does_not_block_other_models(self):
+        def total(model):
+            return {**self.entry(model=model), "version": MODEL_PLAN_LABEL, "plan_level": "model", "plans": []}
+
+        def create(model):
+            return self.store.save_grid_batch(self.body(entries=[total(model)]))["entry_ids"]["new"]
+
+        first = create("Old 2027款")
+        original = create("Existing 2027款")
+        # Simulate two historical catalog IDs for the same year, with an inactive row.
+        self.store.db.execute("""INSERT INTO product_catalog
+            (id,source_json,overrides_json,active,source_present,revision,created_at,updated_at,start_month)
+            SELECT 'legacy-copy',source_json,overrides_json,0,0,revision,created_at,updated_at,start_month
+            FROM product_catalog WHERE id=?""", (original,))
+        with self.assertRaisesRegex(ValidationError, "Existing 2027款"):
+            self.store._validate_model_plan_catalog()
+
+        new = create("Future 2028款")
+        self.store.save_grid_batch(self.body(changes=[self.edit(42, pid=new)]))
+        self.assertEqual(self.plan(new)["sop"], 42)
+        self.store.save_products({"changes": [{"brand": "智界", "model": "Future 2028款", "version": "Max"}]})
+        body = self.body(data_revision=self.store.data_revision(), model_deletions=[
+            [{"id": first, "revision": self.product(first)["revision"]}]])
+        self.assertEqual(self.store.save_grid_batch(body)["deleted_model_count"], 1)
+        self.assertNotIn(first, {p["id"] for p in self.store._catalog_items()})
+        self.assertFalse(self.product("legacy-copy")["active"])
+        self.assertTrue(self.product(original)["active"])
+
+        with self.assertRaisesRegex(ValidationError, "一条车型总量"):
+            self.store.save_products({"changes": [{"id": new, "revision": self.product(new)["revision"],
+                                                   "model": "Existing 2027款"}]})
+        self.assertEqual(self.product(new)["model"], "Future 2028款")
+        with self.assertRaisesRegex(ValidationError, "已存在"):
+            create("Future 2028款")
+        self.assertEqual(self.plan(new)["sop"], 42)
 
     def test_model_identity_and_last_version_require_catalog_admin(self):
         # Importing a new year and changing ordinary plan cells still work for a member.

@@ -255,6 +255,7 @@ def save_grid_batch(store, body, *, can_manage_models=True):
                 ordinary.extend({"product_id": pid, "month": month, "sop": sop, "forecast": None, "revision": 0, "notes": notes}
                                 for month, sop in values)
 
+            store._validate_model_plan_catalog(entry_ids.values())
             store._check_model_catalog(model_baseline)
             prepared, _, _, _ = store._changes({"changes": ordinary, "owner": owner, "reason": reason, "notes": notes},
                                                "plan", products=catalog, allow_empty=True, correcting_receipts=bool(receipt_month))

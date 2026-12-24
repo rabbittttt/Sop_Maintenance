@@ -5,14 +5,12 @@ function gridTotalLine(products,level,id,row){
   return ` data-grid-line="${index}"`;
 }
 
-function gridMonthDrafts(visible,annualMonths){
+function gridMonthDrafts(){
   const drafts=new Map();
   function forMonth(month){
     if(!drafts.has(month))drafts.set(month,{cells:new Map(),models:new Map()});
     return drafts.get(month);
   }
-  const reassigned=[...gridDraft.groups.values()].some(group=>group.brand.trim()!==group.originalBrand);
-  if(reassigned)for(const month of new Set([...visible,...annualMonths]))forMonth(month);
   for(const row of gridDraft.rows.values()){
     for(const [month,value] of Object.entries(row.values)){
       let sop;
@@ -40,13 +38,7 @@ function gridPlaceholder(row,month,draft){
 }
 
 function gridLineAmount(line,month,draft){
-  const {level,id,products}=line;
-  if(level==='total'||level==='brand'){
-    const include=brand=>level==='total'?brandIncluded(brand,showWenjie,showShangjie):brand===id||(!products.length&&!brand);
-    const source=level==='total'?products:gridDraft.totalLines.find(item=>item.level==='total')?.products||products;
-    const ps=source.filter(p=>include(gridDraft.groups.get(modelGroupKey(p))?.brand.trim()??p.brand));
-    return displayedSop(ps,month,true,draft);
-  }
+  const {level,products}=line;
   return displayedSop(products,month,level!=='version',draft);
 }
 
@@ -54,7 +46,7 @@ function updateGridTotals(editedRow,editedMonth){
   if(!gridDraft?.totalLines)return;
   const visible=months(),year=range==='rolling'?visible.find(m=>m.endsWith('-12'))?.slice(0,4):planYear;
   const annualMonths=year?yearMonths(year):[];
-  const drafts=gridMonthDrafts(visible,annualMonths);
+  const drafts=gridMonthDrafts();
   if(!editedRow&&!drafts.size&&!gridDraft.totalsEdited)return;
   gridDraft.totalsEdited=true;
   const touched=editedMonth?[editedMonth]:visible;
@@ -63,10 +55,7 @@ function updateGridTotals(editedRow,editedMonth){
     const {level,id,row}=line;
     if(editedRow&&editedMonth){
       if(level==='version'&&id!==editedRow.id)continue;
-      if(level==='brand'&&line.products.length){
-        const group=gridDraft.groups.get(editedRow.group);
-        if(id!==(group?.brand.trim()??editedRow.brand.trim()))continue;
-      }
+      if(level==='brand'&&line.products.length&&id!==editedRow.brand.trim())continue;
       if(level==='model'&&id!==(editedRow.group)&&
           !(editedRow.parent_generation&&row?.original?.summary_generation===editedRow.parent_generation))continue;
     }

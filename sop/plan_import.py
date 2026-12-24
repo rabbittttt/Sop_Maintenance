@@ -148,6 +148,7 @@ def import_workbook_plans(store, body, *, before_commit=None, can_manage_models=
                                  "notes": previous.get("notes", notes)})
             if conflicts and choice is None:
                 raise ConflictError(conflicts)
+            store._validate_model_plan_catalog(created)
             catalog = {p["id"]: p for p in store._catalog_items()}
             prepared, owner, reason, notes = store._changes(
                 {"changes": combined, "owner": owner, "reason": reason, "notes": notes},

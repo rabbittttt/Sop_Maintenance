@@ -458,12 +458,23 @@ class SOPStore:
         created = False
         recorded = stamp(self.clock())
         for name in rules["groups"]:
+            normalized = normalize_generation(name)
+            legacy_id = "summary_plan_" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
+            order_id = subject_id(name)
             if "subjects" in rules:
-                pid = subject_id(name)
+                pid, alternate = order_id, legacy_id
                 brand = rules["subjects"][name]["brand"]
             else:
-                pid = "summary_plan_" + hashlib.sha256(normalize_generation(name).encode("utf-8")).hexdigest()[:24]
-                brand = normalize_generation(name).partition(" ")[0]
+                pid, alternate = legacy_id, order_id
+                brand = normalized.partition(" ")[0]
+            # Switching rule providers must not fork an existing plan ledger.
+            # The projected order subject ID is independent of the persisted plan ID.
+            existing = self.db.execute(
+                "SELECT overrides_json FROM product_catalog WHERE id=? "
+                "AND NOT EXISTS (SELECT 1 FROM product_catalog WHERE id=?)", (alternate, pid)
+            ).fetchone()
+            if existing and json.loads(existing["overrides_json"]).get("summary_generation") == name:
+                pid = alternate
             labels = {"brand": brand,
                       "model": generation_display_model(name), "version": MODEL_PLAN_LABEL,
                       "plan_level": "model", "summary_generation": name}
@@ -1025,7 +1036,7 @@ class SOPStore:
                         self.db.execute("UPDATE product_catalog SET source_json=?,source_present=1,revision=revision+1,updated_at=? WHERE id=?", (source["source_json"], current, pid))
                         changed = True
                     saved_ids.append(pid)
-                self._validate_model_plan_catalog()
+                self._validate_model_plan_catalog(saved_ids)
                 changed = self._ensure_catalog_fields() or changed
                 self._check_model_catalog(model_baseline)
                 if changed:
@@ -1180,18 +1191,26 @@ class SOPStore:
         from .grid import save_grid_batch
         return save_grid_batch(self, body, can_manage_models=can_manage_models)
 
-    def _validate_model_plan_catalog(self):
-        seen = set()
+    def _validate_model_plan_catalog(self, changed_ids=None):
+        """Check touched totals against the whole catalog, including inactive rows."""
+        changed = None if changed_ids is None else set(changed_ids)
+        if changed is not None and not changed:
+            return
+        seen = {}
         for product in self._catalog_items():
             if not is_model_plan(product):
                 continue
+            touched = changed is None or product["id"] in changed
             model = product_display_model(product)
-            if not product.get("summary_generation") and not re.search(r"20\d{2}款", model):
+            summary = product.get("summary_generation", "")
+            if touched and not summary and not re.search(r"20\d{2}款", model):
                 raise ValidationError("车型总量请保留车型年款，例如 M5 2026款。")
-            key = product.get("summary_generation", ""), normalize_generation(product["brand"]), model
-            if key in seen:
-                raise ValidationError("同一车型年款只能保留一条车型总量，请维护已有记录。")
-            seen.add(key)
+            brand = normalize_generation(product["brand"])
+            key = summary, brand, model
+            # Untouched legacy duplicates must not block a different model's write.
+            if key in seen and (touched or seen[key]):
+                raise ValidationError(f"{brand} {model} 只能保留一条车型总量，请维护已有记录。")
+            seen[key] = touched
 
     def _merge_workbook_catalog(self, changes, choice, current_stamp):
         """Merge explicit label edits by trusted product ID within the caller's transaction."""
@@ -1254,7 +1273,7 @@ class SOPStore:
                 updated.add(pid)
         if conflicts and choice is None:
             raise ConflictError(conflicts)
-        self._validate_model_plan_catalog()
+        self._validate_model_plan_catalog(updated)
         return updated
 
     def import_workbook_plans(self, body, *, before_commit=None, can_manage_models=True):
