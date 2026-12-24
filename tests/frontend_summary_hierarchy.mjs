@@ -110,16 +110,34 @@ run(`state.committee={amounts:[
   {level:1,model_key:parentKey,month:'2026-01',sop:100},
   {level:1,model_key:parentKey,month:'2026-10',sop:0},
   {level:1,model_key:parentKey,month:'2026-12',sop:20},
+  {level:1,model_key:memberKey,month:'2026-12',sop:900},
+  {level:1,model_key:'享界|S9  2026款',current_model_key:'享界|S9 2026款',month:'2026-12',sop:30},
   {level:2,model_key:parentKey,month:'2026-11',sop:5},
   {level:3,model_key:parentKey,month:'2026-10',sop:0}
 ]};indexData();planning()`);
 const committeeRow=level=>app.innerHTML.match(new RegExp(`<tr class="committee-row" data-committee-level="${level}" data-committee-model="[^\"]+"[^]*?<\\/tr>`))?.[0];
 assert.deepEqual(plain(run('showCommitteeLevels')),[false,false,false]);
-for(const level of [1,2,3])assert.equal(committeeRow(level),undefined);
+const rollup=(level,brand='')=>{
+  const scope=brand?'data-committee-brand="'+brand+'"':'data-committee-total';
+  return [...app.innerHTML.matchAll(/<tr class="committee-row [^"]+"[^]*?<\/tr>/g)]
+    .find(([row])=>row.includes('data-committee-level="'+level+'"')&&row.includes(scope))?.[0];
+};
+assert.doesNotMatch(app.innerHTML,/class="committee-row/);
 for(const level of [1,2,3])await run("handleAction('toggle-committee',{dataset:{committeeLevel:"+level+"}})");
 assert.deepEqual(plain(run('showCommitteeLevels')),[true,true,true]);
 assert.match(nodes.get('#plan-options').innerHTML,/上期计委[^]*?data-committee-level="1"[^]*?data-committee-level="2"[^]*?data-committee-level="3"[^]*?data-action="toggle-wenjie"/);
 assert.match(app.innerHTML,/rowspan="5"/);
+// The parent has a total and a derived version. Its expanded child also has a decision.
+assert.match(rollup(1,'智界'),/>20<\/td><td [^>]*data-plan-year="2026">120<\/td>/);
+assert.match(rollup(1,'享界'),/>30<\/td><td [^>]*data-plan-year="2026">30<\/td>/);
+assert.match(rollup(1),/>50<\/td><td [^>]*data-plan-year="2026">150<\/td>/);
+assert.match(rollup(2),/data-plan-year="2026">5<\/td>/);
+assert.match(rollup(3,'享界'),/data-plan-year="2026"><\/td>/);
+assert.match(rollup(3),/data-plan-year="2026">0<\/td>/);
+run("brand='享界';planning()");
+assert.equal(rollup(1,'智界'),undefined);
+assert.match(rollup(1),/data-plan-year="2026">30<\/td>/);
+run("brand='';planning()");
 assert.match(committeeRow(1),/data-plan-year="2026">120<\/td>/,'The rolling annual column includes January outside the visible M+6 window.');
 assert.match(committeeRow(3),/data-plan-year="2026">0<\/td>/,'Explicit zero stays visible.');
 const levelTwoCells=[...committeeRow(2).matchAll(/<td\b[^>]*>[^]*?<\/td>/g)].map(match=>match[0]);
@@ -128,12 +146,16 @@ assert.match(levelTwoCells[6],/>5<\/td>$/,'November keeps its partial decision.'
 await run("handleAction('toggle-committee',{dataset:{committeeLevel:'2'}})");
 assert.deepEqual(plain(run('showCommitteeLevels')),[true,false,true]);
 assert.equal(committeeRow(2),undefined);
+assert.equal(rollup(2,'智界'),undefined);
+assert.equal(rollup(2),undefined);
 assert.match(app.innerHTML,/rowspan="4"/);
 assert.equal(storage.get('sop-show-committee-levels'),'[true,false,true]');
 run("range='annual';planYear='2026';planning()");
+assert.match(rollup(1),/data-plan-year="2026">150<\/td><\/tr>$/);
 assert.match(committeeRow(1),/data-plan-year="2026">120<\/td>/,'The annual view keeps the same full-year committee amount.');
 assert.match(committeeRow(3),/data-plan-year="2026">0<\/td>/);
 run("planYear='2027';planning()");
+assert.match(rollup(1),/data-plan-year="2027"><\/td><\/tr>$/);
 assert.match(committeeRow(1),/data-plan-year="2027"><\/td><\/tr>$/,'A year with no prior decision remains blank.');
 run("range='rolling';bulkPlan();gridRow('summary-total').values['2026-10']='120'");
 for(const admin of [false,true]){

@@ -1071,9 +1071,20 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
   }).join('');
   return `<tr class="${cls} ${isLock?'metric-lock-row':'metric-plan-row'}${!one&&showName?' summary-start':''}${blockStart?' metric-block-start':''}" data-plan-metric="${field}"${gridDraft&&!isLock?gridTotalLine(ps,level,id,draftRow):''}${one?` data-version="${esc(p.id)}"`:''}>${nameCell}<td class="sticky-metric"><span class="metric-label ${isLock?'lock-label':'plan-label'}">${isLock?'锁单数':'SOP计划量'}</span></td>${cells}${range==='rolling'?'':annualCell(ps,visibleMonths,field,'',!one)}</tr>`;
 }
-function committeeRows(modelKey,visibleMonths,levels=visibleCommitteeLevels()) {
+function committeeRows(ps,scope,id,visibleMonths,levels) {
+  // Brand and grand totals use the filtered root models, never their expanded detail rows.
+  const modelKeys=[...new Set(ps.map(modelGroupKey))];
+  const rowClass=scope==='brand'?' group-row':scope==='total'?' total-row':'';
+  const scopeAttr=scope==='model'?`data-committee-model="${esc(id)}"`:scope==='brand'?`data-committee-brand="${esc(id)}"`:'data-committee-total';
   return levels.map(level=>{
-    const valueAt=month=>committeeIndex.get(committeeKey(level,modelKey,month));
+    const valueAt=month=>{
+      let total=null;
+      for(const modelKey of modelKeys){
+        const amount=committeeIndex.get(committeeKey(level,modelKey,month));
+        if(amount!=null)total=(total??0)+amount;
+      }
+      return total;
+    };
     const annual=year=>{
       const values=yearMonths(year).map(valueAt).filter(value=>value!=null);
       return `<td class="annual-total number${range==='rolling'?' calendar-plan':''}" data-plan-year="${year}">${values.length?fmt(values.reduce((total,value)=>total+value,0)):''}</td>`;
@@ -1082,7 +1093,7 @@ function committeeRows(modelKey,visibleMonths,levels=visibleCommitteeLevels()) {
       const value=valueAt(month),past=month<state.current_month?' past-month':'';
       return `<td class="number${past}">${value==null?'':fmt(value)}</td>${range==='rolling'&&month.endsWith('-12')?annual(month.slice(0,4)):''}`;
     }).join('');
-    return `<tr class="committee-row" data-committee-level="${level}" data-committee-model="${esc(modelKey)}"><th scope="row" class="sticky-metric">上期${committeeLevels[level]}</th>${cells}${range==='rolling'?'':annual(planYear)}</tr>`;
+    return `<tr class="committee-row${rowClass}" data-committee-level="${level}" ${scopeAttr}><th scope="row" class="sticky-metric">上期${committeeLevels[level]}</th>${cells}${range==='rolling'?'':annual(planYear)}</tr>`;
   }).join('');
 }
 function demandQuantity(ps,month) {
@@ -1106,12 +1117,12 @@ function demandRow(ps,level,visibleMonths,nameCell='',rowClass='') {
   return `<tr class="${cls} metric-demand-row${nameCell?' summary-start':''}" data-plan-metric="demand">${nameCell}<td class="sticky-metric"><span class="metric-label">要货计划</span></td>${cells}${range==='rolling'?'':yearly(planYear)}</tr>`;
 }
 function planRow(ps,label,level,id,visibleMonths,isOpen=false) {
-  const committeeLevelRows=level==='model'&&ps.length&&state.committee?visibleCommitteeLevels():[];
+  const committeeLevelRows=ps.length&&state.committee?visibleCommitteeLevels():[];
   const rowSpan=(showLocks?2:1)+(showDemand?1:0)+committeeLevelRows.length;
   const locks=showLocks?planMetricRow(ps,label,level,id,visibleMonths,'locks',{isOpen,rowSpan}):'';
   return locks+(showDemand?planMetricRow(ps,label,level,id,visibleMonths,'demand',{isOpen,showName:!showLocks,rowSpan}):'')+
     planMetricRow(ps,label,level,id,visibleMonths,'sop',{isOpen,showName:!showLocks&&!showDemand,rowSpan})+
-    (committeeLevelRows.length?committeeRows(id,visibleMonths,committeeLevelRows):'');
+    (committeeLevelRows.length?committeeRows(ps,level,id,visibleMonths,committeeLevelRows):'');
 }
 function planVersionRows(ps,visibleMonths) {
   return (showLocks?['locks','sop']:['sop']).map(field=>ps.filter(p=>!isModelPlan(p)&&!productHidden(p)).map((p,i)=>
