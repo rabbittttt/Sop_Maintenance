@@ -714,7 +714,7 @@ async function checkAnnualMatching(page) {
 
 async function checkHistoryEntry(page,state) {
   const posts=[], key='智界|R7 2026款';
-  state.receipt_actuals=[{model_key:key,month:'2026-02',quantity:95,status:'settled',revision:3,source:'IoC',batch:'B1'}];
+  state.receipt_actuals=[{model_key:key,month:'2026-02',quantity:95,status:'corrected',revision:3,source:'IoC',batch:'B1'}];
   state.committee={base_revision:12,amounts:[],model_aliases:{'2025-10|2|2':{'享界|S9  2026款':'享界|S9 2026款'}}};
   state.generation_view.signature='test-generation';
   await page.route(origin+'/api/receipts',route=>{
@@ -749,6 +749,10 @@ async function checkHistoryEntry(page,state) {
   assert.equal(await input.inputValue(),'95');
   assert.equal(await page.locator('#receipt-source').count(),0);
   assert.equal(await page.locator('#receipt-batch').inputValue(),'B1');
+  const status=page.locator('#receipt-status');
+  assert.deepEqual(await status.locator('option').allTextContents(),['待结算','已结算']);
+  assert.equal(await status.inputValue(),'settled');
+  assert.ok(await page.locator('#receipt-save').isDisabled());
   await input.fill('0');
   await page.locator('#receipt-save').click();
   await page.locator('.match-scores').waitFor();
@@ -878,6 +882,7 @@ async function checkHistoryEntry(page,state) {
   assert.equal(await page.locator('#receipt-grid input[data-row="0"][data-col="4"]').inputValue(),'95');
   await page.locator('#receipt-range').selectOption('annual');
   assert.equal((await columns()).length,12);
+  await status.selectOption('pending');
   await page.locator('#receipt-batch').fill('CSV批次');
   assert.equal(await page.locator('#receipt-source').count(),0);
   const rows=Array.from({length:52},(_,i)=>`智界,R7 2026款,${2022+Math.floor(i/12)}-${String(i%12+1).padStart(2,'0')},${i}`);
@@ -892,6 +897,7 @@ async function checkHistoryEntry(page,state) {
   await page.locator('#receipt-save').click();
   await page.locator('.match-scores').waitFor();
   assert.equal(posts[3].changes.length,52);
+  assert.ok(posts[3].changes.every(row=>row.status==='pending'));
   assert.ok(posts[3].changes.every(row=>!('source' in row)));
   assert.equal(posts[3].changes.at(-1).batch,'CSV批次');
 

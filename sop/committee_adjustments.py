@@ -198,7 +198,7 @@ def _receipt_index(store, cutoff):
         quantity = confirmed_quantity(record)
         if quantity is None:
             return None, "入库待确认"
-        return quantity, "已修正" if record["status"] == "corrected" else "已结"
+        return quantity, "已结算"
 
     return lookup
 

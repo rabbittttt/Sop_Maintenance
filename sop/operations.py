@@ -4,12 +4,12 @@ import json
 from collections import defaultdict
 from functools import lru_cache
 
-from .store import ValidationError, version_name_key
+from .store import ValidationError, receipt_status, version_name_key
 
 PAGE_SIZE = 50
 EVENT_NAMES = {"plan": "SOP计划", "demand": "要货计划", "receipt": "入库实绩"}
 ENTITIES = {*EVENT_NAMES, "catalog", "committee", "reconcile"}
-STATUSES = {"pending": "待结算", "settled": "已结算", "corrected": "已更正"}
+STATUSES = {"pending": "待结算", "settled": "已结算"}
 
 
 def _decode_cursor(value):
@@ -109,10 +109,10 @@ def _event(row, catalog_at):
     changes = []
     for field, label in fields[entity]:
         old, new = before.get(field), after.get(field)
+        if field == "status":
+            old, new = STATUSES.get(receipt_status(old), old), STATUSES.get(receipt_status(new), new)
         if old == new or (old in (None, "") and new in (None, "")):
             continue
-        old = STATUSES.get(old, old) if field == "status" else old
-        new = STATUSES.get(new, new) if field == "status" else new
         changes.append(f"{label} {old if old not in (None, '') else '—'} → {new if new not in (None, '') else '—'}")
     action = ("新增" if row["action"] == "create" else "修改") + EVENT_NAMES[entity]
     return row["owner"], action, subject, row["month"], "；".join(changes), row["reason"]

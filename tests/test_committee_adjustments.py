@@ -214,6 +214,6 @@ class AdjustmentTest(unittest.TestCase):
             {"product_id": "M", "month": self.target, "quantity": 12000, "revision": 0, "status": "corrected"}]})
         report = self.report()
         row, = report["series"]
-        self.assertEqual(row["receipt"], 12000)
+        self.assertEqual((row["receipt"], row["status"]), (12000, "已结算"))
         self.assertEqual([(s["delta"], s["gain"]) for s in row["steps"][-2:]], [(2000, 0), (0, 0)])
         self.assertEqual([r["unchanged"] for r in report["summary"]], [0, 1])

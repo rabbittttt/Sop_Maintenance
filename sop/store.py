@@ -109,6 +109,18 @@ def text_field(value, label, max_length=2000):
     return value.strip()
 
 
+def receipt_status(value):
+    """Old clients and archived receipts used a separate status for settled corrections."""
+    return "settled" if value == "corrected" else value
+
+
+def _receipt_record(row):
+    record = dict(row)
+    if "status" in record:
+        record["status"] = receipt_status(record["status"])
+    return record
+
+
 def quantity(value, nullable=True):
     if value is None and nullable:
         return None
@@ -572,7 +584,7 @@ class SOPStore:
         if "generation_members" in result:
             member_ids = {p["id"] for p in result["generation_members"]["products"]}
             result["generation_members"]["plans"] = [dict(row) for row in self.db.execute("SELECT * FROM plans ORDER BY product_id,month") if row["product_id"] in member_ids]
-            result["generation_members"]["receipts"] = [dict(row) for row in self.db.execute("SELECT * FROM receipts ORDER BY product_id,month") if row["product_id"] in member_ids]
+            result["generation_members"]["receipts"] = [_receipt_record(row) for row in self.db.execute("SELECT * FROM receipts ORDER BY product_id,month") if row["product_id"] in member_ids]
         return result
 
     def view_plans(self, sales=None):
@@ -1106,7 +1118,7 @@ class SOPStore:
                 "version_receipt_actuals": [{**record, "product_id": pid, "month": period}
                                            for (pid, period), record in version_receipts.items()],
                 "plans": plans,
-                "receipts": [dict(row) for row in self.db.execute("SELECT * FROM receipts ORDER BY product_id,month,source,batch") if row["product_id"] in visible_ids],
+                "receipts": [_receipt_record(row) for row in self.db.execute("SELECT * FROM receipts ORDER BY product_id,month,source,batch") if row["product_id"] in visible_ids],
                 "settings": settings, "now": stamp(current), "current_month": month, "plan_end": end,
                 "months": month_range(month, end),
                 "history_months": [month_add(month, offset) for offset in (-3, -2, -1)],
@@ -1172,8 +1184,8 @@ class SOPStore:
                 key = (pid, month)
             else:
                 source = change.get("source", "")
-                status = change.get("status", "settled")
-                if source not in ("", "SP", "IoC") or status not in {"settled", "pending", "corrected"}:
+                status = receipt_status(change.get("status", "settled"))
+                if source not in ("", "SP", "IoC") or status not in ("settled", "pending"):
                     raise ValidationError("实际入库来源或结算状态不正确。")
                 batch = text_field(change.get("batch", ""), "批次", 100)
                 row.update(quantity=quantity(change.get("quantity"), False), source=source, status=status, batch=batch)
@@ -1486,6 +1498,8 @@ class SOPStore:
             payload = json.loads(item.pop("payload"))
             if "shipments" in payload:
                 payload["receipts"] = payload.pop("shipments")
+            if "receipts" in payload:
+                payload["receipts"] = [_receipt_record(r) for r in payload["receipts"]]
             dated_plans.project(self.db, item, payload)
             item.pop("auto_key", None)
             return {"snapshot": item, **payload}

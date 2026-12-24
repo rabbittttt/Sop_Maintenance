@@ -1,7 +1,7 @@
 import {checkFileSize,loadWorkbookParser,readWorkbook} from './reconcile_ingest/index.mjs';
 
 const metrics = {committee:'计委决策量',receipt:'实际入库量'};
-const statuses = {待结算:'pending',已结算:'settled',已更正:'corrected'};
+const statuses = {待结算:'pending',已结算:'settled'};
 const clean = value => String(value ?? '').trim();
 const cellKey = (key,month) => JSON.stringify([key,month]);
 
@@ -636,7 +636,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     try{await save(body);}
     catch(err){error.textContent=err.message;busy=false;sync();}
   };
-  const statusBefore=current?.status||'settled', batchBefore=current?.batch||'';
+  const statusBefore=current?.status==='pending'?'pending':'settled', batchBefore=current?.batch||'';
   el('status').value=statusBefore;
   el('batch').value=batchBefore;
   for (const field of ['status','batch']) el(field).oninput=sync;

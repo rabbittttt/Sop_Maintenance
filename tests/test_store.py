@@ -197,13 +197,13 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((items[1]["sop_before"], items[1]["sop_after"]), (None, 0))
 
     def test_archived_receipt_keeps_its_original_payload(self):
-        rows = [{"product_id": "a", "month": "2026-10", "quantity": 0}]
+        rows = [{"product_id": "a", "month": "2026-10", "quantity": 0, "status": "corrected"}]
         original = json.dumps({"shipments": rows})
         snapshot_id = self.store.db.execute("""INSERT INTO snapshots
             (business_date,cutoff_at,created_at,kind,label,plan_count,payload) VALUES (?,?,?,?,?,0,?)""",
             ("2026-10-01", stamp(self.current), stamp(self.current), "manual", "archive", original)).lastrowid
         snapshot = self.store.get_snapshot(snapshot_id)
-        self.assertEqual(snapshot["receipts"], rows)
+        self.assertEqual(snapshot["receipts"], [{**rows[0], "status": "settled"}])
         self.assertNotIn("shipments", snapshot)
         self.assertEqual(self.store.db.execute("SELECT payload FROM snapshots WHERE id=?",
                                                (snapshot_id,)).fetchone()[0], original)
@@ -241,6 +241,8 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(zero_plan["score"], 0)
         self.assertEqual(len(self.store.state()["receipts"]), 1)
         self.assertEqual(self.store.state()["receipts"][0]["source"], "IoC")
+        self.assertEqual(self.store.state()["receipts"][0]["status"], "settled")
+        self.assertEqual(self.store.history(entity="receipt")["items"][0]["after"]["status"], "settled")
         self.assertEqual(len([e for e in self.store.history()["items"] if e["entity"] == "receipt"]), 3)
         aggregate_missing = self.store.matching("2026-10", brand="A")
         self.assertIsNone(aggregate_missing["score"])

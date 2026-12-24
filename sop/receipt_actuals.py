@@ -4,7 +4,7 @@ import uuid
 
 from .committee import _model_groups, _model_key
 from .plan_scope import is_model_plan
-from .store import ConflictError, ValidationError, stamp
+from .store import ConflictError, ValidationError, receipt_status, stamp
 
 
 def applies(product, month):
@@ -23,7 +23,7 @@ def combined(rows):
 
 
 def confirmed_quantity(record):
-    if record and record["status"] in {"settled", "corrected"}:
+    if record and receipt_status(record["status"]) == "settled":
         return record["quantity"]
     return None
 
@@ -47,7 +47,7 @@ def receipt_indexes(store, sales, month=None):
         period = event["month"]
         receipt = event["entity"] == "plan"
         row = {"quantity": data["sop"] if receipt else data["quantity"],
-               "source": "SOP入库" if receipt else data["source"], "status": "corrected" if receipt else data["status"],
+               "source": "SOP入库" if receipt else data["source"], "status": "settled" if receipt else receipt_status(data["status"]),
                "batch": data.get("batch", ""), "revision": event["id"]}
         if data.get("scope") == "model" or is_model_plan(product):
             totals[_model_key(product), period] = row

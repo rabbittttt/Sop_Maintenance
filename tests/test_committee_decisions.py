@@ -497,7 +497,7 @@ class CommitteeDecisionsTest(unittest.TestCase):
              {**first, "month": "2026-10", "batch": "A1"})
         latest = cells()
         self.assertEqual(latest[self.older_r7, self.target]["source"], "IoC")
-        self.assertEqual(latest[self.older_r7, self.target]["status"], "corrected")
+        self.assertEqual(latest[self.older_r7, self.target]["status"], "settled")
         self.assertEqual(latest[self.s9, self.target]["source"], "SP")
         self.assertEqual(latest[self.s9, self.target]["quantity"], 0)
         self.assertEqual(latest[self.older_r7, "2026-10"]["source"], "")
@@ -514,7 +514,7 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.store.save_grid_batch(self.body(historical_receipt_correction="2027-01", entries=[{
             "client_id":"total", "brand":"智界", "model":model, "plan_level":"model",
             "plans":[{"month":self.target,"sop":120}]}]))
-        self.assertEqual((row()["quantity"], row()["source"]), (120, "SOP入库"))
+        self.assertEqual((row()["quantity"], row()["source"], row()["status"]), (120, "SOP入库", "settled"))
         self.assertEqual(self.store.matching(self.target, model=model)["actual"], 120)
         change = {"model_key":self.older_r7, "month":self.target, "revision":row()["revision"],
                   "quantity":0, "source":"IoC", "status":"settled", "batch":"Dec"}
