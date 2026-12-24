@@ -1609,7 +1609,7 @@ class SOPStore:
 
     def annual_matching(self, year, brand="", model=""):
         """Use one ledger read and one committee timeline for all models and months."""
-        from .committee import _model_key, matching_history, matching_total
+        from .committee import _model_key, matching_history
 
         if not isinstance(year, str) or not re.fullmatch(r"(?:19|20|21)[0-9]{2}", year):
             raise ValidationError("年份必须是 1900 至 2199 的四位年份。")
@@ -1654,13 +1654,20 @@ class SOPStore:
             rows.append({"kind": kind, "brand": name, "model": label, "scores": scores,
                          "statuses": statuses, "actuals": actuals})
 
-        # The matrix includes elapsed Sundays outside each individual 14-week scoring window.
-        keys = {month: {_model_key(p) for p in items} for month, items in products.items()}
+        # The timeline is already filtered and keyed by model. The weekly matrix can
+        # show confirmed quantities even when the scoring scope is still incomplete.
+        model_counts = [len({_model_key(p) for p in products[month]}) for month in months]
         weeks = []
         for day in days:
-            cutoff = stamp(cutoff_for(day))
-            totals = [matching_total(history, cutoff, month, keys[month]) for month in months]
-            weeks.append({"business_date": day.isoformat(), "plans": [item[0] for item in totals],
-                          "decision_ids": [item[1] for item in totals]})
+            latest = history.get(stamp(cutoff_for(day)), {})
+            plans, confirmed_counts, decision_ids = [], [], []
+            for month in months:
+                cells = latest.get(month, {}).values()
+                confirmed = [value for value, _ in cells if value is not None]
+                plans.append(sum(confirmed) if confirmed else None)
+                confirmed_counts.append(len(confirmed))
+                decision_ids.append(sorted({did for _, did in cells}))
+            weeks.append({"business_date": day.isoformat(), "plans": plans,
+                          "confirmed_counts": confirmed_counts, "decision_ids": decision_ids})
         return {"year": year, "months": months, "zero_weeks": [d.isoformat() for d in zeros],
-                "rows": rows, "weeks": weeks, "decisions": decisions}
+                "rows": rows, "weeks": weeks, "model_counts": model_counts, "decisions": decisions}

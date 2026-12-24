@@ -74,8 +74,10 @@ function matchingFixture(params) {
   const zero_weeks=months.map((_,i)=>sunday(13+Math.round(i*4.35)));
   const weeks=Array.from({length:62},(_,i)=>({business_date:sunday(i),plans:[100,100,...Array(10).fill(null)],
     decision_ids:months.map((_,j)=>j<2?[7]:[])}));
+  const model_counts=months.map(()=>rows.filter(r=>r.kind==='model').length);
+  weeks[0].confirmed_counts=[1,model_counts[1],...Array(10).fill(0)];
   weeks[1].decision_ids[1]=[7,8];
-  return {year,months,rows,zero_weeks,weeks,decisions};
+  return {year,months,rows,zero_weeks,weeks,decisions,model_counts};
 }
 
 async function checkCommitteeComparison(page,state) {
@@ -656,6 +658,9 @@ async function checkAnnualMatching(page) {
     const label='2025/09/30 · 二级计委 第2次';
     assert.equal(await firstWeek.locator('[data-match-decision="7"]').innerText(),label+' #7');
     assert.ok((await firstWeek.locator('td').first().getAttribute('title')).includes(label));
+    assert.equal(await firstWeek.locator('.match-partial').innerText(),'100');
+    assert.match(await firstWeek.locator('.match-partial').getAttribute('title'),/已确认 1\/2 个车型/);
+    assert.equal(await firstWeek.locator('.match-sum').innerText(),'200');
     assert.equal(await secondWeek.locator('[data-match-decision]').count(),2);
     const fallback=secondWeek.locator('[data-match-decision="8"]');
     assert.match(await fallback.innerText(),/2025\/10\/08 录入 · 三级计委 第1次/);
@@ -681,7 +686,7 @@ async function checkAnnualMatching(page) {
     await page.getByRole('button',{name:'上一年'}).click();
     await weeks.waitFor();
     if(width===390)await page.keyboard.press('Escape');
-    if(width===1440)assert.match(await download('[data-action="export-match-year"]'),/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29.*2025\/09\/30 · 二级计委 第2次/);
+    if(width===1440)assert.match(await download('[data-action="export-match-year"]'),/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29","100","100".*"200".*2025\/09\/30 · 二级计委 第2次/);
     await page.locator('[data-match-metric="scores"]').click();
     for(const [kind,model] of [['brand',''],['model','S9 2026款']]) {
       const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
@@ -1073,10 +1078,18 @@ async function checkLegacyMatching(page,state) {
   await page.locator('.match-detail').waitFor();
   assert.equal(await page.locator('.match-detail tbody tr').count(),14);
   await page.getByRole('dialog').press('Escape');
+  await page.locator('#brand-filter').selectOption('');
+  await page.locator('.match-scores .match-model[data-brand="享界"]').first().waitFor();
+  assert.equal(await page.locator('.match-total [data-month="2026-01"]').innerText(),'—');
+  await page.locator('[data-match-metric="weeks"]').click();
+  const first=page.locator('.match-weeks tbody tr').first();
+  assert.equal(await first.locator('td').first().innerText(),'100');
+  assert.equal(await first.locator('.match-partial').count(),3);
+  assert.equal(await first.locator('.match-sum').innerText(),'300');
   denied=true;
   await tab.click();
   assert.match(await page.locator('main [role="alert"]').innerText(),/无权读取匹配率/);
-  assert.equal(reads,1,'Only legacy month validation may trigger the committee fallback');
+  assert.equal(reads,2,'Only legacy month validation may trigger the committee fallback');
 }
 
 async function checkStickyHeaders(page, state) {

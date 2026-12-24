@@ -56,7 +56,7 @@ export async function legacyMatching({year,brand,model}, state, helpers) {
   const zeros = months.map(m=>zeroSunday(m,state.settings?.zero_week_anchor));
   const weeks = [];
   for (let date=Math.min(...zeros)-13*week; date<=Math.max(...zeros); date+=week)
-    weeks.push({business_date:isoDate(date),plans:[],decision_ids:[]});
+    weeks.push({business_date:isoDate(date),plans:[],confirmed_counts:[],decision_ids:[]});
   const today = state.now.slice(0,10); // Server clock in Beijing, Sunday closes at 24:00.
   const selection = model && !state.products.some(p=>p.model===model)
     ? state.generation_members?.products || [] : state.products;
@@ -69,7 +69,7 @@ export async function legacyMatching({year,brand,model}, state, helpers) {
     return {month,amounts,products,events:[]};
   });
   const rows = matchingGroups(periods.flatMap(p=>p.products),compareBrands);
-  const report = {year,months,zero_weeks:zeros.map(isoDate),rows,weeks,decisions:{}};
+  const report = {year,months,zero_weeks:zeros.map(isoDate),rows,weeks,model_counts:[],decisions:{}};
   if (!rows.length) return report;
 
   // One read per relevant decision, independent of the number of models.
@@ -102,7 +102,7 @@ export async function legacyMatching({year,brand,model}, state, helpers) {
   }
   periods.forEach(({month,amounts,products,events},i)=>{
     const history = new Map(), latest = new Map();
-    const keys = new Set(products.map(modelGroupKey));
+    report.model_counts.push(new Set(products.map(modelGroupKey)).size);
     let next = 0;
     for (const row of weeks) {
       if (row.business_date<today) {
@@ -113,8 +113,9 @@ export async function legacyMatching({year,brand,model}, state, helpers) {
         history.set(Date.parse(row.business_date),new Map(latest));
       }
       const values = row.business_date<today ? [...latest.values()] : [];
-      const complete = values.length && values.length===keys.size && values.every(v=>v.sop!=null);
-      row.plans.push(complete ? values.reduce((sum,v)=>sum+v.sop,0) : null);
+      const confirmed = values.filter(v=>v.sop!=null);
+      row.confirmed_counts.push(confirmed.length);
+      row.plans.push(confirmed.length ? confirmed.reduce((sum,v)=>sum+v.sop,0) : null);
       row.decision_ids.push([...new Set(values.map(v=>v.id))].sort((a,b)=>a-b));
     }
     for (const row of rows) {

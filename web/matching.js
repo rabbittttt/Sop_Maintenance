@@ -159,8 +159,11 @@ function matchWeekTable(report) {
     const cells = week.plans.map((value,i)=>{
       const distance = (Date.parse(zero_weeks[i]) - Date.parse(day)) / (7*86400000);
       const scored = distance >= 0 && distance <= 13;
-      const title = [months[i], scored ? 'W'+distance : '', matchDecisionText(week.decision_ids[i],decisions)].filter(Boolean).join(' · ');
-      return `<td class="${scored ? 'match-window' : ''}${value == null ? ' match-empty' : ''}" title="${esc(title)}">${fmt(value)}</td>`;
+      const confirmed=week.confirmed_counts?.[i], total=report.model_counts?.[i];
+      const partial=value!=null && confirmed<total;
+      const coverage=partial?`已确认 ${confirmed}/${total} 个车型`:'';
+      const title = [months[i], scored ? 'W'+distance : '', coverage, matchDecisionText(week.decision_ids[i],decisions)].filter(Boolean).join(' · ');
+      return `<td class="${scored ? 'match-window' : ''}${value == null ? ' match-empty' : partial ? ' match-partial' : ''}" title="${esc(title)}">${fmt(value)}</td>`;
     }).join('');
     const sources = matchDecisionLinks(matchWeekSources(week),decisions);
     return `<tr><th scope="row" class="match-first match-second" title="截至 ${day} 24:00">${matchMonday(day)}</th>
@@ -190,7 +193,7 @@ async function readMatchingYear(scope, request) {
     if (error.status !== 400 || error.data?.error !== '月份格式必须为 YYYY-MM。') throw error;
     const isCurrent = ()=>request === activeRequest && page === 'matching';
     if (!isCurrent()) return;
-    const {legacyMatching} = await import('./matching-legacy.mjs?v=meeting-labels-1');
+    const {legacyMatching} = await import('./matching-legacy.mjs?v=weekly-subtotal-1');
     return legacyMatching(scope,state,{api,yearMonths,modelGroupKey,productApplies,compareBrands,isCurrent});
   }
   // Older annual responses only carry IDs. Read their meeting list once for the whole report.

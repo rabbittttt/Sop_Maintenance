@@ -406,9 +406,41 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual(weeks["2026-11-22"]["plans"][0], 125)
         self.assertEqual(weeks["2026-11-22"]["decision_ids"][0], [revised["id"]])
         self.assertIsNone(weeks["2026-11-29"]["plans"][0])
-        # The selected model's confirmation cannot supply an entire brand.
+        # The matrix shows the confirmed subset, but it cannot supply an entire brand's score.
         brand = self.store.annual_matching("2027", brand="智界")
-        self.assertTrue(all(r["plans"][0] is None for r in brand["weeks"]))
+        brand_weeks = {r["business_date"]: r for r in brand["weeks"]}
+        for day in ("2026-11-08", "2026-11-15", "2026-11-22", "2026-11-29"):
+            self.assertEqual(brand_weeks[day]["plans"][0], weeks[day]["plans"][0])
+        self.assertEqual(brand_weeks["2026-11-22"]["confirmed_counts"][0], 1)
+        self.assertGreater(brand["model_counts"][0], 1)
+        self.assertEqual(self.store.matching(self.next_target, brand="智界")["complete_weeks"], 0)
+
+    def test_weekly_matrix_sums_known_models_without_relaxing_scoring(self):
+        first = self.confirm(scope="models", models=[self.older_r7, self.s7])
+        first["committee"]["meeting_date"] = "2026-09-18"
+        a = self.store.save_grid_batch(first)["committee"]["id"]
+        second = self.confirm(level=2, scope="models", models=[self.s9])
+        second["committee"]["meeting_date"] = "2026-10-26"
+        b = self.store.save_grid_batch(second)["committee"]["id"]
+        self.now = datetime(2026, 12, 24, tzinfo=TZ)
+
+        def weeks(year="2026", **scope):
+            report = self.store.annual_matching(year, **scope)
+            return {w["business_date"]: w for w in report["weeks"]}
+
+        total = weeks()
+        self.assertIsNone(total["2026-09-13"]["plans"][-1])
+        self.assertEqual(total["2026-09-20"]["plans"][-1], 100)
+        self.assertEqual(total["2026-11-22"]["plans"][-1], 175)
+        self.assertEqual(total["2026-11-22"]["confirmed_counts"][-1], 3)
+        self.assertEqual(total["2026-11-22"]["decision_ids"][-1], [a, b])
+        self.assertEqual(weeks(brand="智界")["2026-11-22"]["plans"][-1], 100)
+        self.assertEqual(weeks(brand="智界", model="S7 2026款")["2026-11-22"]["plans"][-1], 0)
+        self.assertIsNone(weeks("2027", brand="享界")["2026-11-22"]["plans"][0])
+        january = weeks("2027")["2026-11-22"]
+        self.assertEqual((january["plans"][0], january["confirmed_counts"][0]), (110, 1))
+        self.assertIsNone(weeks("2027")["2026-12-27"]["plans"][0])
+        self.assertEqual(self.store.matching(self.target)["complete_weeks"], 0)
 
     def test_backfilled_october_decision_uses_meeting_sunday_and_keeps_original_record(self):
         from sop.committee import save_meeting_date
