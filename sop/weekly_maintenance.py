@@ -108,7 +108,8 @@ def status(store, now=None):
         # Polling is frequent. Replay this week's changes only after a write or boundary.
         revisions = tuple(store.db.execute("""SELECT (SELECT MAX(id) FROM events),
                         (SELECT MAX(id) FROM sop_weekly_keeps), (SELECT MAX(id) FROM plan_corrections),
-                        (SELECT MAX(id) FROM committee_decisions), (SELECT MAX(id) FROM catalog_versions)""").fetchone())
+                        (SELECT MAX(id) FROM committee_decisions), (SELECT MAX(id) FROM catalog_versions),
+                        (SELECT MAX(id) FROM committee_deletions)""").fetchone())
         cache = getattr(store, "_weekly_status", None)
         key = (start, advance_notice, due, revisions)
         if cache and cache[0] == key and cache[1] <= current:

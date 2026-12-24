@@ -662,6 +662,10 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 elif path == "/api/committee-decisions/meeting-date":
                     from sop.committee import save_meeting_date
                     result = save_meeting_date(store, {**body, "owner": actor or body.get("owner")})
+                elif path == "/api/committee-decisions/delete":
+                    from sop.committee_delete import delete_decision
+                    result = delete_decision(store, body, actor or ("本地调试" if local_debug else None),
+                                             admin=self._can_manage_models())
                 elif path == "/api/products":
                     result = store.save_products(body, can_manage_models=self._can_manage_models())
                 elif path in {"/api/receipts", "/api/shipments"}:
@@ -685,7 +689,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 if reconcile_service_instance is not None and path in {
                         "/api/weekly-maintenance/keep", "/api/plans", "/api/plans/batch-edit",
                         "/api/plans/import-xlsx", "/api/corrections",
-                        "/api/operations/committee", "/api/history-entries"}:
+                        "/api/operations/committee", "/api/history-entries", "/api/committee-decisions/delete"}:
                     # The plan is already committed. Reporting failures must not replay a user's save.
                     try:
                         reconcile_service_instance.ensure_weekly()

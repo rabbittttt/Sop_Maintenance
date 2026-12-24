@@ -93,11 +93,23 @@ async function checkCommitteeComparison(page,state) {
   ];
   items[0].meeting_date=items[3].meeting_date='2026-10-03';
   items[2].meeting_date='2026-10-20';
-  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[items[2],items[3],items[0],items[1]]}}));
+  const deleted=new Set();
+  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{
+    items:[items[2],items[3],items[0],items[1]].filter(item=>!deleted.has(item.id))
+  }}));
+  await page.route(origin+'/api/committee-decisions/delete',route=>{
+    const {id,revision}=route.request().postDataJSON();
+    assert.equal(route.request().method(),'POST');
+    assert.equal(revision,id+':1:0');
+    assert.ok(!deleted.has(id));
+    deleted.add(id);
+    return route.fulfill({json:{ok:true,id}});
+  });
   for(const decision of items){
     const batch_amounts=rows.filter(row=>items[row.decision_id-1].meeting_no===decision.meeting_no);
     await page.route(origin+'/api/committee-decisions/'+decision.id,route=>route.fulfill({json:{
-      decision,batch_amounts,amounts:rows.filter(row=>row.decision_id===decision.id)
+      decision,delete_revision:decision.id+':1:0',batch_amounts:batch_amounts.filter(row=>!deleted.has(row.decision_id)),
+      amounts:rows.filter(row=>row.decision_id===decision.id)
     }}));
   }
   await page.goto(origin+'/');
@@ -148,7 +160,38 @@ async function checkCommitteeComparison(page,state) {
     await detail.getByRole('heading',{name:/记录 #3$/}).waitFor();
     assert.equal(await check.count(),0);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const remove=detail.getByRole('button',{name:'删除记录'});
+    await page.locator('[data-committee-decision="2"]').click();
+    await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
+    const confirm=page.getByRole('dialog',{name:'永久删除计委记录 #2？'});
+    await remove.click();
+    await confirm.waitFor();
+    assert.match(await confirm.innerText(),/测试2/);
+    assert.ok(await confirm.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await confirm.getByRole('button',{name:'取消'}).click();
+    assert.equal(deleted.size,0);
+    await remove.click();
+    await confirm.getByRole('button',{name:'永久删除'}).click();
+    await detail.getByRole('heading',{name:/记录 #4$/}).waitFor();
+    assert.deepEqual([...deleted],[2]);
+    assert.equal(await page.locator('[data-committee-decision="2"]').count(),0);
+    await check.click();
+    await dialog.waitFor();
+    assert.doesNotMatch(await dialog.innerText(),/测试2/);
+    await dialog.press('Escape');
+    deleted.clear();
+    await page.reload();
+    await page.locator('.top-nav [data-page="history"]').click();
   }
+  await page.route(origin+'/api/session',route=>route.fulfill({json:{
+    mode:'console',user:'测试2',canWrite:true,canManageModels:false
+  }}));
+  await page.reload();
+  await page.locator('.top-nav [data-page="history"]').click();
+  await page.locator('[data-committee-decision="2"]').click();
+  await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
+  assert.equal(await detail.getByRole('button',{name:'删除记录'}).count(),0);
+  assert.ok(await detail.getByRole('button',{name:'修改 / 作废'}).isVisible());
 }
 
 async function checkSnapshotComparison(page) {

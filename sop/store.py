@@ -184,6 +184,7 @@ class SOPStore:
 
     def _schema(self):
         from .committee import create_schema
+        from . import committee_delete
         from .demand import create_schema as create_demand_schema
         from .user_views import create_schema as create_user_view_schema
         from .weekly_maintenance import create_schema as create_weekly_schema
@@ -284,6 +285,7 @@ class SOPStore:
             self.db.execute(f"CREATE INDEX IF NOT EXISTS {ledger}_operation ON {ledger}(operation_id) "
                             "WHERE operation_id IS NOT NULL")
         correction_ledger.create_schema(self.db)
+        committee_delete.install(self.db)
         # Present historical audit entries under the current name without rewriting the ledger.
         self.db.execute("CREATE TEMP VIEW IF NOT EXISTS receipts AS SELECT * FROM main.shipments")
         self.db.execute("""CREATE TEMP VIEW IF NOT EXISTS business_events AS
@@ -1330,7 +1332,8 @@ class SOPStore:
     def data_revision(self):
         with self.lock:
             return ":".join(str(self.db.execute(f"SELECT COALESCE(MAX(id),0) FROM {table}").fetchone()[0])
-                            for table in ("events", "catalog_versions", "settings_versions", "committee_decisions", "committee_meeting_dates", "plan_corrections"))
+                            for table in ("events", "catalog_versions", "settings_versions", "committee_decisions",
+                                          "committee_meeting_dates", "plan_corrections", "committee_deletions"))
 
     def history(self, product_id=None, month=None, entity=None):
         sql, args = "SELECT * FROM business_events WHERE 1=1", []

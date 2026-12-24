@@ -110,7 +110,7 @@ def save(store, body, actor):
                 if previous["digest"] != digest:
                     raise ValidationError("该请求已保存，请重新打开补录窗口。")
                 store.db.rollback()
-                return json.loads(previous["result"])
+                return committee.saved_result(previous["result"])
             signature = sales["generation_view"]["signature"]
             if body.get("base_revision") != committee.revision(store) or body.get("generation_signature") != signature:
                 raise ValidationError("车型、规则或计划已更新，请刷新后核对补录数据。")

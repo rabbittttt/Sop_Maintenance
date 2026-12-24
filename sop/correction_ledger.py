@@ -31,26 +31,39 @@ def create_schema(db):
             SELECT c.decision_id, json_extract(j.value,'$.model_key'), json_extract(j.value,'$.brand'), json_extract(j.value,'$.model'),
                    json_extract(j.value,'$.month'), json_extract(j.value,'$.sop')
             FROM revised_decisions c, json_each(c.amounts) j;
-        CREATE VIEW IF NOT EXISTS plan_input_history AS
+        CREATE VIEW IF NOT EXISTS dated_plan_inputs AS
+            SELECT d.id AS batch_id,d.operation_id,d.recorded_at,c.product_id,c.month,
+                   c.effective_day,c.overlay_end,c.plan_json,c.product_json
+            FROM dated_plan_cells c JOIN committee_decisions d ON d.id=c.decision_id
+            UNION ALL SELECT * FROM standalone_plan_cells;
+    """)
+    history = db.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='plan_input_history'").fetchone()
+    if not history or "dated_plan_inputs" not in history[0]:
+        # Replace the old decision-only join once on existing databases.
+        db.executescript("""
+        BEGIN IMMEDIATE;
+        DROP VIEW IF EXISTS plan_input_history;
+        CREATE VIEW plan_input_history AS
             SELECT COALESCE(e.operation_id,'event:'||e.id) AS source, e.product_id, e.month,
                    substr(e.recorded_at,1,10) AS day, e.recorded_at AS origin_at, e.id AS ordinal,
                    CASE WHEN e.action!='delete' THEN json_extract(e.after_json,'$.sop') END AS sop
             FROM events e WHERE e.entity='plan' AND COALESCE(e.operation_id,'') NOT LIKE 'correct:%'
               AND (e.action='delete' OR json_extract(e.before_json,'$.sop') IS NOT json_extract(e.after_json,'$.sop'))
-              AND NOT EXISTS (SELECT 1 FROM committee_decisions d JOIN dated_plan_cells c ON c.decision_id=d.id
-                  WHERE d.operation_id=e.operation_id AND c.product_id=e.product_id AND c.month=e.month)
+              AND NOT EXISTS (SELECT 1 FROM dated_plan_inputs c
+                  WHERE c.operation_id=e.operation_id AND c.product_id=e.product_id AND c.month=e.month)
               AND NOT EXISTS (SELECT 1 FROM corrected_inputs x WHERE x.source=COALESCE(e.operation_id,'event:'||e.id)
                   AND x.product_id=e.product_id AND x.month=e.month)
             UNION ALL
-            SELECT d.operation_id,c.product_id,c.month,c.effective_day,d.recorded_at,
-                   COALESCE((SELECT MAX(id) FROM events WHERE operation_id=d.operation_id),0),
+            SELECT c.operation_id,c.product_id,c.month,c.effective_day,c.recorded_at,
+                   COALESCE((SELECT MAX(id) FROM events WHERE operation_id=c.operation_id),0),
                    json_extract(c.plan_json,'$.sop')
-            FROM dated_plan_cells c JOIN committee_decisions d ON d.id=c.decision_id
-            WHERE NOT EXISTS (SELECT 1 FROM corrected_inputs x WHERE x.source=d.operation_id
+            FROM dated_plan_inputs c
+            WHERE NOT EXISTS (SELECT 1 FROM corrected_inputs x WHERE x.source=c.operation_id
                               AND x.product_id=c.product_id AND x.month=c.month)
             UNION ALL
             SELECT source,product_id,month,effective_day,origin_at,ordinal,sop FROM current_input_edits WHERE NOT voided;
-    """)
+        COMMIT;
+        """)
     for table in ("plan_corrections", "corrected_inputs"):
         for action in ("UPDATE", "DELETE"):
             db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_no_{action} BEFORE {action} ON {table}

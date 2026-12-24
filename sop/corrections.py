@@ -51,8 +51,7 @@ def _inputs(db, source):
         data = json.loads(row["after_json"])
         if data.get("actual_receipt") is None and data.get("reason") != "按实际入库量修正":
             records[row["product_id"], row["month"]] = data["sop"]
-    for row in db.execute("""SELECT product_id,month,plan_json FROM dated_plan_cells c
-                             JOIN committee_decisions d ON d.id=c.decision_id WHERE d.operation_id=?""", (source,)):
+    for row in db.execute("SELECT product_id,month,plan_json FROM dated_plan_inputs WHERE operation_id=?", (source,)):
         records[row["product_id"], row["month"]] = json.loads(row["plan_json"])["sop"]
     for row in db.execute("SELECT * FROM current_input_edits WHERE source=?", (source,)):
         key = row["product_id"], row["month"]
@@ -235,7 +234,7 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
         affected.update((cell["model_key"], cell["month"]) for cell in selected if "model_key" in cell)
         for extra in db.execute("""SELECT product_id,month,product_json FROM current_input_edits
                      WHERE overlay_end=? AND voided=0 AND source!=?
-                     UNION ALL SELECT product_id,month,product_json FROM dated_plan_cells
+                     UNION ALL SELECT product_id,month,product_json FROM dated_plan_inputs
                      WHERE overlay_end=?""", (day,source,day)):
             pid,m = extra["product_id"],extra["month"]
             p = json.loads(extra["product_json"])

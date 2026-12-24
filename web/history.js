@@ -372,13 +372,64 @@ function renderCommitteeDecision(detail){
   }).join('')}</tbody></table></div></details>`:'';
   const batch=detail.batch_amounts||[];
   const canCompare=new Set(batch.map(row=>row.decision_id)).size>1;
+  const canDelete=access.canWrite&&access.canManageModels&&detail.delete_revision;
   $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail">
     <div class="panel-head"><div><h2>${esc(committeeBatchTitle(decision))} · 记录 #${esc(decision.id)}${decision.correction_status?' · '+esc(decision.correction_status):''}</h2>
       <p>${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>
       <div class="toolbar">${amounts.length?correctionButton('committee',decision.id,decision.owner)+button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small'):''}
+        ${canDelete?'<button type="button" class="button small danger" id="delete-committee" aria-haspopup="dialog">删除记录</button>':''}
         ${canCompare?'<button type="button" class="button small" id="open-committee-comparison" aria-haspopup="dialog">同次计委决策核对</button>':''}
       </div></div>${amounts.length?table+details:''}</section>`;
   if(canCompare)$('#open-committee-comparison').onclick=()=>openCommitteeComparison(decision,batch);
+  if(canDelete)$('#delete-committee').onclick=()=>confirmCommitteeDelete(detail);
+}
+function confirmCommitteeDelete({decision,delete_revision}){
+  if(!access.canWrite||!access.canManageModels)return;
+  const id=decision.id;
+  openDialog(`<form id="committee-delete-form">
+    <h2>永久删除计委记录 #${esc(id)}？</h2>
+    <p class="subtitle">${esc(committeeBatchTitle(decision))} · 决议日 ${esc(decision.meeting_date||'待补填')}<br>
+      ${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · ${esc(decision.model_count)} 个车型<br>
+      ${esc(decision.owner)} · 录入 ${esc(dateText(decision.recorded_at))}</p>
+    <p>仅删除这条记录，保留同次会议的其他记录和 SOP 计划。<strong>删除后无法恢复。</strong></p>
+    <div class="inline-error" role="alert"></div>
+    <div class="dialog-actions"><button type="button" class="button" data-close autofocus>取消</button>
+      <button type="submit" class="button danger">永久删除</button></div>
+  </form>`);
+  const form=$('#committee-delete-form'),submit=$('button[type="submit"]',form),dialog=$('#edit-dialog');
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(submit.disabled||!access.canWrite||!access.canManageModels)return;
+    submit.disabled=true;
+    submit.textContent='正在删除…';
+    const preventCancel=event=>event.preventDefault();
+    dialog.addEventListener('cancel',preventCancel);
+    $$('[data-close]',dialog).forEach(button=>button.disabled=true);
+    try{
+      await api('/api/committee-decisions/delete',{id,revision:delete_revision});
+    }catch(error){
+      if(!form.isConnected||!dialog.open)return toast(error.message,true);
+      $('.inline-error',form).textContent=error.data?.conflicts?.[0]?.message||error.message;
+      submit.disabled=!access.canWrite||[400,403,409].includes(error.status);
+      submit.textContent='永久删除';
+      return;
+    }finally{
+      dialog.removeEventListener('cancel',preventCancel);
+      $$('[data-close]',dialog).forEach(button=>button.disabled=false);
+    }
+    if(form.isConnected&&dialog.open)closeDialog();
+    if(currentCommitteeDecision?.decision.id===id){
+      currentCommitteeDecision=null;
+      $('#snapshot-detail')?.replaceChildren();
+    }
+    try{
+      await load(false);
+      if(page==='history')await historyPage(null,decision);
+      toast(`已永久删除计委记录 #${id}`);
+    }catch{
+      toast(`计委记录 #${id} 已删除，刷新失败，请重新加载页面。`,true);
+    }
+  };
 }
 function editMeetingDate(){
   const decision=currentCommitteeDecision.decision;
@@ -424,7 +475,7 @@ function openSnapshotComparison() {
     refresh();
   };
 }
-async function historyPage(saved=null) {
+async function historyPage(saved=null,deleted=null) {
   if(page!=='history')return;
   const request=++activeRequest;
   const app=$('#app');
@@ -447,7 +498,8 @@ async function historyPage(saved=null) {
   }
   committeeHistoryById=new Map(committees.items.map(item=>[item.id,item]));
   const selectedDecision=committeeHistoryById.get(currentCommitteeDecision?.decision.id);
-  const decisionId=selectedDecision?.id??(!snapshotList.length?committees.items[0]?.id:null);
+  const sibling=deleted&&committees.items.find(item=>committeeBatchTitle(item)===committeeBatchTitle(deleted));
+  const decisionId=selectedDecision?.id??sibling?.id??(deleted||!snapshotList.length?committees.items[0]?.id:null);
   const snapshotId=decisionId==null?(snapshotList.find(item=>item.id===currentSnapshot?.snapshot.id)??snapshotList[0])?.id:null;
   const rows=snapshotList.map(s=>`<button type="button" class="snapshot-item${s.id===snapshotId?' active':''}" data-snapshot="${esc(s.id)}">
     <div><strong>${esc(s.label||s.business_date)}</strong><span class="badge ${s.kind==='manual'?'good':'neutral'}">${s.kind==='sunday'?'周日快照':s.kind==='daily'?'每日快照':s.kind==='backfill'?'历史补录':'手动快照'}</span></div>

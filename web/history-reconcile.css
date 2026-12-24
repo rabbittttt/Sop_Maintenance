@@ -22,6 +22,7 @@
 .committee-batch + .committee-batch { border-top: 1px solid var(--border); }
 .committee-decision-detail .panel-head > :first-child { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
 .committee-decision-detail .toolbar { margin-inline-start: auto; justify-content: flex-end; }
+#committee-delete-form .subtitle { max-height: 32vh; overflow: auto; overflow-wrap: anywhere; }
 dialog:has(#committee-comparison) { width: min(980px, calc(100vw - 32px)); }
 #committee-comparison .subtitle { margin-bottom: 16px; }
 .check-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
@@ -63,6 +64,9 @@ dialog:has(#committee-comparison) { width: min(980px, calc(100vw - 32px)); }
   #committee-comparison tbody tr.check-conflict:hover { background: var(--amber-soft); }
 }
 @media (max-width: 740px) {
+  .committee-decision-detail .toolbar:has(#open-committee-comparison:nth-child(4)) {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%;
+  }
   dialog:has(#committee-comparison) { padding: 16px 12px; width: calc(100vw - 16px); }
   .check-toolbar { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
   .check-toolbar .segmented { grid-column: 1 / -1; margin: 0; }

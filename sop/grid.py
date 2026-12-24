@@ -56,7 +56,7 @@ def save_grid_batch(store, body, *, can_manage_models=True):
         if receipt:
             if receipt["digest"] != digest:
                 raise ValidationError("同一保存编号不能用于不同修改，请重新保存。")
-            return json.loads(receipt["result"])
+            return committee.saved_result(receipt["result"])
         store.ensure_daily_snapshots()
         sales = store.read_sales()
         view = sales.get("generation_view", {})
@@ -88,8 +88,9 @@ def save_grid_batch(store, body, *, can_manage_models=True):
             if receipt:
                 if receipt["digest"] != digest:
                     raise ValidationError("同一保存编号不能用于不同修改，请重新保存。")
+                result = committee.saved_result(receipt["result"])
                 store.db.execute("COMMIT")
-                return json.loads(receipt["result"])
+                return result
             latest_view = store.generation_view()
             if latest_view["signature"] != view["signature"]:
                 raise ValidationError("代际范围或共享规则已变化，请重新加载表格后核对修改。")

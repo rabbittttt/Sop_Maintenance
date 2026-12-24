@@ -298,13 +298,15 @@ class Reconciliation:
                 return
             now, friday = stamp(clock), current["friday"]
             correction = self.store.db.execute("SELECT MAX(id) FROM plan_corrections").fetchone()[0]
-            check = (current, correction)
+            deletion = self.store.db.execute("SELECT MAX(id) FROM committee_deletions").fetchone()[0]
+            check = (current, correction, deletion)
             if getattr(self, "_checked_week", None) == check:
                 return
             existing = self.db.execute("SELECT created_at,payload FROM reconcile_weekly_results WHERE week_of=?",
                                        (friday,)).fetchone()
             prior = json.loads(existing["payload"]) if existing else {}
-            if prior.get("weekly_maintenance") == current and prior.get("plan_correction") == correction:
+            if (prior.get("weekly_maintenance") == current and prior.get("plan_correction") == correction
+                    and prior.get("committee_deletion") == deletion):
                 self._checked_week = check
                 return
             detail = self.detail("workspace", include_baseline=True, first_month=friday[:7])
@@ -312,7 +314,8 @@ class Reconciliation:
             result = detail["result"]
             result["issues"][:0] = maintenance.issues(current)
             result["stats"]["issue_count"] = len(result["issues"])
-            frozen = {**detail, "plan_correction": correction, "id": friday, "week_of": friday, "created_at": now,
+            frozen = {**detail, "plan_correction": correction, "committee_deletion": deletion,
+                      "id": friday, "week_of": friday, "created_at": now,
                       "name": friday + " 周对账", "weekly_maintenance": current,
                       "sources": [s for s in detail["sources"] if s["id"] in sources]}
             with self._transaction():

@@ -19,6 +19,17 @@ def create_schema(db):
           BEGIN SELECT RAISE(ABORT, 'Dated plans are immutable'); END;
         CREATE TRIGGER IF NOT EXISTS dated_plans_no_delete BEFORE DELETE ON dated_plan_cells
           BEGIN SELECT RAISE(ABORT, 'Dated plans are immutable'); END;
+        CREATE TABLE IF NOT EXISTS standalone_plan_cells (
+            batch_id INTEGER NOT NULL, operation_id TEXT, recorded_at TEXT NOT NULL,
+            product_id TEXT NOT NULL, month TEXT NOT NULL, effective_day TEXT NOT NULL,
+            overlay_end TEXT NOT NULL, plan_json TEXT NOT NULL, product_json TEXT NOT NULL,
+            PRIMARY KEY (batch_id, product_id, month));
+        CREATE INDEX IF NOT EXISTS standalone_plan_day ON standalone_plan_cells(overlay_end, effective_day);
+        CREATE INDEX IF NOT EXISTS standalone_plan_source ON standalone_plan_cells(operation_id, product_id, month);
+        CREATE TRIGGER IF NOT EXISTS standalone_plans_no_update BEFORE UPDATE ON standalone_plan_cells
+          BEGIN SELECT RAISE(ABORT, 'Dated plans are immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS standalone_plans_no_delete BEFORE DELETE ON standalone_plan_cells
+          BEGIN SELECT RAISE(ABORT, 'Dated plans are immutable'); END;
     """)
 
 
@@ -127,8 +138,8 @@ def record(db, decision, dated):
 def annotate(store, items):
     """Cache counts by snapshot, original decision and correction."""
     intervals = store.db.execute("""
-        SELECT effective_day, MAX(overlay_end), decision_id, 0 FROM dated_plan_cells
-        WHERE effective_day<overlay_end GROUP BY decision_id,effective_day
+        SELECT effective_day, MAX(overlay_end), batch_id, 0 FROM dated_plan_inputs
+        WHERE effective_day<overlay_end GROUP BY batch_id,effective_day
         UNION ALL
         SELECT effective_day, MAX(overlay_end), 0, correction_id FROM corrected_inputs
         WHERE effective_day<overlay_end GROUP BY correction_id,effective_day""").fetchall()
@@ -156,9 +167,9 @@ def project(db, item, payload, *, cutoff=None):
     day = item["business_date"]
     rows = db.execute("""
         SELECT c.product_id,c.month,c.product_json,c.plan_json,c.effective_day,
-               d.recorded_at AS written_at,c.decision_id,0 AS correction_id
-        FROM dated_plan_cells c JOIN committee_decisions d ON d.id=c.decision_id
-        WHERE c.effective_day<=? AND c.overlay_end>? AND (? IS NULL OR d.recorded_at<=?)
+               c.recorded_at AS written_at,c.batch_id AS decision_id,0 AS correction_id
+        FROM dated_plan_inputs c
+        WHERE c.effective_day<=? AND c.overlay_end>? AND (? IS NULL OR c.recorded_at<=?)
         UNION ALL
         SELECT c.product_id,c.month,c.product_json,
                json_object('product_id',c.product_id,'month',c.month,'sop',c.sop,

@@ -59,6 +59,9 @@ def _page_keys(db, entity, cursor, catalog_details):
                 NULL AS operation_id, '' AS owner, 'backfill:' || id AS group_key FROM snapshots WHERE kind='backfill'""")
         sources.append("""SELECT recorded_at, 'plan' AS entity, id AS entry, 'weekly_keep' AS batch,
                 NULL AS operation_id, owner, 'weekly_keep:' || id AS group_key FROM sop_weekly_keeps""")
+    if not entity or entity == "committee":
+        sources.append("""SELECT recorded_at, 'committee' AS entity, id AS entry, 'deletion' AS batch,
+                NULL AS operation_id, owner, 'deletion:' || id AS group_key FROM committee_deletions""")
     if not entity or entity in ("committee","plan"):
         sources.append("""SELECT recorded_at, CASE WHEN decision_id IS NULL THEN 'plan' ELSE 'committee' END AS entity,
                     id AS entry, 'correction' AS batch, NULL AS operation_id, owner, 'correction:'||id AS group_key
@@ -217,6 +220,10 @@ def _reconcile(db, batch, revision):
 
 def _operation(db, key, entity_filter, catalog_at, catalog_details):
     kind, entry = key["entity"], key["entry"]
+    if key["batch"] == "deletion":
+        did = db.execute("SELECT decision_id FROM committee_deletions WHERE id=?", (entry,)).fetchone()[0]
+        return {"entity": kind, "recorded_at": key["recorded_at"], "owner": key["owner"],
+                "action": "永久删除", "subject": f"计委记录 #{did}", "month": "", "detail": "", "reason": ""}
     if key["batch"] == "correction":
         row = db.execute("SELECT * FROM plan_corrections WHERE id=?", (entry,)).fetchone()
         action = "作废" if row["action"]=="void" else "修改"

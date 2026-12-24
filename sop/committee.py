@@ -58,6 +58,13 @@ def create_schema(db):
     db.execute("CREATE INDEX IF NOT EXISTS committee_batch ON committee_decisions(period, level, meeting_no)")
 
 
+def saved_result(raw):
+    result = json.loads(raw)
+    if result.get("committee_deleted"):
+        raise ValidationError("该批次已保存，关联的计委记录已被管理员删除，请刷新后核对。")
+    return result
+
+
 def revision(store):
     """An optimistic base for freezing all selected quantities, including untouched cells."""
     values = store.db.execute("""SELECT
@@ -66,7 +73,8 @@ def revision(store):
         (SELECT COALESCE(MAX(id), 0) FROM settings_versions),
         (SELECT COALESCE(MAX(id), 0) FROM committee_decisions),
         (SELECT COALESCE(MAX(id), 0) FROM committee_meeting_dates),
-        (SELECT COALESCE(MAX(id), 0) FROM plan_corrections)""").fetchone()
+        (SELECT COALESCE(MAX(id), 0) FROM plan_corrections),
+        (SELECT COALESCE(MAX(id), 0) FROM committee_deletions)""").fetchone()
     return ":".join([store.clock().astimezone(TZ).strftime("%Y-%m"), *map(str, values)])
 
 
@@ -366,7 +374,9 @@ def get_decision(store, decision_id):
         FROM committee_decisions d JOIN valid_committee_amounts a ON a.decision_id=d.id
         WHERE d.period=? AND d.level=? AND d.meeting_no=?
         ORDER BY a.model_key, a.month, d.id""", (metadata["period"], metadata["level"], metadata["meeting_no"]))]
-    return {"decision": metadata, "amounts": amounts, "batch_amounts": batch_amounts, **payload}
+    revision = f"{decision_id}:{metadata['date_revision']}:{revised['id'] if revised else 0}"
+    return {"decision": metadata, "amounts": amounts, "batch_amounts": batch_amounts, **payload,
+            "delete_revision": revision}
 
 
 def save_meeting_date(store, body):
@@ -383,10 +393,10 @@ def save_meeting_date(store, body):
             if day != decision["meeting_date"]:
                 if base != decision["date_revision"]:
                     raise ConflictError([{"message": "实际决议日期已更新，请重新打开该记录。"}])
-                revision = store.db.execute("""INSERT INTO committee_meeting_dates
+                store.db.execute("""INSERT INTO committee_meeting_dates
                     (decision_id, meeting_date, owner, recorded_at) VALUES (?,?,?,?)""",
-                    (decision["id"], day, owner, stamp(store.clock()))).lastrowid
-                decision.update(meeting_date=day, date_revision=revision)
+                    (decision["id"], day, owner, stamp(store.clock())))
+                detail = get_decision(store, decision["id"])
             store.db.execute("COMMIT")
         except Exception:
             store.db.execute("ROLLBACK")
