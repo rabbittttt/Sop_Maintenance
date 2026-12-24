@@ -449,6 +449,28 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual(weeks()[-1]["decision_ids"], [other["id"]])
         self.assertEqual(set(self.store.matching(month, **scope)["decisions"]), {str(other["id"])})
 
+    def test_receipt_batch_without_sources_preserves_legacy_cells_only(self):
+        def save(*rows):
+            self.store.save_receipts({"scope": "model", "owner": "Test", "changes": list(rows)})
+
+        def cells():
+            return {(r["model_key"], r["month"]): r for r in self.store.state()["receipt_actuals"]}
+
+        first = {"model_key": self.older_r7, "month": self.target, "quantity": 15}
+        second = {**first, "model_key": self.s9}
+        save({**first, "source": "IoC"}, {**second, "source": "SP"})
+        before = cells()
+        save({**first, "revision": before[self.older_r7, self.target]["revision"], "status": "corrected"},
+             {**second, "revision": before[self.s9, self.target]["revision"], "quantity": 0},
+             {**first, "month": "2026-10", "batch": "A1"})
+        latest = cells()
+        self.assertEqual(latest[self.older_r7, self.target]["source"], "IoC")
+        self.assertEqual(latest[self.older_r7, self.target]["status"], "corrected")
+        self.assertEqual(latest[self.s9, self.target]["source"], "SP")
+        self.assertEqual(latest[self.s9, self.target]["quantity"], 0)
+        self.assertEqual(latest[self.older_r7, "2026-10"]["source"], "")
+        self.assertEqual(latest[self.older_r7, "2026-10"]["batch"], "A1")
+
     def test_receipt_import_and_sop_receipt_share_model_month(self):
         self.now = datetime(2027, 1, 1, tzinfo=TZ)
         model = "R7 2026款"

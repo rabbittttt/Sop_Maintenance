@@ -283,7 +283,7 @@ async function openMatchDetail(row,month,annualDecisions) {
     <div class="match-detail-info sheet-meta">
       <span class="match-key">计委确认量（辆） <strong>${d.complete_weeks} / 14 周</strong></span>
       <span class="match-key match-actual-key">实际入库 <strong>${fmt(d.actual)}</strong> 辆</span>
-      <span>${esc([statusText(d.actual_status),d.actual_source].filter(Boolean).join(' · '))}</span>
+      <span>${esc(statusText(d.actual_status))}${d.actual_source==='SOP入库'?' · SOP入库':''}</span>
       ${cutoff?`<span>W0 截止日 ${esc(cutoff)}</span>`:''}
       ${missing?`<span class="badge warn">缺 ${missing} 周计委结论</span>`:''}</div>
     ${matchChart(d)}

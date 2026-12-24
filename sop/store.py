@@ -1160,9 +1160,9 @@ class SOPStore:
                            notes=text_field(change.get("notes", notes), "备注", 5000))
                 key = (pid, month)
             else:
-                source = change.get("source", "SP")
+                source = change.get("source", "")
                 status = change.get("status", "settled")
-                if source not in {"SP", "IoC"} or status not in {"settled", "pending", "corrected"}:
+                if source not in ("", "SP", "IoC") or status not in {"settled", "pending", "corrected"}:
                     raise ValidationError("实际入库来源或结算状态不正确。")
                 batch = text_field(change.get("batch", ""), "批次", 100)
                 row.update(quantity=quantity(change.get("quantity"), False), source=source, status=status, batch=batch)
@@ -1300,6 +1300,8 @@ class SOPStore:
         for key, row, before in prepared:
             if entity == "plan":
                 row["actual_receipt"] = before.get("actual_receipt") if before else None
+            elif before and not row["source"]:
+                row["source"] = before["source"]
             if entity == "plan" and row["month"] < current_month:
                 previous_sop = before["sop"] if before else None
                 if row["sop"] != previous_sop:

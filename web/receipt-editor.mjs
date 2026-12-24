@@ -2,7 +2,6 @@ import {checkFileSize,loadWorkbookParser,readWorkbook} from './reconcile_ingest/
 
 const metrics = {committee:'计委决策量',receipt:'实际入库量'};
 const statuses = {待结算:'pending',已结算:'settled',已更正:'corrected'};
-const sources = ['SP','IoC'];
 const clean = value => String(value ?? '').trim();
 const cellKey = (key,month) => JSON.stringify([key,month]);
 
@@ -196,7 +195,6 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
       <label class="field" data-for="committee">决策范围<select id="receipt-scope" required>
         ${[['','选择范围'],['all','全部'],['brands','按品牌'],['models','按车型']].map(([v,l])=>opt(v,l,selection.scope)).join('')}
       </select></label>
-      <label class="field" data-for="receipt">来源<select id="receipt-source">${sources.map(s=>opt(s,s,'SP')).join('')}</select></label>
       <label class="field" data-for="receipt">结算状态<select id="receipt-status">${Object.entries(statuses).map(([label,value])=>opt(value,label,'settled')).join('')}</select></label>
       <label class="field" data-for="receipt">实绩批次<input id="receipt-batch" required maxlength="100"></label>
       <label class="field" ${identified?'hidden':''}>维护人<input id="receipt-owner" ${identified?'':'required'} value="${esc(owner)}" maxlength="100"></label>
@@ -307,7 +305,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
   // selected cell may be submitted without a quantity edit.
   function metadataChange() {
     return kind==='receipt' && selectedInput!=null && !file.files.length && !edits.size && current?.quantity!=null &&
-      (el('source').value!==sourceBefore || el('status').value!==statusBefore || el('batch').value.trim()!==batchBefore);
+      (el('status').value!==statusBefore || el('batch').value.trim()!==batchBefore);
   }
   function sync() {
     const metadataOnly=metadataChange();
@@ -596,7 +594,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     if(kind==='receipt'){
       body.scope='model';
       body.changes=rows.map(r=>({...r,revision:record(r.model_key,r.month)?.revision||0,
-        source:el('source').value,status:el('status').value,batch:el('batch').value.trim()}));
+        status:el('status').value,batch:el('batch').value.trim()}));
     }else{
       body.kind='committee';
       body.plan_start=months[0];
@@ -613,12 +611,10 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     try{await save(body);}
     catch(err){error.textContent=err.message;busy=false;sync();}
   };
-  const sourceBefore=sources.includes(current?.source)?current.source:'SP';
   const statusBefore=current?.status||'settled', batchBefore=current?.batch||'';
-  el('source').value=sourceBefore;
   el('status').value=statusBefore;
   el('batch').value=batchBefore;
-  for (const field of ['source','status','batch']) el(field).oninput=sync;
+  for (const field of ['status','batch']) el(field).oninput=sync;
   renderChoices();
   renderGrid();
   if (kind==='committee') readMeetings();

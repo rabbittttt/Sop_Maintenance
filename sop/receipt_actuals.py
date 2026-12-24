@@ -17,7 +17,7 @@ def combined(rows):
         "quantity": sum(row["quantity"] for row in known) if known and len(known) == len(rows) else None,
         "status": "pending" if any(row["status"] == "pending" for row in known) else "settled",
         "revision": max((row["revision"] for row in rows if row), default=0),
-        "source": " / ".join(sorted({row["source"] for row in known})),
+        "source": " / ".join(sorted({row["source"] for row in known if row["source"]})),
         "batch": "",
     }
 
@@ -122,6 +122,9 @@ def save_models(store, body):
                 before = baseline.get((key, period))
                 if row["revision"] != (before["revision"] if before else 0):
                     raise ConflictError([{"model_key": key, "month": period, "current": before}])
+                # Keep legacy provenance per cell, never copy it from a different model or month.
+                if before and not row["source"] and before["source"] in ("SP", "IoC"):
+                    row["source"] = before["source"]
                 row.update(scope="model", brand=catalog[pid]["brand"], model=catalog[pid]["model"])
                 store.db.execute("""INSERT INTO events(entity,action,product_id,month,entity_key,before_json,
                     after_json,owner,reason,notes,recorded_at,operation_id) VALUES ('shipment',?,?,?,?,?,?,?,'','',?,?)""",

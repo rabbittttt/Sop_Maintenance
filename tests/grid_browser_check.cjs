@@ -60,7 +60,7 @@ function matchingFixture(params) {
     7:{level:2,period:'2025-09',meeting_no:2,meeting_date:'2025-09-30',recorded_at:'2025-11-09T12:00:00+08:00'},
     8:{level:3,period:'2025-10',meeting_no:1,meeting_date:null,recorded_at:'2025-10-08T10:00:00+08:00'}
   };
-  if(!year) return {score:95,actual:95,actual_status:'settled',complete_weeks:14,decisions,
+  if(!year) return {score:95,actual:95,actual_status:'settled',actual_source:'IoC / SP',complete_weeks:14,decisions,
     rows:Array.from({length:14},(_,i)=>({week:13-i,business_date:sunday(i+(params.get('month')==='2026-01'?0:4)),decision_ids:[7],
       plan:100,actual:95,match:95,status:'complete',weight:1/14,contribution:95/14}))};
   const months=Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0'));
@@ -468,6 +468,7 @@ async function checkAnnualMatching(page) {
       await scores.locator('.match-'+kind+'[data-brand="享界"] [data-month="2026-02"]').click();
       assert.deepEqual(Object.fromEntries(new URL((await request).url()).searchParams),{month:'2026-02',brand:'享界',model});
       await page.locator('.match-detail').waitFor();
+      assert.doesNotMatch(await page.locator('.match-detail-info').innerText(),/IoC|SP/);
       assert.equal(await page.locator('.match-chart .match-bar-slot').count(),14);
       assert.equal(await page.locator('.match-chart .match-actual-line').count(),1);
       assert.equal(await page.locator('.match-detail tbody tr').count(),14);
@@ -519,12 +520,17 @@ async function checkHistoryEntry(page,state) {
   const input=page.locator('#receipt-grid input:focus');
   await input.waitFor();
   assert.equal(await input.inputValue(),'95');
+  assert.equal(await page.locator('#receipt-source').count(),0);
   assert.equal(await page.locator('#receipt-batch').inputValue(),'B1');
   await input.fill('0');
   await page.locator('#receipt-save').click();
   await page.locator('.match-scores').waitFor();
-  assert.deepEqual(posts[0].changes,[{model_key:key,month:'2026-02',quantity:0,source:'IoC',status:'settled',revision:3,batch:'B1'}]);
-  const open=()=>page.locator('#page-tools [data-action="edit-receipts"]').click();
+  assert.deepEqual(posts[0].changes,[{model_key:key,month:'2026-02',quantity:0,status:'settled',revision:3,batch:'B1'}]);
+  const open=async()=>{
+    const edit=page.locator('#page-tools [data-action="edit-receipts"]');
+    if(!await edit.isVisible()&&await page.locator('#tools-btn').isVisible())await page.locator('#tools-btn').click();
+    await edit.click();
+  };
   await page.locator('[data-match-metric="scores"]').click();
   await open();
   await page.locator('#receipt-level').waitFor();
@@ -645,6 +651,7 @@ async function checkHistoryEntry(page,state) {
   await page.locator('#receipt-range').selectOption('annual');
   assert.equal((await columns()).length,12);
   await page.locator('#receipt-batch').fill('CSV批次');
+  assert.equal(await page.locator('#receipt-source').count(),0);
   const rows=Array.from({length:52},(_,i)=>`智界,R7 2026款,${2022+Math.floor(i/12)}-${String(i%12+1).padStart(2,'0')},${i}`);
   const csv=Buffer.from(['品牌,车型,月份,实际入库量',...rows].join('\r\n'));
   await page.locator('#receipt-file').setInputFiles({name:'test.csv',mimeType:'text/csv',buffer:csv});
@@ -657,6 +664,7 @@ async function checkHistoryEntry(page,state) {
   await page.locator('#receipt-save').click();
   await page.locator('.match-scores').waitFor();
   assert.equal(posts[3].changes.length,52);
+  assert.ok(posts[3].changes.every(row=>!('source' in row)));
   assert.equal(posts[3].changes.at(-1).batch,'CSV批次');
 
   await page.locator('[data-match-metric="scores"]').click();
@@ -701,6 +709,30 @@ async function checkHistoryEntry(page,state) {
   assert.deepEqual(posts[4].changes,[{model_key:key,month:'2025-11',quantity:200}]);
   assert.deepEqual(posts[4].committee,{level:2,meeting_date:'2025-11-09',period:'2025-10',
     meeting_no:2,scope:'models',model_keys:[key]});
+  await page.locator('[data-match-metric="actuals"]').click();
+  await open();
+  await page.locator('#receipt-batch').fill('粘贴批次');
+  assert.equal(await page.locator('#receipt-source').count(),0);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await paste('12\t0');
+  await page.locator('#receipt-save').click();
+  await page.locator('.match-scores').waitFor();
+  assert.deepEqual(posts[5].changes.map(row=>row.quantity),[12,0]);
+  assert.ok(posts[5].changes.every(row=>!('source' in row)));
+  await open();
+  await page.locator('#receipt-batch').fill('Excel批次');
+  const receiptFile=await page.evaluate(()=>{
+    const book=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([
+      ['品牌','车型','月份','实际入库量'],['智界','R7 2026款','2026-02',100]
+    ]),'实际入库量');
+    return XLSX.write(book,{bookType:'xlsx',type:'base64'});
+  });
+  await page.locator('#receipt-file').setInputFiles({name:'入库.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from(receiptFile,'base64')});
+  await preview.locator('tbody tr').first().waitFor();
+  await page.locator('#receipt-save').click();
+  await page.locator('.match-scores').waitFor();
+  assert.deepEqual(posts[6].changes,[{model_key:key,month:'2026-02',quantity:100,status:'settled',revision:3,batch:'Excel批次'}]);
   await page.setViewportSize({width:1440,height:900});
   await page.locator('[data-page="history"]').click();
   await page.locator('[data-committee-decision="15"]').waitFor();
