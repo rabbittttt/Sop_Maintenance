@@ -644,14 +644,33 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .table-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
 @media screen {
-  body:has(#app > .option-sheet) { height: 100dvh; min-height: 0; }
-  body:has(#app > .option-sheet) > .app-header { flex: none; }
-  #app:has(> .option-sheet) {
+  body:has(#app > .plan-card) { height: 100dvh; min-height: 0; }
+  body:has(#app > .plan-card) > .app-header { flex: none; }
+  #app:has(> .plan-card) {
     display: flex; flex-direction: column; min-height: 0; overflow: auto; padding-bottom: 10px;
   }
-  #app:has(> .option-sheet) > :not(.option-sheet) { flex: none; }
-  #app > .option-sheet { display: flex; flex-direction: column; min-height: 180px; }
-  #app > .option-sheet > .table-scroll { min-height: 0; }
+  #app:has(> .plan-card) > :not(.plan-card) { flex: none; }
+  #app > .plan-card { display: flex; flex-direction: column; min-height: 180px; }
+  #app > .plan-card > .table-scroll { min-height: 0; }
+}
+
+/* Use the native scrollbar when available. Keep a draggable track for clipped or overlay scrollbars. */
+.table-pan { display: none; }
+@media screen {
+  .table-scroll:has(> .table-pan.overlay) { padding-bottom: 14px; }
+  .table-scroll > .table-pan {
+    display: block; position: fixed; z-index: 12;
+    appearance: none; margin: 0; padding: 0; border: none; height: 14px;
+    background: var(--surface-soft); cursor: pointer; touch-action: pan-y;
+    --thumb-color: #a7b2c1;
+  }
+  .table-pan:is(:hover,:focus-visible) { --thumb-color: #75869b; }
+  .table-pan::-webkit-slider-thumb {
+    appearance: none; width: var(--thumb-width); height: 9px; border-radius: 6px; background: var(--thumb-color);
+  }
+  .table-pan::-moz-range-thumb {
+    width: var(--thumb-width); height: 9px; border: none; border-radius: 6px; background: var(--thumb-color);
+  }
 }
 
 .annual-sheet .plan-table {

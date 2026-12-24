@@ -1324,8 +1324,41 @@ async function checkStickyHeaders(page, state) {
         return {moved,pinned,fixedFilter,restored:Math.abs(top(table.tHead.rows[0].cells[0])-headerStart)<1};
       });
       assert.deepEqual(result,{moved:true,pinned:true,fixedFilter:true,restored:true},key+' at '+width+'px');
+      const pane=table.locator('..');
+      const track=await pane.evaluate(box=>{
+        const pan=box.querySelector('.table-pan'), rect=(pan||box).getBoundingClientRect();
+        const max=box.scrollWidth-box.clientWidth;
+        return {max,visible:rect.bottom<=innerHeight && (!!pan||box.offsetHeight-box.clientHeight>2),
+          x:rect.left+box.clientWidth**2/box.scrollWidth/2,y:rect.bottom-(pan?7:5),end:rect.left+box.clientWidth-2};
+      });
+      if(track.max<=0){
+        assert.equal(await pane.locator('.table-pan').count(),0);
+        continue;
+      }
+      assert.ok(track.visible,key+' horizontal scrollbar must be reachable before vertical scrolling');
+      if(key==='planning'){
+        await page.mouse.move(track.x,track.y);
+        await page.mouse.down();
+        await page.mouse.move(track.end,track.y,{steps:6});
+        await page.mouse.up();
+        assert.deepEqual(await pane.evaluate(box=>[box.scrollLeft,box.scrollTop,window.scrollY]),[track.max,0,0]);
+      }
     }
   }
+  // The narrow archive stacks the selector and the table, below the viewport edge.
+  await page.locator('[data-page="history"]').click();
+  const archive=page.locator('#snapshot-detail .table-scroll').first();
+  await archive.waitFor();
+  await page.waitForFunction(()=>{
+    const box=document.querySelector('#snapshot-detail .table-scroll');
+    const pan=box?.querySelector('.table-pan');
+    return pan && pan.getBoundingClientRect().bottom<=innerHeight && Number(pan.max)===box.scrollWidth-box.clientWidth;
+  },null,{timeout:3000});
+  await archive.evaluate(box=>{box.scrollLeft=box.scrollWidth;});
+  await page.waitForFunction(()=>{
+    const box=document.querySelector('#snapshot-detail .table-scroll');
+    return box.scrollLeft>0 && Number(box.querySelector('.table-pan').value)===box.scrollLeft;
+  },null,{timeout:3000});
 }
 
 async function checkSaveAndImport(page,apiPaths){
@@ -1537,7 +1570,7 @@ async function main() {
     if(process.argv.includes('--check-sticky-headers')) {
       await checkStickyHeaders(page,state);
       assert.deepEqual(errors,[]);
-      console.log('PASS: desktop and narrow table headers during page and grid scrolling.');
+      console.log('PASS: desktop and narrow table headers and horizontal scrolling without scrolling to the bottom.');
       return;
     }
     if(process.argv.includes('--check-toolbar') || process.argv.includes('--update-toolbar')) {

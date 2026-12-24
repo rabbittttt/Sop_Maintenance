@@ -2141,35 +2141,70 @@ if (sourceDatePanel && 'showPopover' in sourceDatePanel) {
   updateDates();
 }
 
-// Sticky cells use the horizontal scroller as their containing scrollport.
-// Offset them when the page itself scrolls underneath the navigation.
-function trackTableHeaders() {
+// Some pages stack several reports. A native scrollbar below the visible
+// portion of a report is unreachable until the user scrolls past its rows.
+function syncTablePan(pane,box,top,bottom){
+  let pan=pane.querySelector(':scope > .table-pan');
+  const width=pane.clientWidth, max=pane.scrollWidth-width;
+  const overlay=pane.offsetHeight-pane.clientHeight<=2;
+  if(max<=0||!width||(!overlay&&box.bottom<=bottom)||Math.min(box.bottom,bottom)-Math.max(box.top,top)<32){
+    pan?.remove();
+    return;
+  }
+  if(!pan){
+    pan=document.createElement('input');
+    pan.type='range';
+    pan.className='table-pan';
+    pan.setAttribute('aria-label','表格横向滚动');
+    pan.oninput=()=>{pane.scrollLeft=pan.valueAsNumber;};
+    pane.append(pan);
+  }
+  pan.classList.toggle('overlay',overlay);
+  pan.max=max;
+  pan.value=pane.scrollLeft;
+  pan.style.left=box.left+pane.clientLeft+'px';
+  pan.style.top=Math.min(box.bottom,bottom)-14+'px';
+  pan.style.width=width+'px';
+  pan.style.setProperty('--thumb-width',Math.max(32,width*width/pane.scrollWidth)+'px');
+}
+
+// The page and a table may scroll independently beneath the navigation.
+function trackTableViewport() {
   const app = $('#app'), header = $('.app-header');
   let frame;
   function update() {
     frame = null;
     const edge = header.getBoundingClientRect().bottom;
-    const heads = $$('.table-scroll > table > thead', app);
-    const offsets = heads.map(head => {
-      const box = head.closest('.table-scroll').getBoundingClientRect();
-      return box.bottom > edge ? Math.max(0, edge - box.top) : 0;
-    });
-    heads.forEach((head, i) => {
-      if (offsets[i]) head.style.setProperty('--table-head-top', offsets[i] + 'px');
-      else head.style.removeProperty('--table-head-top');
+    const bottom = document.documentElement.clientHeight;
+    const panes = $$('.table-scroll', app);
+    const boxes = panes.map(pane=>pane.getBoundingClientRect());
+    panes.forEach((pane, i) => {
+      resize.observe(pane);
+      const box=boxes[i],head=pane.querySelector(':scope > table > thead');
+      const offset=box.bottom>edge?Math.max(0,edge-box.top):0;
+      if (offset) head?.style.setProperty('--table-head-top', offset+'px');
+      else head?.style.removeProperty('--table-head-top');
+      syncTablePan(pane,box,edge,bottom);
     });
   }
   function schedule() {
     frame ??= requestAnimationFrame(update);
   }
   window.addEventListener('scroll', schedule, {passive:true});
-  app.addEventListener('scroll', schedule, {passive:true});
+  window.addEventListener('resize', schedule, {passive:true});
+  app.addEventListener('scroll', event=>{
+    const pane=event.target;
+    if(pane.classList.contains('table-scroll')){
+      const pan=pane.querySelector(':scope > .table-pan');
+      if(pan)pan.value=pane.scrollLeft;
+    }else schedule();
+  }, {capture:true,passive:true});
   new MutationObserver(records=>{if(changesLayout(records))schedule();}).observe(app, {childList:true, subtree:true});
   const resize = new ResizeObserver(schedule);
   resize.observe(header);
   resize.observe(app);
 }
-trackTableHeaders();
+trackTableViewport();
 
 let startupRequest;
 function startDashboard() {
