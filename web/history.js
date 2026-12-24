@@ -431,9 +431,10 @@ async function historyPage(saved=null) {
   if(!$('.history-archive',app))app.innerHTML='<div class="loading-state" role="status">正在读取快照…</div>';
   let archive,backups,committees;
   try{
-    [archive,backups,committees]=await Promise.all([
-      api('/api/snapshots'),api('/api/backups/status'),state.committee?api('/api/committee-decisions'):{items:[]},
+    [archive,committees]=await Promise.all([
+      api('/api/snapshots'),state.committee?api('/api/committee-decisions'):{items:[]},
     ]);
+    backups=archive.backups??await api('/api/backups/status');
   }catch(error){
     if(page==='history'&&request===activeRequest)app.innerHTML=`<div class="empty-state" role="alert">${esc(error.message)}</div>`;
     return;
@@ -475,13 +476,19 @@ async function historyPage(saved=null) {
     };
   }
   if(decisionId==null)currentCommitteeDecision=null;
-  if(snapshotId!=null&&snapshotId===currentSnapshot?.snapshot.id){renderSnapshot(currentSnapshot);return;}
+  const previous=currentSnapshot?.snapshot;
+  if(snapshotId!=null&&snapshotId===previous?.id){
+    const latest=snapshotList.find(item=>item.id===snapshotId);
+    if(latest.plan_revision===previous.plan_revision&&latest.correction_revision===previous.correction_revision){
+      renderSnapshot(currentSnapshot);return;
+    }
+  }
   currentSnapshot=null;
   if(snapshotId==null&&decisionId==null)return;
   const detailHost=$('#snapshot-detail');
   detailHost.innerHTML='<div class="loading-state compact" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>正在读取记录明细…</span></div>';
   try{
-    const detail=await api(decisionId==null?`/api/snapshots/${snapshotId}`:`/api/committee-decisions/${decisionId}`);
+    const detail=await api(decisionId==null?`/api/snapshots/${snapshotId}?view=plans`:`/api/committee-decisions/${decisionId}`);
     if(page!=='history'||request!==activeRequest)return;
     if(decisionId==null){currentSnapshot=detail;renderSnapshot(detail);}
     else{currentCommitteeDecision=detail;renderCommitteeDecision(detail);}
@@ -489,15 +496,22 @@ async function historyPage(saved=null) {
     if(page==='history'&&request===activeRequest)detailHost.innerHTML=`<div class="empty-state compact" role="alert">${esc(error.message)}</div>`;
   }
 }
+const snapshotRowLoaders=new WeakMap();
+function finishSnapshotRows(){
+  snapshotRowLoaders.get($('#snapshot-detail tbody'))?.();
+}
 function renderSnapshot(detail) {
   const snapshot=detail.snapshot, meta=detail.meta||snapshot.meta||{};
   const lookup=new Map(snapshotProducts(detail).map(product=>[product.id,product]));
-  const rows=snapshotRows(detail).map(plan=>{
+  const plans=snapshotRows(detail);
+  const rowHtml=plan=>{
     const product=lookup.get(plan.product_id);
     return `<tr><td>${esc(product.brand)} / ${esc(product.model)}</td><td>${esc(product.version||plan.product_id)}</td>
       <td>${esc(plan.month)}</td><td class="number">${plan.forecast==null?'待维护':fmt(plan.forecast)}</td><td class="number">${plan.sop==null?'待维护':fmt(plan.sop)}</td>
       <td class="number">${plan.actual_receipt==null?'—':fmt(plan.actual_receipt)}</td><td>${esc(plan.owner)}</td><td>${esc(plan.reason)}</td><td>${esc(plan.notes)}</td></tr>`;
-  }).join('');
+  };
+  const batchSize=48;
+  const rows=plans.slice(0,batchSize).map(rowHtml).join('');
   const through=meta.data_through_label||meta.data_through;
   const salesDate=meta.sales_available_at_cutoff===false?'截点时暂无销量参考数据':
     through?`销量参考数据截至 ${through}`:'销量参考数据截止时间未记录';
@@ -509,6 +523,24 @@ function renderSnapshot(detail) {
       <th>品牌 / 车型</th><th>版本</th><th>目标月</th><th class="number">计划代表预测销量</th><th class="number">SOP计划量</th><th class="number">实际入库量</th><th>维护人</th><th>调整原因</th><th>调整说明</th>
     </tr></thead><tbody>${rows||'<tr><td colspan="9" class="empty-state">此截点暂无计划明细</td></tr>'}</tbody></table></div>
     <div class="table-footer">${esc(salesDate)}</div></div>`;
+  if(plans.length<=batchSize)return;
+  // Only extend the visible snapshot. Detached tables take their listeners with them.
+  const body=$('#snapshot-detail tbody');
+  const scroller=body.closest('.table-scroll');
+  let offset=batchSize;
+  function append(count){
+    body.insertAdjacentHTML('beforeend',plans.slice(offset,offset+count).map(rowHtml).join(''));
+    offset+=count;
+    if(offset>=plans.length){
+      scroller.removeEventListener('scroll',loadMore);
+      snapshotRowLoaders.delete(body);
+    }
+  }
+  function loadMore(){
+    if(scroller.scrollHeight-scroller.scrollTop<=scroller.clientHeight*2)append(batchSize);
+  }
+  snapshotRowLoaders.set(body,()=>append(plans.length-offset));
+  scroller.addEventListener('scroll',loadMore,{passive:true});
 }
 function snapshotProducts(d) {
   const prods=[...(d.products||[])],ids=new Set(prods.map(p=>p.id));

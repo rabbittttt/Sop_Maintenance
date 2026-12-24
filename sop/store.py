@@ -9,6 +9,7 @@ import threading
 import unicodedata
 import uuid
 from collections import defaultdict
+from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
@@ -162,6 +163,8 @@ class SOPStore:
     def __init__(self, db_path, sales_path, clock=now_local):
         self.db_path = Path(db_path)
         self.sales_path = Path(sales_path)
+        self._sales_cache = None
+        self._version_cache = None
         self._order_rules_cache = None
         self.clock = clock
         self.lock = threading.RLock()
@@ -339,18 +342,34 @@ class SOPStore:
                 raise
             return {"ok": True, "settings": self.settings()}
 
+    def _publication_key(self):
+        stat = self.sales_path.stat()
+        return (self.sales_path, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
     def _read_source_sales(self):
-        if not self.sales_path.exists():
+        try:
+            key = self._publication_key()
+        except FileNotFoundError:
+            self._sales_cache = self._order_rules_cache = None
             return {"meta": {"warning": "销量文件尚未生成，请刷新销量。"}, "products": [], "sales": [], "sources": []}
-        with self.sales_path.open("r", encoding="utf-8-sig") as stream:
-            data = json.load(stream)
-        if not isinstance(data, dict) or not isinstance(data.get("products"), list) or not isinstance(data.get("sales"), list):
-            raise ValidationError("销量数据结构无效。")
+        if self._sales_cache is None or self._sales_cache[0] != key:
+            with self.sales_path.open("r", encoding="utf-8-sig") as stream:
+                raw = json.load(stream)
+            if not isinstance(raw, dict) or not isinstance(raw.get("products"), list) or not isinstance(raw.get("sales"), list):
+                raise ValidationError("销量数据结构无效。")
+            # The large option tables are read-only inputs to option mix and version recording.
+            # Keep request-local copies of everything editable, including nested sales rows.
+            sheets = raw.pop("option_mix_sheets", None)
+            self._sales_cache = (key, raw, sheets)
+        _, source, sheets = self._sales_cache
+        data = deepcopy(source)
+        if sheets is not None:
+            data["option_mix_sheets"] = dict(sheets)
         from .model_delete import filter_deleted_sources
         data = filter_deleted_sources(self.db, data)
-        rules = self._published_order_rules(data)
+        rules = self._published_order_rules(data, key)
         if rules is not None:
-            data["meta"]["order_subjects"] = rules["subjects"]
+            data["meta"]["order_subjects"] = deepcopy(rules["subjects"])
             return order_source_view(data, rules)
         return data
 
@@ -460,13 +479,12 @@ class SOPStore:
         if created:
             self._record_catalog("汇总规则", "建立或更新汇总代际计划总量；原计划保留")
 
-    def _published_order_rules(self, data=None):
+    def _published_order_rules(self, data=None, key=None):
         """Use the same publication as the quantities. Old snapshots have no subject catalog."""
         try:
-            stat = self.sales_path.stat()
+            key = key or self._publication_key()
         except FileNotFoundError:
             return None
-        key = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
         if self._order_rules_cache is None or self._order_rules_cache[0] != key:
             if data is None:
                 with self.sales_path.open("r", encoding="utf-8-sig") as stream:
@@ -1022,11 +1040,23 @@ class SOPStore:
         return delete_model(self, group, owner, operation_id=operation_id)
 
     def _record_sales_version(self, data):
+        previous = self.db.execute("SELECT digest FROM sales_versions ORDER BY id DESC LIMIT 1").fetchone()
+        # Only skip encoding option tables that still belong to this publication.
+        # Include the filtered view, so retiring a model invalidates the digest too.
+        sheets = data.get("option_mix_sheets")
+        signature = None
+        if sheets and self._sales_cache and self._sales_cache[2]:
+            key, _, published = self._sales_cache
+            if all(published.get(name) is sheet for name, sheet in sheets.items()):
+                view = {**data, "option_mix_sheets": sorted(sheets)}
+                signature = (key, json.dumps(view, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+                if previous and self._version_cache == (signature, previous["digest"]):
+                    return
         encoded = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-        previous = self.db.execute("SELECT digest FROM sales_versions ORDER BY id DESC LIMIT 1").fetchone()
         if not previous or previous["digest"] != digest:
             self.db.execute("INSERT INTO sales_versions(digest,recorded_at,payload) VALUES (?,?,?)", (digest, stamp(self.clock()), encoded))
+        self._version_cache = (signature, digest)
 
     def record_sales(self):
         with self.lock:

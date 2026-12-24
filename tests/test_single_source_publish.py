@@ -75,6 +75,34 @@ class SingleSourcePublishTest(unittest.TestCase):
         self.assertFalse((self.input_dir / '鸿蒙智行大定选配比例分析.xlsx').exists())
         self.assertFalse((self.input_dir / '鸿蒙智行销量数据汇总.xlsx').exists())
 
+    def test_cached_publication_is_isolated_and_detects_replacement_and_retirement(self):
+        def versions():
+            return self.store.db.execute("SELECT COUNT(*) FROM sales_versions").fetchone()[0]
+
+        count = versions()
+        view = self.store.record_sales()
+        view["model_sales"][0]["value"] = 99
+        view["meta"]["source_files"].clear()
+        with patch("sop.store.json.load", side_effect=AssertionError("unchanged file was parsed again")):
+            fresh = self.store.record_sales()
+        self.assertEqual(fresh["model_sales"][0]["value"], 10)
+        self.assertTrue(fresh["meta"]["source_files"])
+        self.assertEqual(versions(), count)
+
+        published = json.loads(self.sales.read_text(encoding="utf-8"))
+        published["model_sales"][0]["value"] = 17
+        replacement = self.root / "replacement.json"
+        replacement.write_text(json.dumps(published, ensure_ascii=False), encoding="utf-8")
+        replacement.replace(self.sales)
+        self.assertEqual(self.store.record_sales()["model_sales"][0]["value"], 17)
+        self.assertEqual(versions(), count + 1)
+        name = published["model_sales"][0]["generation"]
+        self.store.db.execute("INSERT INTO deleted_model_sources(kind,value) VALUES ('generation',?)", (name,))
+        self.assertEqual(self.store.record_sales()["model_sales"], [])
+        self.assertEqual(versions(), count + 2)
+        recorded = self.store.db.execute("SELECT payload FROM sales_versions ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertNotIn(name, json.loads(recorded[0])["option_mix_sheets"])
+
     def test_first_start_without_sales_cache_waits_for_stable_source(self):
         fresh_sales = self.root / 'new-sales.json'
         fresh_store = SOPStore(self.root / 'new-plan.sqlite3', fresh_sales,

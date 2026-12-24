@@ -1,5 +1,6 @@
 """Project order subjects and replay historical vehicle configuration snapshots."""
 from contextlib import closing
+from functools import lru_cache
 import json
 import sqlite3
 import hashlib
@@ -21,7 +22,12 @@ class MergeRuleError(ValueError):
 
 def normalize_generation(value):
     """Normalize labels for matching only; source identities remain unchanged."""
-    value = unicodedata.normalize("NFKC", str(value or ""))
+    return _normalized_label(str(value or ""))
+
+
+@lru_cache(maxsize=2048)
+def _normalized_label(value):
+    value = unicodedata.normalize("NFKC", value)
     value = re.sub(r"(20\d{2}款)\s*BETA(?=$|[\s_\-–—]|汇总$)", r"\1", value, flags=re.I)
     value = re.sub(r"[\s_\-–—]*[\(\[\{]\s*BETA\s*[\)\]\}][\s_\-–—]*", " ", value, flags=re.I)
     value = re.sub(r"(^|[\s_\-–—])BETA(?=$|[\s_\-–—])[\s_\-–—]*", " ", value, flags=re.I)
@@ -41,7 +47,11 @@ def _product_model_key(product):
 
 def generation_display_model(generation, model=None):
     """Keep year/qualifiers in the visible model; never change source identities."""
-    raw = normalize_generation(generation)
+    return _display_label(normalize_generation(generation), None if model is None else str(model or ""))
+
+
+@lru_cache(maxsize=2048)
+def _display_label(raw, model):
     brand = brand_of(raw)
     source_model = raw.removeprefix(brand).removesuffix("汇总").strip()
     year = YEAR.search(source_model)

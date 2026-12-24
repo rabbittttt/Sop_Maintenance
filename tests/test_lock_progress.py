@@ -1,7 +1,9 @@
 """Synthetic month-end demand examples and authenticated read-only API."""
 from datetime import date, datetime, timedelta
 import json
+import threading
 import unittest
+from unittest.mock import patch
 
 from sop.lock_progress import LockProgress, progress_row
 from sop.store import TZ
@@ -79,6 +81,58 @@ class ProgressHTTPTest(unittest.TestCase):
             "智界 R7 2027款": {"tables": {"day": {"daily_locks": {d.isoformat(): v for d, v in values.items()}}}}
         }
         self.fx.source.write_text(json.dumps(self.source), encoding="utf-8")
+
+    def test_repeated_tables_preserve_each_cutoff_and_read_later_corrections(self):
+        days = series(date(2026, 6, 1), 11, 10)
+        self.publish(days, "first")
+        with self.fx.running() as (_, store):
+            self.now += timedelta(days=1)
+            self.publish(days, "second")
+            store.record_sales()
+            progress = LockProgress(store)
+            versions = progress._load_versions(self.now)
+            self.assertEqual(len(versions), 2)
+            self.assertIs(versions[0][2], versions[1][2])
+            target = {"r7": {"source_generations": ["智界 R7 2027款"]}}
+            daily, parts, _ = dict(progress._series(versions, target, self.now.date()))["r7"]
+            self.assertEqual([sum(part["daily"].values()) for _, part in parts], [100, 110])
+            self.assertEqual(sum(daily.values()), 110)
+
+            days[date(2026, 6, 11)] = 0
+            self.publish(days, "third")
+            store.record_sales()
+            self.assertEqual(progress.report()["rows"][0]["locked"], 100)
+            self.assertEqual(len(progress.versions), 3)
+
+    def test_foreground_can_finish_while_preload_is_decoding(self):
+        from sop.lock_progress import _daily_sheets
+
+        self.publish(series(date(2026, 6, 1), 10, 10), "first")
+        with self.fx.running() as (_, store):
+            progress = LockProgress(store)
+            paused, resume = threading.Event(), threading.Event()
+
+            def decode(payload):
+                if threading.current_thread() is worker:
+                    paused.set()
+                    resume.wait(5)
+                return _daily_sheets(payload)
+
+            worker = threading.Thread(target=progress.sync_versions)
+            with patch("sop.lock_progress._daily_sheets", side_effect=decode):
+                worker.start()
+                try:
+                    self.assertTrue(paused.wait(2))
+                    self.assertTrue(store.lock.acquire(timeout=1))
+                    try:
+                        self.assertEqual(progress.report()["rows"][0]["locked"], 100)
+                    finally:
+                        store.lock.release()
+                finally:
+                    resume.set()
+                    worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(len(progress.versions), 1)
 
     def test_attainment_uses_latest_formal_plan_and_excludes_receipt_changes(self):
         self.now = datetime(2026, 5, 31, 23, 59, tzinfo=TZ)

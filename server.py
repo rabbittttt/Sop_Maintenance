@@ -111,7 +111,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
         frame_origin = canonical_origin(frame_origin)
     roundtrip_lock = threading.Lock()
     reconcile_service_instance = reconciliation
-    lock_progress = LockProgress(store)
+    lock_progress = reconciliation.lock_progress if reconciliation is not None else LockProgress(store)
 
     def reconcile_service():
         nonlocal reconcile_service_instance
@@ -119,6 +119,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
             if reconcile_service_instance is None:
                 from sop.reconcile import Reconciliation
                 reconcile_service_instance = Reconciliation(store, getattr(source_refresh, "root", ROOT))
+                reconcile_service_instance.lock_progress = lock_progress
             return reconcile_service_instance
 
     def roundtrip_service():
@@ -490,7 +491,17 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                         self.wfile.write(encoded)
                 elif path.startswith("/api/snapshots/"):
                     snapshot_id = path.rsplit("/", 1)[-1]
-                    self._json(snapshot_backup.get_snapshot(snapshot_id) if snapshot_backup else store.get_snapshot(snapshot_id))
+                    if query.get("view") == "plans":
+                        detail = store.get_snapshot(snapshot_id)
+                        self._json({
+                            "snapshot": detail["snapshot"], "plans": detail.get("plans", []),
+                            "meta": {key: detail.get("meta", {}).get(key) for key in
+                                     ("months", "data_through", "data_through_label", "sales_available_at_cutoff")},
+                            "products": [{key: product.get(key) for key in ("id", "brand", "model", "version")}
+                                         for product in detail.get("products", [])],
+                        })
+                    else:
+                        self._json(snapshot_backup.get_snapshot(snapshot_id) if snapshot_backup else store.get_snapshot(snapshot_id))
                 elif path == "/api/compare":
                     self._json(store.compare(query.get("left"), query.get("right")))
                 elif path == "/api/matching":
@@ -761,6 +772,19 @@ def main():
         from sop.reconcile import Reconciliation
         reconciliation = Reconciliation(store, ROOT)
 
+        def warm_history():
+            # Let the portal's readiness probe and initial state request go first.
+            if stop.wait(2):
+                return
+            try:
+                snapshot_backup.status()
+            except Exception:
+                LOGGER.exception("Could not preload backup status")
+            try:
+                reconciliation.lock_progress.sync_versions(stop)
+            except Exception:
+                LOGGER.exception("Could not preload lock history")
+
         def reconciliation_worker():
             while not stop.is_set():
                 started = store.clock()
@@ -813,6 +837,9 @@ def main():
         if args.open_browser:
             threading.Thread(target=open_workbench, args=(url,), name="open-browser", daemon=True).start()
         LOGGER.info("SOP ready on port %s", args.port)
+        preload = threading.Thread(target=warm_history, name="history-preload", daemon=True)
+        preload.start()
+        workers.append(preload)
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         pass

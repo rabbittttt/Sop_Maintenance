@@ -80,15 +80,13 @@ def progress_row(daily, start, today, plan):
     }
 
 
-def _vintage(payload, recorded, first_seen):
-    """An unchanged workbook reprocessed tomorrow cannot close today's partial column."""
-    observed, updated = lock_window(payload.get("meta") or {}, recorded, first_seen)
+def _daily_sheets(payload):
     sheets = {}
     for name, sheet in payload.get("option_mix_sheets", {}).items():
         table = sheet.get("tables", {}).get("day", {})
         day = {key: table[key] for key in ("error", "daily_locks") if key in table}
         sheets[name] = {"tables": {"day": day}}
-    return recorded, observed, sheets, updated
+    return sheets
 
 
 def _merge(daily, part):
@@ -130,37 +128,67 @@ class LockProgress:
         self.versions = []
         self.first_seen = {}
 
-    def _sync_versions(self):
-        rows = self.store.db.execute("""
-            SELECT id, recorded_at,
-                   CASE WHEN instr(payload, '"daily_locks"') THEN payload
-                        ELSE json_object('meta', json_extract(payload, '$.meta')) END
-            FROM sales_versions WHERE id > ? ORDER BY id
-        """, (self.last_id,))
-        for version_id, recorded_at, raw in rows:
-            payload = json.loads(raw)
+    def sync_versions(self, stop=None):
+        """Preload one immutable version at a time without holding the store during decoding."""
+        decoder = json.JSONDecoder()
+        previous_tail = None
+        prefix = '{"meta":'
+        while True:
+            with self.store.lock:
+                if stop is not None and stop.is_set():
+                    return
+                row = self.store.db.execute("""
+                    SELECT id, recorded_at, payload
+                    FROM sales_versions WHERE id > ? ORDER BY id LIMIT 1
+                """, (self.last_id,)).fetchone()
+            if row is None:
+                return
+            version_id, recorded_at, raw = row
+            # record_sales writes sorted JSON. Repeated imports often only change meta.
+            # Compare the entire remainder, never just the source date or filename.
+            if raw.startswith(prefix + "{"):
+                meta, end = decoder.raw_decode(raw, len(prefix))
+                tail = raw[end:]
+                if tail != previous_tail:
+                    sheets = _daily_sheets(json.loads(raw)) if '"daily_locks"' in tail else {}
+                    previous_tail = tail
+            else:
+                payload = json.loads(raw)
+                meta = payload.get("meta")
+                sheets = _daily_sheets(payload) if '"daily_locks"' in raw else {}
+                previous_tail = None
             recorded = datetime.fromisoformat(recorded_at)
-            self.versions.append(_vintage(payload, recorded, self.first_seen))
-            self.last_id = version_id
+            with self.store.lock:
+                if version_id <= self.last_id:
+                    # A foreground report has already consumed this version.
+                    return
+                observed, updated = lock_window(meta or {}, recorded, self.first_seen)
+                self.versions.append((recorded, observed, sheets, updated))
+                self.last_id = version_id
 
     def monthly_window(self, meta, recorded):
         # Apply the same unchanged-file guard to the calendar month and day sheets.
         with self.store.lock:
-            self._sync_versions()
+            self.sync_versions()
             return lock_window(meta, recorded, self.first_seen)
 
     def _load_versions(self, now):
-        self._sync_versions()
+        self.sync_versions()
         return sorted((v for v in self.versions if v[0] <= now), key=lambda version: version[0])
 
     @staticmethod
     def _series(versions, targets, today):
         """Merge each published daily series once, even for a multi-year table."""
         by_target = {key: [] for key in targets}
+        previous_sheets = None
+        previous_day = None
         for recorded, observed, sheets, updated in versions:
-            for key, part in load_daily_locks(sheets, targets, min(today, observed)).items():
-                part["updated_at"] = updated
-                by_target[key].append((recorded, part))
+            day = min(today, observed)
+            if sheets is not previous_sheets or day != previous_day:
+                daily_locks = load_daily_locks(sheets, targets, day)
+                previous_sheets, previous_day = sheets, day
+            for key, part in daily_locks.items():
+                by_target[key].append((recorded, {**part, "updated_at": updated}))
         for key, parts in by_target.items():
             latest = parts[-1][1] if parts else {}
             comparable = [(ts, p) for ts, p in parts if p["sources"] and p["sources"] == latest.get("sources")]

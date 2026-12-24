@@ -1820,7 +1820,8 @@ document.addEventListener('click',async e=>{
     if(el.dataset.detail){await showDetail(el.dataset.detail);return;}
     if(el.dataset.snapshot||el.dataset.committeeDecision){
       const request=++activeRequest,decision=el.dataset.committeeDecision;
-      const detail=await api(`/api/${decision?'committee-decisions':'snapshots'}/${encodeURIComponent(decision||el.dataset.snapshot)}`);
+      const detail=await api(decision?`/api/committee-decisions/${encodeURIComponent(decision)}`:
+        `/api/snapshots/${encodeURIComponent(el.dataset.snapshot)}?view=plans`);
       if(page!=='history'||request!==activeRequest)return;
       currentSnapshot=decision?null:detail;
       currentCommitteeDecision=decision?detail:null;
@@ -2038,6 +2039,11 @@ $('#refresh-btn')?.addEventListener('click',async()=>{
   if($('#edit-dialog').open)return;
   try {await startDashboard();toast('已载入最新计划');}
   catch(err){toast(err.message,true);}
+});
+window.addEventListener('beforeprint',()=>{if(page==='history')finishSnapshotRows();});
+document.addEventListener('keydown',event=>{
+  if(page==='history'&&(((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f')||
+      (event.key==='End'&&event.target.closest?.('#snapshot-detail .table-scroll'))))finishSnapshotRows();
 });
 window.addEventListener('beforeunload',e=>{if((gridDraft||entryEditing) && (!frameAccount || frameAccount.current)){e.preventDefault();e.returnValue='';}});
 window.addEventListener('unhandledrejection',e=>toast(e.reason?.message||'加载失败，请重试',true));

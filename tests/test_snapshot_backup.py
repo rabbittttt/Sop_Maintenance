@@ -3,6 +3,7 @@ import json
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import zipfile
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,6 +72,22 @@ class SnapshotBackupTest(unittest.TestCase):
         with zipfile.ZipFile(path) as archive:
             regenerated = json.loads(archive.read("test_payload.json"))
         self.assertEqual(regenerated["plans"], frozen["plans"])
+
+    def test_list_reuses_verification_until_file_changes_and_download_checks_again(self):
+        self.backup.ensure(self.snapshot_id)
+        backup = SnapshotBackup(self.store)
+        target = backup.path_for(self.snapshot["snapshot"])
+        with patch.object(backup, "valid_workbook", wraps=backup.valid_workbook) as validate:
+            archive = backup.snapshot_list()
+            self.assertEqual(archive["backups"]["ready"], 1)
+            self.assertEqual(backup.snapshot_list(), archive)
+            self.assertEqual(validate.call_count, 1)
+            self.assertEqual(backup.ensure(self.snapshot_id)["status"], "ready")
+            self.assertEqual(validate.call_count, 2)
+            target.write_bytes(b"invalid")
+            self.assertEqual(backup.snapshot_list()["backups"]["failed"], 1)
+            target.unlink()
+            self.assertEqual(backup.snapshot_list()["backups"]["pending"], 1)
 
     def test_unit_failure_is_visible_retriable_and_keeps_snapshot(self):
         def failing(_):
@@ -151,6 +168,16 @@ class SnapshotBackupTest(unittest.TestCase):
             self.assertEqual((code, json.loads(raw)["pending"]), (200, 1))
             code, raw = request("GET", f"/api/snapshots/{self.snapshot_id}")
             self.assertEqual(json.loads(raw)["excel_backup"]["status"], "pending")
+            full = json.loads(raw)
+            code, raw = request("GET", f"/api/snapshots/{self.snapshot_id}?view=plans")
+            view = json.loads(raw)
+            self.assertEqual(code, 200)
+            self.assertEqual(view["plans"], full["plans"])
+            self.assertEqual(view["snapshot"], full["snapshot"])
+            self.assertEqual(view["meta"]["months"], full["meta"]["months"])
+            self.assertEqual(view["products"], [{k: p.get(k) for k in ("id", "brand", "model", "version")}
+                                                for p in full["products"]])
+            self.assertNotIn("sales", view)
             code, raw = request("GET", f"/api/snapshots/{self.snapshot_id}/excel")
             self.assertEqual(code, 200)
             self.assertTrue(raw.startswith(b"PK"))

@@ -65,6 +65,28 @@ assert.deepEqual(frozenRows.find(r=>r.product_id==='old-version'&&r.month==='202
   {product_id:'old-version',month:'2026-09',sop:0,forecast:8});
 assert.equal(frozenRows.find(r=>r.product_id==='a'&&r.month==='2026-10').sop,null);
 
+// A long snapshot grows on scroll. Printing or searching adds all remaining rows once.
+{
+  const panel={innerHTML:''};
+  const scroll={scrollHeight:1800,scrollTop:0,clientHeight:500,
+    addEventListener(event,fn){this[event]=fn;},removeEventListener(event){delete this[event];}};
+  const body={closest:()=>scroll,insertAdjacentHTML:(_,html)=>{panel.innerHTML+=html;}};
+  context.document={querySelector:selector=>selector==='#snapshot-detail tbody'?body:panel};
+  vm.runInContext("renderSnapshot({snapshot:{kind:'backfill'},products:[{id:'a'}],plans:Array.from({length:240},(_,i)=>({product_id:'a',month:'2026-09',notes:'row-'+i}))})",context);
+  const notes=()=>[...panel.innerHTML.matchAll(/row-(\d+)</g)].map(match=>Number(match[1]));
+  const initial=notes().length;
+  assert.ok(initial>0&&initial<240);
+  scroll.scroll();
+  assert.equal(notes().length,initial);
+  scroll.scrollTop=1250;
+  scroll.scroll();
+  assert.ok(notes().length>initial);
+  vm.runInContext("finishSnapshotRows();finishSnapshotRows()",context);
+  assert.deepEqual(notes(),Array.from({length:240},(_,i)=>i));
+  assert.equal(scroll.scroll,undefined);
+  delete context.document;
+}
+
 // Annual totals retain known values and explicit zeros without completeness labels.
 let annual=get("annualQuantity(state.products,yearMonths('2026'),'sop')");
 assert.equal(annual.value,50);

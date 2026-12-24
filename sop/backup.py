@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import threading
 import time
 import uuid
@@ -24,6 +25,7 @@ class SnapshotBackup:
         self.errors = {}
         self.retry_at = {}
         self.last_export_at = None
+        self._verified = {}
 
     @staticmethod
     def _write_workbook(payload):
@@ -53,15 +55,36 @@ class SnapshotBackup:
         except (OSError, zipfile.BadZipFile, ET.ParseError, RuntimeError):
             return False
 
-    def info(self, snapshot):
+    def _workbook_status(self, snapshot_id, path, *, verify=False):
+        """Reuse successful checks for the list only. Downloads always verify the workbook."""
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        key = (path, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        with self.condition:
+            if not verify and self._verified.get(snapshot_id) == key:
+                return True
+        valid = self.valid_workbook(path)
+        with self.condition:
+            if valid:
+                self._verified[snapshot_id] = key
+            else:
+                self._verified.pop(snapshot_id, None)
+        return valid
+
+    def info(self, snapshot, *, verify=False):
         snapshot_id = int(snapshot["id"])
         path = self.path_for(snapshot)
         with self.condition:
             error = self.errors.get(snapshot_id)
             running = snapshot_id in self.inflight
-        if path.is_file() and not self.valid_workbook(path):
+        valid = self._workbook_status(snapshot_id, path, verify=verify)
+        if valid is False:
             status, message = "error", "已有 Excel 备份文件损坏或不是有效 XLSX，已停止覆盖；请移走损坏文件后重试。"
-        elif path.is_file():
+        elif valid:
             status, message = "ready", "Excel 备份已保存。"
         elif error:
             status, message = "error", error
@@ -73,17 +96,21 @@ class SnapshotBackup:
     def status(self):
         snapshots = self.store.snapshots()["items"]
         items = [self.info(snapshot) for snapshot in snapshots]
+        return {**self._summary(items), "items": items}
+
+    def _summary(self, items):
         failed = [item for item in items if item["status"] == "error"]
         return {"directory": str(self.directory), "total": len(items),
                 "ready": sum(item["status"] == "ready" for item in items),
                 "pending": sum(item["status"] == "pending" for item in items),
                 "failed": len(failed), "last_error": failed[0]["message"] if failed else None,
-                "last_export_at": self.last_export_at, "items": items}
+                "last_export_at": self.last_export_at}
 
     def snapshot_list(self):
         result = self.store.snapshots()
         for item in result["items"]:
             item["excel_backup"] = self.info(item)
+        result["backups"] = self._summary([item["excel_backup"] for item in result["items"]])
         return result
 
     def get_snapshot(self, snapshot_id):
@@ -99,9 +126,10 @@ class SnapshotBackup:
         target = self.path_for(snapshot)
         with self.condition:
             if target.is_file():
-                if self.valid_workbook(target):
+                result = self.info(snapshot, verify=True)
+                if result["status"] == "ready":
                     self.errors.pop(snapshot_id, None)
-                return self.info(snapshot)
+                return result
             if snapshot_id in self.inflight:
                 if not wait:
                     return self.info(snapshot)
