@@ -520,7 +520,7 @@ function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
   const {decision,amounts}=detail;
   const batch=detail.batch_amounts||[];
   const recordIds=new Set(batch.map(row=>row.decision_id));
-  // A voided selection can still have active siblings. Only the selected record owns its versions and actions.
+  // Quantities can belong to other records. Dates, versions and deletion stay on the selection.
   const combined=!selectedOnly&&batch.some(row=>row.decision_id!==decision.id);
   const groups=recordIds.size>1||combined?filledCommitteeModels(committeeComparisonRows(batch)):[];
   const canCompare=recordIds.size>1&&groups.length>0;
@@ -529,6 +529,8 @@ function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
   const models=archiveGroups(rows,row=>row.model_key||modelGroupKey(row));
   const conflicts=combined?groups.filter(row=>row.conflict).length:0;
   const selected=`记录 #${esc(decision.id)}${decision.correction_status?' · '+esc(decision.correction_status):''}`;
+  const editable=combined?[...recordIds].map(id=>committeeHistoryById.get(id)).find(item=>item&&canCorrectRecord(item.owner)):decision;
+  const correct=editable&&(combined||amounts.length)?correctionButton(combined?'committee-batch':'committee',decision.id,editable.owner):'';
   const canDelete=access.canWrite&&access.canManageModels&&detail.delete_revision;
   $('#snapshot-detail').innerHTML=`<section class="card page-section committee-decision-detail">
     <div class="panel-head"><div><div class="committee-heading">
@@ -537,7 +539,7 @@ function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
       ${conflicts?`<span class="badge warn">${conflicts} 项冲突</span>`:''}
       ${canCompare&&amounts.length?`<button type="button" class="button small lock-toggle" id="committee-selected-only" aria-pressed="${selectedOnly}">仅看本条</button>`:''}
       </div><p>${combined?`<strong>已选${selected}</strong> · `:''}${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>
-      <div class="toolbar">${amounts.length?correctionButton('committee',decision.id,decision.owner)+button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small'):''}
+      <div class="toolbar">${correct}${amounts.length?button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small'):''}
         ${canDelete?'<button type="button" class="button small danger" id="delete-committee" aria-haspopup="dialog">删除记录</button>':''}
         ${canCompare?'<button type="button" class="button small" id="open-committee-comparison" aria-haspopup="dialog">同次计委决策核对</button>':''}
       </div></div>${rows.length?committeeSheets(models,months,detail,combined):'<div class="empty-state compact">暂无已填写的计委量</div>'}</section>`;

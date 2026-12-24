@@ -576,7 +576,8 @@ dialog:has(#correction-form) { width:min(690px,calc(100vw - 20px)); }
 #correction-form th { position:sticky; top:0; z-index:1; background:var(--surface,#fff); }
 #correction-form :is(td,th) { padding:7px 8px; white-space:nowrap; }
 #correction-form td:first-child { white-space:normal; min-width:80px; }
-#correction-form td:nth-child(n+3) { text-align:right; }
+#correction-form :is(th,td):nth-child(n+3) { text-align:right; }
+#correction-form td:first-child small { display:inline-block; white-space:nowrap; margin:0 0 0 4px; }
 #correction-form input[type=text] { width:92px; text-align:right; }
 #correction-form input[aria-invalid=true] { border-color:var(--red); }
 #correction-form:not(.voiding) .fix-void,#correction-form.voiding .fix-edit { display:none; }
@@ -584,6 +585,8 @@ dialog:has(#correction-form) { width:min(690px,calc(100vw - 20px)); }
 @media(max-width:550px) {
   dialog:has(#correction-form) { padding:14px; }
   #correction-form :is(td,th) { padding:6px 3px; font-size:12px; }
+  #correction-form td:not(:first-child) { min-width:0; }
+  #correction-form :is(th,td):first-child { white-space:normal; overflow-wrap:anywhere; }
   #correction-form input[type=text] { width:70px; }
   .fix-actions input[type=search] { width:100%; }
 }

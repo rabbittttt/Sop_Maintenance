@@ -375,6 +375,64 @@ class CorrectionsTest(unittest.TestCase):
         self.assertEqual(self.f.saved_plan("s9"),75)
         self.assertIn("享界",status(self.s)["reminders"])
 
+    def batch_change(self, entry, *changes):
+        data = corrections.preview(self.s, "committee-batch", entry, "管理员", True)
+        items = []
+        for did, key, value in changes:
+            index = next(i for i, c in enumerate(data["cells"]) if
+                         (c["decision_id"], c["model_key"], c["month"]) == (did, key, self.f.target))
+            items.append(dict(index=index, decision_id=did, model_key=key, month=self.f.target, sop=value))
+        return dict(kind="committee-batch", id=entry, action="edit", reason="核对原件",
+                    base_revision=data["base_revision"], changes=items)
+
+    def test_batch_member_updates_its_own_record_and_derived_total_only(self):
+        f = self.f
+        first = self.decide(400)
+        second = f.dated("2026-12-10", [], scope="brands", brands=["问界"], end_month=f.target)["committee"]["id"]
+        member = committee._model_key(dict(brand="问界", model="A 2026款", parent_generation=f.group))
+        body = self.batch_change(first, (second, member, 50))
+        self.assertEqual(corrections.save(self.s, body, "计委记录人")["count"], 1)
+        amounts = f.amounts()
+        self.assertEqual((amounts[1, member, f.target], amounts[1, f.parent_model, f.target]), (50, 68))
+        self.assertEqual(self.s.get_committee_decision(first)["amounts"][0]["sop"], 400)
+        audit, = self.s.db.execute("SELECT decision_id,changes FROM plan_corrections")
+        self.assertEqual(audit["decision_id"], second)
+        self.assertIn("单代际", json.loads(audit["changes"])[0]["label"])
+        with self.assertRaises(ConflictError):
+            corrections.save(self.s, body, "计委记录人")
+        body = self.batch_change(first, (second, f.parent_model, 90), (first, f.s9, 450))
+        self.assertEqual(corrections.save(self.s, body, "管理员", True)["count"], 2)
+        corrections.save(self.s, self.batch_change(first, (second, member, 0)), "管理员", True)
+        amounts = f.amounts()
+        self.assertEqual((amounts[1, member, f.target], amounts[1, f.parent_model, f.target]), (0, 90))
+        self.assertEqual(amounts[1, f.s9, f.target], 450)
+
+    def test_batch_permissions_identity_and_void_are_bound_to_source(self):
+        f = self.f
+        first = self.decide(400)
+        second = f.dated("2026-12-10", [], scope="brands", brands=["问界"], owner="乙",
+                         end_month=f.target)["committee"]["id"]
+        member = committee._model_key(dict(brand="问界", model="A 2026款", parent_generation=f.group))
+        self.assertEqual(corrections.preview(self.s, "committee-batch", first, "乙")["editable_ids"], [second])
+        with self.assertRaises(corrections.CorrectionDenied):
+            corrections.preview(self.s, "committee-batch", first, "丙")
+        body = self.batch_change(first, (first, f.s9, 300), (second, member, 100))
+        with self.assertRaises(corrections.CorrectionDenied):
+            corrections.save(self.s, body, "计委记录人")
+        for wrong in [dict(decision_id=first), dict(model_key=f.parent_model), dict(month=f.next_target)]:
+            forged = dict(body["changes"][1], **wrong)
+            with self.assertRaises(ValidationError):
+                corrections.save(self.s, dict(body, changes=[forged]), "管理员", True)
+        for change in body["changes"]:
+            del change["sop"]
+        body["action"] = "void"
+        with self.assertRaises(ValidationError):
+            corrections.save(self.s, body, "管理员", True)
+        self.assertEqual(self.s.db.execute("SELECT COUNT(*) FROM plan_corrections").fetchone()[0], 0)
+        corrections.save(self.s, dict(body, changes=body["changes"][:1]), "计委记录人")
+        self.assertFalse(self.s.get_committee_decision(first)["amounts"])
+        self.assertEqual(f.amounts()[1, member, f.target], 12)
+
     def test_atomic_validation_and_original_owner(self):
         eid = self.ordinary(200)
         body = self.body("plan",eid,500)

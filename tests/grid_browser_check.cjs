@@ -110,6 +110,17 @@ async function checkCommitteeComparison(page,state) {
   ];
   items[0].meeting_date=items[3].meeting_date='2026-10-03';
   items[2].meeting_date='2026-10-20';
+  const batchCells=rows.filter(r=>r.decision_id!==3);
+  const member=batchCells.find(r=>r.model_key.startsWith('['));
+  let editableIds=[1,2,4],correction;
+  await page.route(origin+'/api/corrections?kind=committee-batch&id=1',route=>route.fulfill({json:{
+    kind:'committee-batch',id:1,base_revision:'rev-1',cells:batchCells,editable_ids:editableIds
+  }}));
+  await page.route(origin+'/api/corrections',route=>{
+    correction=route.request().postDataJSON();
+    member.sop=correction.changes[0].sop;
+    return route.fulfill({json:{ok:true,count:1}});
+  });
   const deleted=new Set();
   await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{
     items:[items[2],items[3],items[0],items[1]].filter(item=>!deleted.has(item.id)),
@@ -208,7 +219,29 @@ async function checkCommitteeComparison(page,state) {
     assert.deepEqual(await cells('智界').nth(1).locator('span').allTextContents(),['#1 10,500','#2 12,500','#4 11,700']);
     assert.ok(await detail.getByText('版本明细 · 记录 #1').isVisible());
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const edit=detail.locator('[data-action="correct-record"]');
+    await edit.click();
+    const form=page.locator('#correction-form');
+    await form.waitFor();
+    await form.getByLabel('作废记录 #1 的明细').check();
+    assert.equal(await form.locator('tbody tr:visible').count(),batchCells.filter(r=>r.decision_id===1).length);
+    await form.getByLabel('修改数量').check();
+    await form.getByLabel('筛选明细').fill('单代际');
+    assert.equal(await form.locator('tbody tr:visible').count(),1);
+    const quantity=form.getByLabel(/尊界.*单代际.*#2 2027-02 新数量/);
+    assert.equal(await quantity.inputValue(),'800');
+    assert.ok(await form.locator('.table-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await quantity.fill('0');
+    await form.locator('[name="reason"]').fill('核对单代际');
+    page.once('dialog',async d=>{assert.match(d.message(),/记录 #2/);await d.accept();});
+    await form.getByRole('button',{name:'保存修改'}).click();
+    await totals.locator('tr.model-row').filter({hasText:'尊界'}).locator('td.number').filter({hasText:/^0$/}).first().waitFor();
+    assert.deepEqual(correction,{kind:'committee-batch',id:1,action:'edit',reason:'核对单代际',base_revision:'rev-1',
+      changes:[{index:batchCells.indexOf(member),model_key:member.model_key,month:member.month,decision_id:2,sop:0}]});
+    assert.equal(await totals.locator('.total-row .annual-total').last().innerText(),'4,600');
+    member.sop=800;
     await onlySelected.click();
+    assert.equal(await edit.getAttribute('data-kind'),'committee');
     assert.deepEqual(await brands(modelNames),['智界','享界','尚界']);
     assert.deepEqual((await totals.locator('thead th').allTextContents()).slice(2),columns(4));
     assert.deepEqual(await totals.locator('.total-row .annual-total').allTextContents(),['20,000','1,500']);
@@ -291,6 +324,14 @@ async function checkCommitteeComparison(page,state) {
   }}));
   await page.reload();
   await page.locator('.top-nav [data-page="history"]').click();
+  editableIds=[2];
+  await page.locator('[data-committee-decision="1"]').click();
+  await selected(1);
+  await detail.locator('[data-action="correct-record"]').click();
+  await page.locator('#correction-form').waitFor();
+  assert.ok(await page.locator('#correction-form [name=mode][value=void]').isHidden());
+  assert.ok(await page.locator('#correction-form tbody tr').evaluateAll(rows=>rows.every(r=>r.innerText.includes('#2'))));
+  await page.keyboard.press('Escape');
   await page.locator('[data-committee-decision="2"]').click();
   await selected(2);
   assert.equal(await detail.getByRole('button',{name:'删除记录'}).count(),0);

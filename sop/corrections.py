@@ -62,15 +62,19 @@ def _inputs(db, source):
     return records
 
 
+def _can_correct(origin, decision, actor, admin):
+    owners = {origin["owner"]}
+    if decision:
+        owners.add(decision["owner"])
+    return admin or (bool(actor) and all(owner.casefold() == actor.casefold() for owner in owners))
+
+
 def _load(store, kind, entry, actor, admin):
     if kind not in ("committee", "plan") or not str(entry).isascii() or not str(entry).isdigit() or len(str(entry))>18:
         raise ValidationError("请选择有效的原记录。")
     db = store.db
     source, origin, decision = _original(db, kind, int(entry))
-    owners = {origin["owner"]}
-    if decision:
-        owners.add(decision["owner"])
-    if not admin and (not actor or any(owner.casefold()!=actor.casefold() for owner in owners)):
+    if not _can_correct(origin, decision, actor, admin):
         raise CorrectionDenied("仅原维护人或管理员可以更正这笔记录。")
     day = decision["effective_day"] if decision else origin["recorded_at"][:10]
     inputs = _inputs(db, source)
@@ -106,7 +110,10 @@ def _load(store, kind, entry, actor, admin):
     cells = []
     if kind == "committee":
         for (key, month), a in sorted(amounts.items()):
-            cells.append({"label": a["brand"]+" "+a["model"], "month": month, "model_key":key, "sop":a["sop"]})
+            label = a["brand"] + " " + a["model"]
+            if key.startswith("["):
+                label += " · 单代际（" + json.loads(key)[1] + "）"
+            cells.append({"label":label, "month": month, "model_key":key, "sop":a["sop"]})
     else:
         for (pid, month), sop in sorted(inputs.items()):
             p = products.get(pid)
@@ -121,8 +128,26 @@ def _load(store, kind, entry, actor, admin):
     return preview, source, origin, did, frozen, amounts, inputs, groups, products
 
 
+def _batch_preview(store, entry, actor, admin):
+    if not str(entry).isascii() or not str(entry).isdigit() or len(str(entry)) > 18:
+        raise ValidationError("请选择有效的原记录。")
+    detail = committee.get_decision(store, entry)
+    cells = detail["batch_amounts"]
+    editable = []
+    for did in sorted({row["decision_id"] for row in cells}):
+        _, origin, decision = _original(store.db, "committee", did)
+        if _can_correct(origin, decision, actor, admin):
+            editable.append(did)
+    if not editable:
+        raise CorrectionDenied("仅原维护人或管理员可以更正这次计委记录。")
+    return {"kind": "committee-batch", "id": detail["decision"]["id"], "cells": cells,
+            "editable_ids": editable, "base_revision": store.data_revision()}
+
+
 def preview(store, kind, entry, actor, admin=False):
     with store.lock:
+        if kind == "committee-batch":
+            return _batch_preview(store, entry, actor, admin)
         return _load(store, kind, entry, actor, admin)[0]
 
 
@@ -133,14 +158,18 @@ def _selected(body, preview):
     if action not in ("edit","void") or not isinstance(changes,list) or not 1<=len(changes)<=20000:
         raise ValidationError("请选择需要修改或作废的明细。")
     seen, selected = set(), []
+    identity = {"decision_id", "model_key", "month"} if preview["kind"] == "committee-batch" else set()
+    fields = ({"index","sop"} if action=="edit" else {"index"}) | identity
     for item in changes:
-        if not isinstance(item,dict) or set(item)!=({"index","sop"} if action=="edit" else {"index"}):
+        if not isinstance(item,dict) or set(item)!=fields:
             raise ValidationError("更正明细无效。")
         index = item["index"]
         if type(index) is not int or not 0<=index<len(preview["cells"]) or index in seen:
             raise ValidationError("更正明细重复或不存在。")
         seen.add(index)
         cell = preview["cells"][index]
+        if identity and (type(item["decision_id"]) is not int or any(item[k] != cell[k] for k in identity)):
+            raise ValidationError("原计委记录、车型或月份不一致，请重新核对。")
         if cell.get("identity_conflict"):
             raise ValidationError(f"{cell['label']} 的原编号与当前车型或版本冲突，本批更正未保存。")
         value = quantity(item["sop"], False) if action=="edit" else None
@@ -333,7 +362,7 @@ def _apply(store, data, selected, action, actor, reason):
     return {"ok":True,"count":len(selected),"live_count":live,"correction_id":cid,"identity_skipped":skipped}
 
 
-def edit_committee_cells(store, decision_id, edits, actor, admin, reason):
+def edit_committee_cells(store, decision_id, edits, actor, admin, reason, *, void=False):
     """Resolve frozen model/month pairs after the entry batch has checked its revision."""
     data = _load(store, "committee", decision_id, actor, admin)
     preview_data = data[0]
@@ -342,12 +371,34 @@ def edit_committee_cells(store, decision_id, edits, actor, admin, reason):
         pair = cell["model_key"], cell["month"]
         if pair in edits:
             previous, value = edits[pair]
-            if cell["sop"] != previous or value == previous:
+            if cell["sop"] != previous or (not void and value == previous):
                 raise ValidationError("原决策量已变化或与更正量相同，请核对。")
-            selected.append({**cell, "after": quantity(value, False)})
+            selected.append({**cell, "after": None if void else quantity(value, False)})
     if not selected or len(selected) != len(edits):
         raise ValidationError("未找到需更正的原计委车型和月份。")
-    return _apply(store, data, selected, "edit", actor, reason)
+    return _apply(store, data, selected, "void" if void else "edit", actor, reason)
+
+
+def _save_batch(store, body, actor, admin, reason):
+    preview_data = _batch_preview(store, body.get("id"), actor, admin)
+    selected = _selected(body, preview_data)
+    grouped = {}
+    for cell in selected:
+        did = cell["decision_id"]
+        if did not in preview_data["editable_ids"]:
+            raise CorrectionDenied("仅原维护人或管理员可以更正这笔记录。")
+        if body["action"] == "void" and did != preview_data["id"]:
+            raise ValidationError("只能作废当前选中记录的明细。")
+        if body["action"] == "edit" and cell.get("supplemented"):
+            raise ValidationError("该项已补录，请修改补录记录。")
+        grouped.setdefault(did, {})[cell["model_key"], cell["month"]] = cell["sop"], cell["after"]
+    # Keep every correction on its original decision, inside the same transaction.
+    result = {"ok": True, "count": len(selected), "live_count": 0, "identity_skipped": 0}
+    for did, edits in sorted(grouped.items()):
+        saved = edit_committee_cells(store, did, edits, actor, admin, reason, void=body["action"] == "void")
+        result["live_count"] += saved["live_count"]
+        result["identity_skipped"] += saved["identity_skipped"]
+    return result
 
 
 def save(store, body, actor, admin=False):
@@ -360,9 +411,12 @@ def save(store, body, actor, admin=False):
         db = store.db
         db.execute("BEGIN IMMEDIATE")
         try:
-            data = _load(store,body.get("kind"),body.get("id"),actor,admin)
-            selected = _selected(body,data[0])
-            result = _apply(store, data, selected, body["action"], actor, reason)
+            if body.get("kind") == "committee-batch":
+                result = _save_batch(store, body, actor, admin, reason)
+            else:
+                data = _load(store,body.get("kind"),body.get("id"),actor,admin)
+                selected = _selected(body,data[0])
+                result = _apply(store, data, selected, body["action"], actor, reason)
             db.commit()
             return result
         except Exception:
