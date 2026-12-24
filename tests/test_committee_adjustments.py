@@ -158,6 +158,36 @@ class AdjustmentTest(unittest.TestCase):
         self.assertEqual(current["net"], 1000)
         self.assertEqual(current["steps"][0]["records"][0]["recorded_at"][:10], "2026-10-10")
 
+    def test_weekly_matching_skips_receipts_and_keeps_real_plans(self):
+        self.now = self.now.replace(day=5)
+        original = self.decide(5, 1, M=10000)
+        self.now = datetime(2026, 12, 2, 10, tzinfo=TZ)
+        view = self.store.state()["generation_view"]
+        self.store.save_grid_batch({"owner": "test", "request_id": str(uuid4()),
+            "generation_mode": view["mode"], "generation_rule_signature": view["rule_signature"],
+            "historical_receipt_correction": "2026-12", "changes": [self.edit("M", 12000), self.edit("N", 0)]})
+        later = self.decide(2, 1, period="2026-12", M=12000, N=0)
+        self.now = datetime(2026, 12, 7, tzinfo=TZ)
+        report = self.store.annual_matching("2026")
+        week = next(w for w in report["weeks"] if w["business_date"] == "2026-12-06")
+        self.assertEqual(week["plans"][10], 10000)
+        self.assertEqual(week["confirmed_counts"][10], 1)
+        self.assertEqual(week["decision_ids"][10], [original])
+        self.assertNotIn(str(later), report["decisions"])
+        self.assertEqual(report["rows"][-1]["actuals"][10], 12000)
+        single = self.store.annual_matching("2026", brand="A", model="N 2026款")
+        self.assertIsNone(next(w for w in single["weeks"] if w["business_date"] == "2026-12-06")["plans"][10])
+        self.assertEqual(single["rows"][-1]["actuals"][10], 0)
+
+        # Legacy freezes need receipt evidence from before the meeting was saved.
+        from sop.committee import _receipt_backed_cells
+        detail = self.store.get_committee_decision(later)
+        for plan in detail["plans"]:
+            plan.pop("actual_receipt", None)
+            plan.pop("reason", None)
+        self.assertEqual(_receipt_backed_cells(self.store, detail, detail["decision"]["recorded_at"]),
+                         {("A|M 2026款", self.target), ("A|N 2026款", self.target)})
+
     def test_receipt_correction_is_not_a_backfilled_decision(self):
         self.now = self.now.replace(day=5)
         self.decide(5, 1, M=10000)

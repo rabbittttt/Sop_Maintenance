@@ -1801,7 +1801,7 @@ class SOPStore:
                 confirmed = [value for value, _ in cells if value is not None]
                 plans.append(sum(confirmed) if confirmed else None)
                 confirmed_counts.append(len(confirmed))
-                decision_ids.append(sorted({did for _, did in cells}))
+                decision_ids.append(sorted({did for value, did in cells if value is not None}))
             weeks.append({"business_date": day.isoformat(), "plans": plans,
                           "confirmed_counts": confirmed_counts, "decision_ids": decision_ids})
         return {"year": year, "months": months, "zero_weeks": [d.isoformat() for d in zeros],

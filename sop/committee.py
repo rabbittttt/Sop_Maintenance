@@ -6,7 +6,7 @@ from functools import lru_cache
 
 from . import correction_ledger
 from .order_identity import YEAR
-from .plan_scope import plan_total
+from .plan_scope import effective_products, plan_total
 from .store import ConflictError, TZ, ValidationError, month_add, month_range, stamp, text_field, validate_month
 
 
@@ -288,6 +288,26 @@ def capture(store, request, before, sales, owner, recorded_at, *, operation_id, 
     return {"id": decision_id, **metadata}
 
 
+def _receipt_backed_cells(store, payload, recorded_at):
+    """Find frozen model totals whose effective inputs included historical receipts."""
+    plans = payload["plans"]
+    legacy = [p["month"] for p in plans if "actual_receipt" not in p and p["month"] < recorded_at[:7]]
+    if legacy:
+        from .reconcile_baseline import _restore_legacy_receipts
+        _restore_legacy_receipts(store, plans, min(legacy), max(legacy), recorded_at, None)
+
+    # A corrected plan explicitly clears actual_receipt, even if its old reason survives.
+    receipts = {(p["product_id"], p["month"]) for p in plans if p.get("actual_receipt") is not None
+                or ("actual_receipt" not in p and p.get("reason") == "按实际入库量修正")}
+    if not receipts:
+        return set()
+    index = {(p["product_id"], p["month"]): p for p in plans}
+    groups = _model_groups(payload)
+    months = {month for _, month in receipts}
+    return {(key, month) for key, products in contributors(groups, groups).items() for month in months
+            if any((p["id"], month) in receipts for p in effective_products(products, month, index))}
+
+
 def matching_history(store, products_by_month, cutoffs, catalog=None):
     """Resolve each model/month once per elapsed Sunday, including backfilled dates."""
     if not cutoffs:
@@ -299,10 +319,12 @@ def matching_history(store, products_by_month, cutoffs, catalog=None):
     current = set(catalog.values())
 
     @lru_cache(maxsize=1)
-    def resolve(decision_id):
-        row = store.db.execute("SELECT payload FROM committee_decisions WHERE id=?", (decision_id,)).fetchone()
+    def frozen(decision_id, recorded_at):
+        row = store.db.execute("""SELECT COALESCE(r.payload,d.payload) AS payload
+            FROM committee_decisions d LEFT JOIN revised_decisions r ON r.decision_id=d.id
+            WHERE d.id=?""", (decision_id,)).fetchone()
         payload = json.loads(row["payload"])
-        return model_mapping(_model_groups(payload), catalog)
+        return model_mapping(_model_groups(payload), catalog), _receipt_backed_cells(store, payload, recorded_at)
 
     latest = {month: {} for month in products_by_month}
     history = iter(store.db.execute("""
@@ -318,8 +340,15 @@ def matching_history(store, products_by_month, cutoffs, catalog=None):
     for cutoff in cutoffs:
         while row and row["effective_day"] < cutoff[:10]:
             month, key = row["month"], row["model_key"]
-            if keys.get(month) and key not in current:
-                key = resolve(row["id"]).get(key)
+            # Only past months can be corrected to receipts. Skip such cells before
+            # updating the timeline so an earlier genuine decision remains in force.
+            if keys.get(month) and (key not in current or month < row["recorded_at"][:7]):
+                mapping, receipts = frozen(row["id"], row["recorded_at"])
+                if (key, month) in receipts:
+                    row = next(history, None)
+                    continue
+                if key not in current:
+                    key = mapping.get(key)
             if key in keys.get(month, ()):
                 latest[month][key] = (row["sop"], row["id"])
                 if row["id"] not in meetings:

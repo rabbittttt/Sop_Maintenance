@@ -161,27 +161,41 @@ function matchWeekSources(row) {
   return [...new Set(row.decision_ids.flat())].sort((a,b)=>a-b);
 }
 
-function matchDecisionLabel(id,decisions) {
+function matchMeetings(ids,decisions) {
+  // A meeting can be saved in several batches, with different models in each record.
+  const groups=new Map();
+  for (const id of new Set(ids)) {
+    const item=decisions?.[id];
+    const key=item?.period && item.level ? [item.period,item.level,item.meeting_no??1].join('|') : '#'+id;
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(id);
+  }
+  return [...groups.values()].map(records=>{
+    const id=records.find(id=>decisions?.[id]?.meeting_date) ?? records[0];
+    return {id,records,...matchDecisionLabel(id,decisions,records)};
+  });
+}
+
+function matchDecisionLabel(id,decisions,records) {
   const item=decisions?.[id];
   if (!item) return {label:'计委结论',detail:`计委结论 #${id}`};
   const day=item.meeting_date || item.recorded_at?.slice(0,10);
   const date=day ? day.replaceAll('-','/')+(item.meeting_date?'':' 录入') : '决议日待补';
   const name=committeeLevels[item.level] || '计委';
   const label=`${date} · ${name} 第${item.meeting_no??1}次`;
-  const detail=[label,item.period && item.period+' 期',!item.meeting_date && day && '决议日待补',`#${id}`].filter(Boolean).join(' · ');
+  const detail=[label,item.period && item.period+' 期',!item.meeting_date && day && '决议日待补',records.map(n=>'#'+n).join('、')].filter(Boolean).join(' · ');
   return {label,detail};
 }
 
 function matchDecisionLinks(ids,decisions) {
-  return ids.map(id=>{
-    const {label,detail}=matchDecisionLabel(id,decisions);
+  return matchMeetings(ids,decisions).map(({id,records,label,detail})=>{
     return `<button type="button" class="text-button" data-match-decision="${esc(id)}" title="${esc(detail)}"
-      aria-label="${esc(detail)}">${esc(label)} <span>#${esc(id)}</span></button>`;
+      aria-label="${esc(detail)}">${esc(label)}${records.length===1?` <span>#${esc(id)}</span>`:''}</button>`;
   }).join('') || '—';
 }
 
 function matchDecisionText(ids,decisions) {
-  return ids.map(id=>matchDecisionLabel(id,decisions).detail).join('、');
+  return matchMeetings(ids,decisions).map(meeting=>meeting.detail).join('、');
 }
 
 function matchWeekTable(report) {
@@ -225,8 +239,8 @@ async function readMatchingYear(scope, request) {
     if (error.status !== 400 || error.data?.error !== '月份格式必须为 YYYY-MM。') throw error;
     const isCurrent = ()=>request === activeRequest && page === 'matching';
     if (!isCurrent()) return;
-    const {legacyMatching} = await import('./matching-legacy.mjs?v=receipt-weights-1');
-    return legacyMatching(scope,state,{api,yearMonths,modelGroupKey,productApplies,compareBrands,isCurrent});
+    const {legacyMatching} = await import('./matching-legacy.mjs?v=committee-plans-1');
+    return legacyMatching(scope,state,{api,yearMonths,modelGroupKey,isModelPlan,productApplies,compareBrands,isCurrent});
   }
   // Older annual responses only carry IDs. Read their meeting list once for the whole report.
   if (!report.decisions && report.weeks.some(week=>week.decision_ids.some(ids=>ids.length))) {

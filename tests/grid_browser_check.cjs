@@ -77,6 +77,11 @@ function matchingFixture(params) {
   const model_counts=months.map(()=>rows.filter(r=>r.kind==='model').length);
   weeks[0].confirmed_counts=[1,model_counts[1],...Array(10).fill(0)];
   weeks[1].decision_ids[1]=[7,8];
+  decisions[9]={...decisions[7]};
+  decisions[10]={...decisions[7]};
+  decisions[11]={...decisions[7],meeting_no:3};
+  weeks[2].decision_ids[0]=[7,9,10];
+  weeks[2].decision_ids[1]=[10,11];
   return {year,months,rows,zero_weeks,weeks,decisions,model_counts};
 }
 
@@ -817,6 +822,13 @@ async function checkAnnualMatching(page) {
     assert.match(await firstWeek.locator('.match-partial').getAttribute('title'),/已确认 1\/2 个车型/);
     assert.equal(await firstWeek.locator('.match-sum').innerText(),'200');
     assert.equal(await secondWeek.locator('[data-match-decision]').count(),2);
+    const grouped=weeks.locator('tbody tr').nth(2);
+    assert.equal(await grouped.locator('[data-match-decision]').count(),2);
+    const combined=grouped.locator('[data-match-decision="7"]');
+    assert.equal(await combined.innerText(),label);
+    assert.ok((await combined.getAttribute('title')).includes('#7、#9、#10'));
+    assert.equal((await grouped.locator('td').first().getAttribute('title')).split(label).length,2);
+    assert.equal(await grouped.locator('.match-sum').innerText(),'200');
     const fallback=secondWeek.locator('[data-match-decision="8"]');
     assert.match(await fallback.innerText(),/2025\/10\/08 录入 · 三级计委 第1次/);
     assert.match(await fallback.getAttribute('title'),/决议日待补/);
@@ -845,6 +857,9 @@ async function checkAnnualMatching(page) {
       const csv=await download('[data-action="export-match-year"]');
       assert.match(csv,/享界合计[\s\S]+WEEK[\s\S]+2025\/09\/29","100","100".*"200".*2025\/09\/30 · 二级计委 第2次/);
       assert.ok(csv.includes('2026/12/28'));
+      const groupedLine=csv.split('\n').find(line=>line.includes('2025/10/13'));
+      assert.equal(groupedLine.split(label).length,2);
+      assert.ok(groupedLine.includes('#7、#9、#10'));
       assert.ok(csv.includes('年度匹配率（按实际入库量加权）'));
       assert.equal(csv.split('"90.3%"').length-1,5);
     }
@@ -1219,8 +1234,13 @@ async function checkLegacyMatching(page,state) {
   });
   await page.route(origin+'/api/committee-decisions',route=>{
     reads++;
-    return route.fulfill({json:{items:[decision]}});
+    return route.fulfill({json:{items:[decision,{...decision,id:12,period:'2026-04',meeting_date:'2026-04-09',
+      recorded_at:'2026-04-10T12:00:00+08:00'}]}});
   });
+  await page.route(origin+'/api/committee-decisions/12',route=>route.fulfill({json:{
+    products:[{id:'x',brand,model}],plans:[{product_id:'x',month,sop:900,actual_receipt:900}],
+    amounts:[{month,model_key,brand,model,sop:900}]
+  }}));
   await page.route(origin+'/api/committee-decisions/7',route=>route.fulfill({json:{
     decision,amounts:[month,'2026-02','2026-03'].map(month=>({month,model_key,brand,model,sop:100}))
   }}));
@@ -1238,6 +1258,9 @@ async function checkLegacyMatching(page,state) {
   await page.locator('[data-match-metric="weeks"]').click();
   assert.equal(await page.locator('.match-weeks tbody tr').first().locator('td').first().innerText(),'100');
   assert.equal(await page.locator('.match-weeks tbody .match-second').last().innerText(),'2026/12/28');
+  const afterReceipt=page.locator('.match-weeks tbody tr').filter({hasText:'2026/04/13'});
+  assert.equal(await afterReceipt.locator('td').first().innerText(),'100');
+  assert.equal(await afterReceipt.locator('[data-match-decision="12"]').count(),0);
   assert.match(await page.locator('.match-weeks [data-match-decision]').first().innerText(),/2025\/10\/05 · 二级计委/);
   await page.locator('[data-match-metric="scores"]').click();
   const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');

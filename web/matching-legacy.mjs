@@ -54,6 +54,31 @@ function addMonth(row, month, keys, amounts, history, zero, current) {
   row.statuses.push(status);
 }
 
+function receiptCells(products=[],plans=[],{modelGroupKey,isModelPlan}) {
+  const marked=plans.filter(p=>p.actual_receipt!=null || (!('actual_receipt' in p) && p.reason==='按实际入库量修正'));
+  const receipts=new Set();
+  if (!marked.length) return receipts;
+  const byId=new Map(products.map(p=>[p.id,p]));
+  const totals=new Set();
+  for (const plan of plans) {
+    const product=byId.get(plan.product_id);
+    if (product && isModelPlan(product) && plan.sop!=null) totals.add(modelGroupKey(product)+'|'+plan.month);
+  }
+  for (const plan of marked) {
+    const product=byId.get(plan.product_id);
+    if (!product) continue;
+    const key=modelGroupKey(product)+'|'+plan.month;
+    if (!isModelPlan(product) && totals.has(key)) continue;
+    receipts.add(key);
+    for (const parent of products) {
+      if (!parent.summary_member_product_ids?.includes(product.id)) continue;
+      const summary=modelGroupKey(parent)+'|'+plan.month;
+      if (!totals.has(summary)) receipts.add(summary);
+    }
+  }
+  return receipts;
+}
+
 export async function legacyMatching({year,brand,model}, state, helpers) {
   const {api,yearMonths,modelGroupKey,productApplies,compareBrands,isCurrent} = helpers;
   const months = yearMonths(year);
@@ -95,12 +120,13 @@ export async function legacyMatching({year,brand,model}, state, helpers) {
     if (!isCurrent()) return;
     const batch = decisions.slice(i,i+3);
     const details = await Promise.all(batch.map(d=>api('/api/committee-decisions/'+encodeURIComponent(d.id))));
-    details.forEach(({amounts,products},j)=>{
+    details.forEach(({amounts,products,plans},j)=>{
       const decision = batch[j];
+      const receipts = receiptCells(products,plans,helpers);
       report.decisions[decision.id] = decision;
       for (const amount of amounts) {
         const period = periods[months.indexOf(amount.month)];
-        if (!period || !period.products.length) continue;
+        if (!period || !period.products.length || receipts.has(amount.model_key+'|'+amount.month)) continue;
         let key = amount.model_key;
         if (!period.products.some(p=>modelGroupKey(p)===key)) {
           // Renames retain the frozen product IDs.
@@ -129,7 +155,7 @@ export async function legacyMatching({year,brand,model}, state, helpers) {
       const confirmed = values.filter(v=>v.sop!=null);
       row.confirmed_counts.push(confirmed.length);
       row.plans.push(confirmed.length ? confirmed.reduce((sum,v)=>sum+v.sop,0) : null);
-      row.decision_ids.push([...new Set(values.map(v=>v.id))].sort((a,b)=>a-b));
+      row.decision_ids.push([...new Set(confirmed.map(v=>v.id))].sort((a,b)=>a-b));
     }
     for (const row of rows) {
       const selected = products.filter(p=>(!row.brand || p.brand===row.brand) && (!row.model || p.model===row.model));
