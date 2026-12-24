@@ -11,6 +11,7 @@ from openpyxl import load_workbook
 
 from sop.committee import _model_key
 from sop.reconcile import Reconciliation, _saved_report
+from sop.reconcile_baseline import capture_baseline
 from sop.reconcile_committee import _frozen_values
 from sop.reconcile_export import summary_bytes, workbook_bytes
 from sop.store import SOPStore, TZ
@@ -64,6 +65,19 @@ class CommitteeReconciliationTest(unittest.TestCase):
 
     def model_group(self, groups, model="M"):
         return next(g for g in groups if g["period"] == self.period and g["model"] == f"A {model} 2026款")
+
+    def test_result_order_keeps_sop_brand_order_and_members_below_their_parent(self):
+        sales = {"products":[
+            {"id":"x", "brand":"享界", "model":"S9", "version":"Pro"},
+            {"id":"g", "brand":"智界", "model":"R7", "plan_level":"model", "summary_generation":"R7",
+             "summary_member_product_ids":["new", "old"]},
+            {"id":"s", "brand":"智界", "model":"S7", "version":"Pro"}],
+            "generation_members":{"products":[
+                {"id":"new", "brand":"智界", "model":"R7 2027款", "version":"Max", "parent_generation":"R7"},
+                {"id":"old", "brand":"智界", "model":"R7 2026款", "version":"Max", "parent_generation":"R7"}]}}
+        targets = capture_baseline(self.store, self.period, self.period, sales=sales)["targets"]
+        self.assertEqual([t["label"] for t in targets if t["level"] != "version"],
+                         ["智界 R7 · 汇总", "智界 R7 2027款", "智界 R7 2026款", "智界 S7", "享界 S9"])
 
     def test_version_redistribution_has_no_change_alert_even_in_saved_reports(self):
         self.edit(a=60, b=40, c=20)
@@ -258,8 +272,10 @@ class CommitteeReconciliationTest(unittest.TestCase):
         self.assertEqual([row[headers.index("计划量改动（" + name + "）")] for name in
                           ("两个月前一级计委","上月一级计委","本月最近一次计委")], [None,None,-4])
         matrix = {row[0]:row for row in rows}
-        for pid in ("a", "b", "c"):
-            self.assertIsNone(matrix[labels[pid]][headers.index("计划量改动（本月最近一次计委）")])
+        self.assertEqual(list(matrix), [model, "A N 2026款"])
+        self.assertFalse(any(row[1] in (labels["a"],labels["b"],labels["c"]) for row in book["异常"].values))
+        self.assertIn(labels["a"], [row[1] for row in book["资料明细"].values])
+        self.assertNotIn(labels["a"], summary_bytes(detail).decode("utf-8-sig"))
         self.assertEqual(matrix["A N 2026款"][headers.index("计划量改动（本月最近一次计委）")], 0)
         header, *rows = list(book["计委对照"].values)
         self.assertEqual({r[0] for r in rows}, {model, "A N 2026款"})

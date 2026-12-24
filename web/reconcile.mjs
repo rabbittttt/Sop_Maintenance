@@ -261,13 +261,19 @@ export function createReconcilePage({
       '点击右上角「资料导入」，可导入 Excel、消息、截图或旧版备份；识别出的记录先进入待确认。')};
   }
 
-  function versionTargets() {
-    return new Set(detail.targets.filter(t => t.level === 'version').map(t => t.id));
+  function modelScope() {
+    const versions = new Set(), order = new Map();
+    for (const target of detail.targets) {
+      if (target.level === 'version') versions.add(target.id);
+      else order.set(target.id, order.size);
+    }
+    const rank = row => order.get(row.target_id) ?? order.size;
+    return {isModel: row => !versions.has(row.target_id), compare: (a, b) => rank(a) - rank(b)};
   }
 
   function firstIssueView({matches, records}) {
     if (!detail.result.issues.length) return '';
-    const versions = versionTargets();
+    const {isModel} = modelScope();
     const groups = new Map(detail.result.groups.map(group => [group.key, group]));
     const evidence = new Map([...records, ...(detail.baseline_records || []).filter(matches)]
       .map(record => [record.id, record]));
@@ -276,12 +282,10 @@ export function createReconcilePage({
       const id = issue.record_ids?.find(key => evidence.has(key));
       if (group ? !matches(group) : selectedBrand && !id) continue;
       const record = evidence.get(id);
-      const version = versions.has(group?.target_id ?? record?.target_id);
+      if ((group || record) && !isModel(group || record)) continue;
       const issueView = issueViewFor(issue);
-      if (version && issueView === 'change') continue;
       if (issueView) return issueView;
       const metric = record?.metric;
-      if (version && metric === 'sop_plan') return 'supply';
       if (legacyStockFields.includes(metric) && detail.formulas?.expected_closing) return 'supply';
       return Object.keys(resultViews).find(key => resultViews[key].metrics.includes(metric)) || 'change';
     }
@@ -339,7 +343,7 @@ export function createReconcilePage({
     return {filters, content:actions + body};
   }
 
-  function groupsTable(evidence, matchesResult, versions) {
+  function groupsTable(evidence, matchesResult, compare) {
     const formulas = detail.formulas || {};
     const changes = resultFilter === 'change', supply = resultFilter === 'supply';
     const showDifficulty = resultFilter === 'difficulty';
@@ -407,7 +411,7 @@ export function createReconcilePage({
         extra.some(key => group.calculated?.[key] != null)));
     const entries = [...unmatched, ...groups.filter(group => !onlyIssues || byGroup.has(group.key))
       .map(group => ({group, issues:byGroup.get(group.key) || []}))];
-    if (onlyIssues) entries.sort((a,b) => Number(b.issues.some(priority)) - Number(a.issues.some(priority)));
+    entries.sort((a, b) => compare(a.group, b.group));
     const byTarget = new Map((detail?.targets || []).map(target => [target.id, target.label]));
     const sourceNamesById = new Map(detail.sources.map(source => [source.id, source.name]));
     function gapNote(group) {
@@ -548,7 +552,7 @@ export function createReconcilePage({
     const chips = issues => issues.map(issue => action('issue', issue.title,
       {id:issue.id, title:issue.detail, cls:'rec-chip ' + severity(issue)})).join('');
     // Live warnings can include future months. Keep them outside the frozen comparison columns.
-    const liveGroups = liveByGroup.size ? detail.result.groups.filter(g => liveByGroup.has(g.key) && matchesScope(g)) : [];
+    const liveGroups = liveByGroup.size ? detail.result.groups.filter(g => liveByGroup.has(g.key) && matchesScope(g)).sort(compare) : [];
     const liveList = liveGroups.length ? '<details class="rec-basis"' + (entries.length ? '' : ' open') +
       '><summary><span class="rec-basis-label">取数时预测异常</span><span>' +
       liveGroups.reduce((n, g) => n + liveByGroup.get(g.key).length, 0) + ' 项</span></summary><dl>' +
@@ -656,9 +660,7 @@ export function createReconcilePage({
       const indexes = periods.map(period => block.cells.get(period));
       const hasIssues = indexes.some(index => index !== undefined && matched[index].issues.length);
       const hasProgress = showDifficulty && indexes.some(index => index !== undefined && matched[index].group.plan_difficulty);
-      const versionForecast = resultFilter === 'forecast' && indexes.some(i => versions.has(matched[i]?.group.target_id));
       let rows = defs.filter(def => (!def.progress || hasProgress) &&
-        !(versionForecast && ['demand_plan','official_forecast_bias'].includes(def.key)) &&
         (def.formula || showEmpty || indexes.some(index => index !== undefined && filled(def, matched[index].group))));
       if (!rows.length) rows = defs.slice(0, 1);
       for (const row of rows) visibleMetrics.add(row);
@@ -721,9 +723,9 @@ export function createReconcilePage({
       '</table></div>' + pager(blocks.length) : '') + orphanList;
   }
 
-  function coveredMonths(issueRecords) {
+  function coveredMonths(issueRecords, isModel = modelScope().isModel) {
     if (comparesLocks()) {
-      const months = new Set([...detail.result.groups, ...issueRecords].filter(inPeriod).map(r => r.period));
+      const months = new Set([...detail.result.groups, ...issueRecords].filter(r => isModel(r) && inPeriod(r)).map(r => r.period));
       if (selectedReport === 'workspace') months.add(comparisonMonth());
       return [...months].sort().reverse();
     }
@@ -742,11 +744,10 @@ export function createReconcilePage({
       if (!evidence.has(record.id)) evidence.set(record.id, []);
       evidence.get(record.id).push(record);
     }
-    const months = coveredMonths(issueRecords);
+    const {isModel, compare} = modelScope();
+    const months = coveredMonths(issueRecords, isModel);
     if (resultMonth && !months.includes(resultMonth)) resultMonth = '';
-    const versions = versionTargets();
-    const modelOnly = resultFilter === 'change';
-    const matchesResult = row => matches(row) && !(modelOnly && versions.has(row.target_id));
+    const matchesResult = row => isModel(row) && matches(row);
     const targetIds = new Set([...detail.result.groups, ...issueRecords].filter(row => matchesResult(row) && inPeriod(row)).map(row => row.target_id));
     if (resultTarget && !targetIds.has(resultTarget)) resultTarget = '';
     const targets = (detail?.targets || []).filter(target => targetIds.has(target.id));
@@ -754,7 +755,7 @@ export function createReconcilePage({
       Object.entries(resultViews).map(([key, item]) => '<button type="button" data-rec="result-filter" data-id="' + key +
         '" aria-pressed="' + (resultFilter === key) + '">' + item.label + '</button>').join('') + '</div>';
     const picker = '<label class="field inline-field">车型<select data-rec-change="result-target">' +
-      option('', modelOnly ? '全部车型' : '全部车型及版本', resultTarget) +
+      option('', '全部车型', resultTarget) +
       targets.map(target => option(target.id, target.label, resultTarget)).join('') +
       '</select></label>';
     const monthPicker = '<label class="field inline-field">覆盖月份<select data-rec-change="result-month">' +
@@ -768,7 +769,7 @@ export function createReconcilePage({
     const options = '<div class="rec-row rec-filter rec-result-options">' + toggles +
       '<div class="rec-filter-checks">' + check('only-issues', onlyIssues, '仅看异常') + categories +
       check('show-empty', showEmpty, '显示空指标') + '</div></div>';
-    return {filters:monthPicker + picker, content:options + groupsTable(evidence, matchesResult, versions)};
+    return {filters:monthPicker + picker, content:options + groupsTable(evidence, matchesResult, compare)};
   }
 
   function workflow(activeView, {records, sources}) {

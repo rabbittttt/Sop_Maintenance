@@ -6,6 +6,8 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from .reconcile_engine import model_results
+
 
 STATUS_LABELS = {"pending": "待确认", "confirmed": "已确认", "excluded": "已排除"}
 MONTH_END_STATUS = {"pending": "待补数", "final": "已定稿"}
@@ -88,10 +90,11 @@ def _slice_rows(groups, metrics):
 def workbook_bytes(detail):
     workbook = Workbook()
     workbook.remove(workbook.active)
-    result, metrics = detail["result"], detail["metrics"]
+    model_groups, issues = model_results(detail)
+    metrics = detail["metrics"]
     sources = {item["id"]: item["name"] for item in detail["sources"]}
     targets = {item["id"]: item["label"] for item in detail["targets"]}
-    groups = {item["key"]: item for item in result["groups"]}
+    groups = {item["key"]: item for item in model_groups}
     records = {item["id"]: item for item in detail["records"]}
     sources["baseline"] = "SOP基准"
     monthly = detail["id"] == "workspace" or bool(detail.get("week_of") or detail.get("month_of") or detail.get("manual_id"))
@@ -125,7 +128,7 @@ def workbook_bytes(detail):
            ((issue["title"], groups.get(issue["group_key"], {}).get("model"), groups.get(issue["group_key"], {}).get("period"),
              issue["detail"], "；".join(f"{sources.get(records[rid]['source_id'], '')} / {records[rid]['source_ref']}"
                                      for rid in issue["record_ids"] if rid in records), "；".join(issue["record_ids"]))
-            for issue in result["issues"]), [34, 34, 16, 52, 56, 46])
+            for issue in issues), [34, 34, 16, 52, 56, 46])
     _table(workbook, "资料明细", ["状态", "车型", "原文车型", "原文版本", "期间", "粒度", "指标", "数量", "库区", "批次",
                                "范围", "来源", "来源位置", "原文", "记录编号", *(["资料日期"] if has_slices else [])],
            ((STATUS_LABELS[row["status"]], targets.get(row["target_id"]), row["model"], row.get("variant"),
@@ -174,8 +177,8 @@ def workbook_bytes(detail):
 
 
 def summary_bytes(detail):
-    result = detail["result"]
-    groups = {group["key"]: group for group in result["groups"]}
+    model_groups, issues = model_results(detail)
+    groups = {group["key"]: group for group in model_groups}
     records = {record["id"]: record for record in detail["records"]}
     sources = {source["id"]: source["name"] for source in detail["sources"]}
     sources["baseline"] = "SOP基准"
@@ -184,7 +187,7 @@ def summary_bytes(detail):
              else f"期间 {detail['start_month']} 至 {detail['end_month']}")
     lines = [detail["name"], scope,
              f"SOP基准 {detail['baseline_at']}（版本 {detail['baseline_version']}） · 记录修订 {detail['revision']}",
-             f"待确认 {result['stats']['pending_records']} 条 · 异常 {len(result['issues'])} 项", ""]
+             f"待确认 {detail['result']['stats']['pending_records']} 条 · 异常 {len(issues)} 项", ""]
     if detail.get("month_of"):
         status = MONTH_END_STATUS[detail["status"]]
         if detail.get("finalized_at"):
@@ -192,7 +195,7 @@ def summary_bytes(detail):
         lines.insert(2, "月末对账状态 " + status)
     if detail.get("alert_thresholds"):
         lines.insert(-1, "重大偏差预警口径　" + _threshold_text(detail["alert_thresholds"]))
-    for issue in result["issues"]:
+    for issue in issues:
         group = groups.get(issue["group_key"], {})
         lines.append(" · ".join(filter(None, (group.get("model"), group.get("period"), issue["title"], issue["detail"]))))
         for record_id in issue["record_ids"]:

@@ -34,6 +34,28 @@ STATUSES = ("pending", "confirmed", "excluded")
 MAX_SAFE_INTEGER = 2**53 - 1
 
 
+def model_results(detail):
+    """Project saved or live evidence onto SOP model rows without adding trims to totals."""
+    result = detail["result"]
+    targets = detail["targets"]
+    versions = {t["id"] for t in targets if t.get("level") == "version"}
+    order = {t["id"]: index for index, t in enumerate(targets)}
+    groups = [g for g in result["groups"] if g["target_id"] not in versions]
+    groups.sort(key=lambda g: order.get(g["target_id"], len(order)))
+    positions = {g["key"]: i for i, g in enumerate(groups)}
+    trim_records = {r["id"] for r in detail["records"] if r.get("target_id") in versions}
+
+    def visible(issue):
+        if issue.get("group_key"):
+            return issue["group_key"] in positions
+        ids = issue.get("record_ids")
+        return not ids or not trim_records.issuperset(ids)
+
+    issues = [issue for issue in result["issues"] if visible(issue)]
+    issues.sort(key=lambda issue: positions.get(issue.get("group_key"), len(groups)))
+    return groups, issues
+
+
 def _text(value):
     return value.strip() if isinstance(value, str) else ""
 

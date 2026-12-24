@@ -289,6 +289,7 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                 amount = confirmed_quantity(receipt) if receipt else row.get("actual_receipt")
                 add(target, month, "inbound_actual", amount, f"已确认实际入库量 / {target['label']} / {month}")
                 add_lock(target, month, version_locks[product["id"], month])
-    targets.sort(key=lambda t: (brand_order_key(t["brand"]), t["level"] == "version", t["label"], t["id"]))
+    # Keep the SOP catalog's model order, including members directly below each summary.
+    targets.sort(key=lambda t: (brand_order_key(t["brand"]), t["level"] == "version"))
     return {"captured_at": captured, "targets": targets, "records": records,
             **({"lock_updated_at": updated} if lock_progress else {})}

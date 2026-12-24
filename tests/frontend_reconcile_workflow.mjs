@@ -160,12 +160,24 @@ await change('only-issues', true);
 assert.match(markup, /计划值冲突/);
 assert.doesNotMatch(markup, / · Pro|版本计划量改动较大/);
 await change('only-issues', false);
-await click('result-filter','supply');
-await change('result-target','trim');
-assert.match(markup, /value="trim" selected>智界 R7 2027款 · Pro/);
-await click('result-filter','change');
-assert.match(markup, /<option value="" selected>全部车型<\/option>/);
-assert.doesNotMatch(markup, / · Pro|版本计划量改动较大/);
+const later = {...detail.result.groups[0], target_id:'other', key:'other-nov'};
+detail.result.groups.unshift(later);
+detail.result.issues.push({id:'other-alert',type:'plan_change_large',group_key:'other-nov',title:'车型改动预警',record_ids:[]});
+for (const id of ['difficulty','forecast','supply','change']) {
+  await click('result-filter',id);
+  await change('result-target','trim');
+  assert.match(markup, /<option value="" selected>全部车型<\/option>/);
+  assert.doesNotMatch(markup, / · Pro|版本计划量改动较大|value="trim"/);
+  const rowLabels = () => [...markup.matchAll(/scope="rowgroup"[^>]*class="rec-col-model">([^<]+)/g)].map(m => m[1]);
+  assert.deepEqual(rowLabels(), ['智界 R7 2027款','另一车型'], id);
+  if (id === 'change') {
+    await change('only-issues',true);
+    assert.deepEqual(rowLabels(), ['智界 R7 2027款','另一车型'], 'Risk priority must not reorder models.');
+    await change('only-issues',false);
+  }
+}
+detail.result.groups.shift();
+detail.result.issues.pop();
 detail.targets.pop();
 detail.result.groups.pop();
 detail.result.issues.pop();
@@ -228,7 +240,7 @@ await change('result-month','');
 await change('result-target','orphan-model');
 const corrected = detail.baseline_records.shift();
 await page.load();
-assert.match(markup, /<option value="" selected>全部车型及版本/, 'Refreshing after the selected vehicle loses its last row clears the stale filter.');
+assert.match(markup, /<option value="" selected>全部车型<\/option>/, 'Refreshing after the selected vehicle loses its last row clears the stale filter.');
 assert.match(markup, /库存缺项/);
 detail.baseline_records.unshift(corrected);
 await page.load();

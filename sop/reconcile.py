@@ -20,7 +20,7 @@ from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
 from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts, forecast_gap, saved_alerts
 from .reconcile_baseline import capture_baseline
 from .reconcile_committee import add_plan_changes
-from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, MAX_SAFE_INTEGER, METRICS, reconcile, validate_record
+from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, MAX_SAFE_INTEGER, METRICS, model_results, reconcile, validate_record
 from .reconcile_forecast import frozen_forecasts, isolate_receipt_corrections, month_openings, opening_for
 from .reconcile_observations import ObservationHistory, VERSIONED_METRICS
 from .reconcile_weekly import live_baseline, record_months, seed_workspace
@@ -362,11 +362,11 @@ class Reconciliation:
             report = self.weekly("latest")
             if not report:
                 return None
-            result = report["result"]
-            issues = [issue for issue in result["issues"] if issue.get("type") != maintenance.ISSUE_TYPE]
+            model_groups, issues = model_results(report)
+            issues = [issue for issue in issues if issue.get("type") != maintenance.ISSUE_TYPE]
             issues = maintenance.issues(current) + issues
             keys = {i.get("group_key") for i in issues}
-            groups = [{k:g.get(k) for k in ("key", "model", "period")} for g in result["groups"] if g["key"] in keys]
+            groups = [{k:g.get(k) for k in ("key", "model", "period")} for g in model_groups if g["key"] in keys]
             items = [{k:i[k] for k in ("type","category","title","severity","detail","group_key") if k in i}
                      for i in issues]
             self._home_report = {"week_of": report["week_of"], "months": report["months"],
