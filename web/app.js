@@ -732,11 +732,11 @@ function indexData() {
   ]));
 }
 let loadSequence=0;
-async function load(render = true) {
+async function load(render = true, canApply = null) {
   if(gridDraft||entryEditing)throw new Error('请先保存或取消表内修改，再刷新数据');
   const ticket=++loadSequence;
   const freshState=await api('/api/state');
-  if(ticket!==loadSequence)return;
+  if(ticket!==loadSequence||(canApply&&!canApply()))return;
   if (!Array.isArray(freshState?.products)) throw new Error('未能读取车型数据，请刷新重试。');
   if(gridDraft||entryEditing)throw new Error('请先保存或取消表内修改，再刷新数据');
   await applyState(freshState,render);
@@ -1780,27 +1780,44 @@ async function handleAction(action,el) {
   }
 }
 const dashboardFrame=globalThis.window?.frameElement;
-let statusPollBusy=false;
+let statusPoll=null;
 function canPollDataStatus(){
   if(!state||document.hidden||dashboardFrame?.hidden||generationSwitchPending||gridDraft||entryEditing)return false;
+  if(page==='reconcile'&&$('#app [data-rec-select]:checked'))return false;
   if(!$('#edit-dialog').open)return true;
   const reminder=activeWeeklyReminder();
   return !!reminder&&reminder.getAttribute('aria-busy')!=='true';
 }
-async function pollDataStatus() {
-  if(statusPollBusy||!canPollDataStatus())return;
+function sharedDataChanged(sync) {
+  const before=state.view_revisions,after=sync.view_revisions;
+  if(sync.now&&state.now&&sync.now.slice(0,10)!==state.now.slice(0,10))return true;
+  if(!before||!after)return false;
+  return before.sales!==after.sales ||
+    (page==='history'&&before.snapshots!==after.snapshots) ||
+    (page==='reconcile'&&(before.reconcile!==after.reconcile||before.snapshots!==after.snapshots));
+}
+async function pollDataStatus({beforeRender=false}={}) {
+  if(statusPoll?.page===page||!canPollDataStatus())return;
   if(page==='operation-log')return pollOperationLog();
-  statusPollBusy=true;
+  const poll=statusPoll={page};
+  const stillCurrent=()=>statusPoll===poll&&poll.page===page&&canPollDataStatus();
   try {
     const sync=await api('/api/status');
-    if(!canPollDataStatus())return;
+    if(!stillCurrent())return;
     const view=sync.generation_view;
     if(view?.error) {
       state.generation_view=view;
       showGenerationError(view.error,'rules');
       return;
     }
-    const reload=generationViewError||generationStatusChanged(view)||sync.demand_revision!==state.demand_revision||sync.data_revision!==state.data_revision||JSON.stringify(sync.source_refresh||{})!==JSON.stringify(state.source_refresh||{});
+    const reload=generationViewError||generationStatusChanged(view)||sharedDataChanged(sync)||
+      sync.demand_revision!==state.demand_revision||sync.data_revision!==state.data_revision||
+      JSON.stringify(sync.source_refresh||{})!==JSON.stringify(state.source_refresh||{});
+    if(beforeRender){
+      if(reload)await load(false,stillCurrent);
+      else if(sync.weekly_maintenance)state.weekly_maintenance=sync.weekly_maintenance;
+      return;
+    }
     if(!reload&&sync.weekly_maintenance&&JSON.stringify(sync.weekly_maintenance)!==JSON.stringify(state.weekly_maintenance)){
       state.weekly_maintenance=sync.weekly_maintenance;
       if(page==='planning'){
@@ -1811,11 +1828,12 @@ async function pollDataStatus() {
     }
     if(reload) {
       const scrolls=$$('.table-scroll').map(el=>({left:el.scrollLeft,top:el.scrollTop}));
-      await load();$$('.table-scroll').forEach((el,i)=>{if(scrolls[i]){el.scrollLeft=scrolls[i].left;el.scrollTop=scrolls[i].top;}});
+      await load(true,stillCurrent);
+      if(stillCurrent())$$('.table-scroll').forEach((el,i)=>{if(scrolls[i]){el.scrollLeft=scrolls[i].left;el.scrollTop=scrolls[i].top;}});
     } else if (page === 'planning' && sync.weekly_maintenance) syncWeeklyReminder(sync.now??state.now);
-    else if (page === 'reconcile') await reconcilePage?.pollDraft(canPollDataStatus);
+    else if (page === 'reconcile') await reconcilePage?.pollDraft(stillCurrent);
   } catch { /* Manual refresh reports connection errors; the next poll retries. */ }
-  finally { statusPollBusy=false; }
+  finally { if(statusPoll===poll)statusPoll=null; }
 }
 document.addEventListener('click',async e=>{
   const el=e.target.closest('button');if(!el)return;
@@ -1844,6 +1862,11 @@ document.addEventListener('click',async e=>{
       if(productScopeControl)productScopeControl.close();
       if(page==='planning'&&previousPage!=='planning'&&!brandIncluded(brand,showWenjie,showShangjie))setOptionalBrandVisibility(brand,true);
       if(page==='option-split'){optionRequestId++;optionMix=null;optionMixError='';optionSearch='';}
+      // These tabs combine shared plan/receipt indexes with a fresh tab-specific response.
+      if(previousPage!==page&&['option-split','matching'].includes(page)){
+        await pollDataStatus({beforeRender:true});
+        if(page!==el.dataset.page)return;
+      }
       await renderPage({showResults:page==='reconcile'});
       if(page==='planning'&&previousPage!=='planning')void pollDataStatus();
       return;

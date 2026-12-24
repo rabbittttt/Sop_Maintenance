@@ -299,14 +299,19 @@ class Reconciliation:
             now, friday = stamp(clock), current["friday"]
             correction = self.store.db.execute("SELECT MAX(id) FROM plan_corrections").fetchone()[0]
             deletion = self.store.db.execute("SELECT MAX(id) FROM committee_deletions").fetchone()[0]
-            check = (current, correction, deletion)
+            # A meeting date can change the selected baseline without changing quantities
+            # or the brand's weekly sign-off. Only track edits since this Friday's cutoff.
+            meeting_date = self.db.execute("""SELECT MAX(id) FROM committee_meeting_dates
+                WHERE recorded_at >= ?""", (stamp(maintenance.boundaries(clock)[1]),)).fetchone()[0]
+            check = (current, correction, deletion, meeting_date)
             if getattr(self, "_checked_week", None) == check:
                 return
             existing = self.db.execute("SELECT created_at,payload FROM reconcile_weekly_results WHERE week_of=?",
                                        (friday,)).fetchone()
             prior = json.loads(existing["payload"]) if existing else {}
             if (prior.get("weekly_maintenance") == current and prior.get("plan_correction") == correction
-                    and prior.get("committee_deletion") == deletion):
+                    and prior.get("committee_deletion") == deletion
+                    and prior.get("meeting_date_revision") == meeting_date):
                 self._checked_week = check
                 return
             detail = self.detail("workspace", include_baseline=True, first_month=friday[:7])
@@ -315,6 +320,7 @@ class Reconciliation:
             result["issues"][:0] = maintenance.issues(current)
             result["stats"]["issue_count"] = len(result["issues"])
             frozen = {**detail, "plan_correction": correction, "committee_deletion": deletion,
+                      "meeting_date_revision": meeting_date,
                       "id": friday, "week_of": friday, "created_at": now,
                       "name": friday + " 周对账", "weekly_maintenance": current,
                       "sources": [s for s in detail["sources"] if s["id"] in sources]}
@@ -328,6 +334,7 @@ class Reconciliation:
                     (friday, now, _encode(frozen["months"]), _encode(frozen)))
 
             self._checked_week = check
+            self._home_key = None
 
     def weekly_home(self):
         """Publish only the panel fields. A past week's outstanding reminders stay in its archive."""

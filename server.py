@@ -102,6 +102,24 @@ def open_workbench(url):
     print(f"未能自动打开浏览器，请手动访问：{url}", flush=True)
 
 
+def view_revisions(store):
+    """Read-only refresh signals, separate from the optimistic checks on plan edits."""
+    with store.lock:
+        sales, snapshots = store.db.execute("""
+            SELECT (SELECT COALESCE(MAX(id),0) FROM sales_versions),
+                   (SELECT COALESCE(MAX(id),0) FROM snapshots)
+        """).fetchone()
+        # Reconciliation can be initialized lazily. Reading status must not create its tables.
+        reconcile = (0, 0, 0)
+        if store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_audit'").fetchone():
+            reconcile = tuple(store.db.execute("""
+                SELECT (SELECT COALESCE(MAX(rowid),0) FROM reconcile_audit),
+                       (SELECT COALESCE(MAX(rowid),0) FROM reconcile_weekly_results),
+                       (SELECT COALESCE(MAX(id),0) FROM reconcile_weekly_archive)
+            """).fetchone())
+        return {"sales": sales, "snapshots": snapshots, "reconcile": ":".join(map(str, reconcile))}
+
+
 def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=None,
                  source_refresh=None, plan_roundtrip=None, gateway=None, console_user=None, reconciliation=None,
                  local_debug=False):
@@ -423,6 +441,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     with store.lock:
                         state = store.state()
                         state["data_revision"] = store.data_revision()
+                        state["view_revisions"] = view_revisions(store)
                         state["weekly_maintenance"] = weekly_maintenance.status(store)
                         state["database_directory"] = str(store.db_path.parent)
                     state["source_refresh"] = source_refresh.status()
@@ -448,6 +467,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                         generation_view = {"error": str(error)}
                     now = store.clock()
                     self._json({"data_revision": store.data_revision(), "source_refresh": source_refresh.status(),
+                                "view_revisions": view_revisions(store),
                                 "now": stamp(now), "weekly_maintenance": weekly_maintenance.status(store, now),
                                 "generation_view": generation_view, "demand_revision": demand.revision(store)})
                 elif path == "/api/operations/committee":
@@ -692,7 +712,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 if reconcile_service_instance is not None and path in {
                         "/api/weekly-maintenance/keep", "/api/plans", "/api/plans/batch-edit",
                         "/api/plans/import-xlsx", "/api/corrections",
-                        "/api/operations/committee", "/api/history-entries", "/api/committee-decisions/delete"}:
+                        "/api/operations/committee", "/api/history-entries", "/api/committee-decisions/delete",
+                        "/api/committee-decisions/meeting-date"}:
                     # The plan is already committed. Reporting failures must not replay a user's save.
                     try:
                         reconcile_service_instance.ensure_weekly()
