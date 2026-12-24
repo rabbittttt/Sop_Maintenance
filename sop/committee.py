@@ -160,6 +160,23 @@ def _model_groups(sales):
     return groups
 
 
+def model_aliases(frozen_keys, current_keys):
+    """Only accept one-to-one whitespace changes within the same brand and generation."""
+    def index(keys):
+        result = {}
+        for key in set(keys):
+            if key.startswith("["):
+                continue  # A single-generation member also requires its exact parent identity.
+            brand, _, model = key.partition("|")
+            compact = brand, "".join(model.split())
+            result[compact] = None if compact in result else key
+        return result
+
+    current = index(current_keys)
+    return {key: current[k] for k, key in index(frozen_keys).items()
+            if key and current.get(k) and current[k] != key}
+
+
 def _selected_groups(request, before, after):
     after = {key: products for key, products in after.items()
              if any(product.get("active") is not False for product in products)}
@@ -255,6 +272,10 @@ def matching_history(store, products_by_month, cutoffs):
         payload = json.loads(row["payload"])
         return _model_groups(payload)
 
+    @lru_cache(maxsize=36)
+    def aliases(decision_id, month):
+        return model_aliases(frozen(decision_id), keys[month])
+
     latest = {month: {} for month in products_by_month}
     history = iter(store.db.execute("""
         SELECT d.id, d.period, d.level, d.meeting_no, d.recorded_at, t.meeting_date,
@@ -274,7 +295,11 @@ def matching_history(store, products_by_month, cutoffs):
                 groups = frozen(row["id"])
                 mapping = keys_by_id[month]
                 renamed = {mapping[p["id"]] for p in groups.get(key, []) if p["id"] in mapping}
-                key = renamed.pop() if len(renamed) == 1 else None
+                candidate = next(iter(renamed)) if len(renamed) == 1 else None
+                # Do not let an old ID overwrite a different model explicitly
+                # covered by this meeting, even in a single-model report.
+                alias = aliases(row["id"], month).get(key)
+                key = alias or (candidate if candidate not in groups else None)
             if key in keys.get(month, ()):
                 latest[month][key] = (row["sop"], row["id"])
                 if row["id"] not in meetings:
@@ -301,22 +326,50 @@ def matching_total(history, cutoff, month, keys):
     return sum(value for value, _ in amounts), sources, "complete"
 
 
-def state(store, current_period, base_revision, months):
+def state(store, current_period, base_revision, months, catalog):
     # Meetings can skip months and cover only part of a plan. Rank the applicable
     # decisions independently, including explicit blanks as replacements.
     rows = store.db.execute("""
-        SELECT level, model_key, brand, model, month, sop FROM (
-          SELECT d.level, a.model_key, a.brand, a.model, a.month, a.sop,
+        SELECT period, level, meeting_no, model_key, brand, model, month, sop FROM (
+          SELECT d.period, d.level, d.meeting_no, d.recorded_at, d.id, t.effective_day,
+            a.model_key, a.brand, a.model, a.month, a.sop,
             ROW_NUMBER() OVER (
               PARTITION BY d.level, a.model_key, a.month
               ORDER BY t.effective_day DESC, d.period DESC, d.meeting_no DESC, d.recorded_at DESC, d.id DESC
             ) AS rn
           FROM committee_decisions AS d JOIN valid_committee_amounts AS a ON a.decision_id=d.id
           JOIN committee_dates AS t ON t.id=d.id
-        ) WHERE rn=1 ORDER BY level, model_key, month
+        ) WHERE rn=1 ORDER BY effective_day DESC, period DESC, meeting_no DESC, recorded_at DESC, id DESC
         """)
-    return {"current_period": current_period,
-            "base_revision": base_revision, "plan_months": months, "amounts": [dict(row) for row in rows]}
+    latest = list(rows)
+    current = _model_groups(catalog)
+    aliases = {}
+    if any(row["model_key"] not in current for row in latest):
+        # Different meetings can use different spellings of the very same
+        # model. Within a meeting two distinct keys must remain distinct.
+        batches = {}
+        for period, level, number, key in store.db.execute("""
+                SELECT DISTINCT d.period, d.level, d.meeting_no, a.model_key
+                FROM committee_decisions d JOIN valid_committee_amounts a ON a.decision_id=d.id"""):
+            batches.setdefault((period, level, number), set()).add(key)
+        for batch, keys in batches.items():
+            mapping = model_aliases(keys, current)
+            if mapping:
+                aliases[batch] = mapping
+    unique = {}
+    for row in latest:
+        batch = row["period"], row["level"], row["meeting_no"]
+        key = aliases.get(batch, {}).get(row["model_key"], row["model_key"])
+        cell = row["level"], key, row["month"]
+        if cell not in unique:
+            item = {k:row[k] for k in ("level","model_key","brand","model","month","sop")}
+            if key != row["model_key"]:
+                item["current_model_key"] = key
+            unique[cell] = item
+    amounts = [unique[cell] for cell in sorted(unique)]
+    batch_aliases = {"|".join(map(str, batch)): mapping for batch, mapping in aliases.items()}
+    return {"current_period": current_period, "model_aliases": batch_aliases,
+            "base_revision": base_revision, "plan_months": months, "amounts": amounts}
 
 
 def _metadata(row):

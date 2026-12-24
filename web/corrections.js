@@ -70,12 +70,13 @@ async function openCorrection(el) {
     e.preventDefault();
     if(submit.disabled||form.dataset.saving)return;
     const verb=action==='void'?'作废':'修改';
-    if(!window.confirm(`确认${verb} ${changes.length} 项？将同步更新对应日期的 SOP 计划和关联记录。`))return;
+    if(!window.confirm(`确认${verb} ${changes.length} 项？仅在车型一致时同步对应日期的 SOP 计划和关联记录。`))return;
     form.dataset.saving='true';
     const body={kind,id,action,base_revision:data.base_revision,reason:fields.reason.value.trim(),changes};
     for(const input of fields)input.disabled=true;
+    let saved;
     try{
-      await api('/api/corrections',body);
+      saved=await api('/api/corrections',body);
     }catch(err){
       delete form.dataset.saving;
       for(const input of fields)input.disabled=false;
@@ -83,7 +84,8 @@ async function openCorrection(el) {
       return;
     }
     if(form.isConnected&&$('#edit-dialog').open)closeDialog();
-    try{await load();toast(`已${verb} ${changes.length} 项`);}
-    catch{toast('已保存更正，请刷新数据',true);}
+    const warning=saved.identity_skipped?`，因车型标识变化，有 ${saved.identity_skipped} 项未同步到 SOP 计划`:'';
+    try{await load();toast(`已${verb} ${changes.length} 项${warning}`,!!warning);}
+    catch{toast(`已保存更正${warning}，请刷新数据`,true);}
   };
 }

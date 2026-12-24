@@ -1111,7 +1111,7 @@ class SOPStore:
                 "months": month_range(month, end),
                 "history_months": [month_add(month, offset) for offset in (-3, -2, -1)],
                 "snapshot_summary": self.snapshot_summary(),
-                "committee": committee.state(self, month, committee_base, committee.plan_months(month, end, data, plans)),
+                "committee": committee.state(self, month, committee_base, committee.plan_months(month, end, data, plans), data),
             })
             return data
 

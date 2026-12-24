@@ -598,7 +598,7 @@ async function checkAnnualMatching(page) {
 async function checkHistoryEntry(page,state) {
   const posts=[], key='智界|R7 2026款';
   state.receipt_actuals=[{model_key:key,month:'2026-02',quantity:95,status:'settled',revision:3,source:'IoC',batch:'B1'}];
-  state.committee={base_revision:12,amounts:[]};
+  state.committee={base_revision:12,amounts:[],model_aliases:{'2025-10|2|2':{'享界|S9  2026款':'享界|S9 2026款'}}};
   state.generation_view.signature='test-generation';
   await page.route(origin+'/api/receipts',route=>{
     posts.push(route.request().postDataJSON());
@@ -609,7 +609,7 @@ async function checkHistoryEntry(page,state) {
     scope:'models',model_keys:[key,'享界|S9 2026款'],model_count:2,owner:'测试'};
   const batch_amounts=[{decision_id:15,model_key:key,month:'2025-09',sop:180},
     {decision_id:16,model_key:key,month:'2025-10',sop:0},
-    {decision_id:16,model_key:'享界|S9 2026款',month:'2025-11',sop:120}];
+    {decision_id:16,model_key:'享界|S9  2026款',month:'2025-11',sop:120}];
   await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[
     decision,{...decision,id:16,correction_status:'已更正'},{...decision,id:17,meeting_no:3,correction_status:'已作废'}
   ]}}));
@@ -786,6 +786,9 @@ async function checkHistoryEntry(page,state) {
   const saved=page.locator('#receipt-grid input[readonly]');
   await saved.first().waitFor();
   assert.deepEqual(await saved.evaluateAll(inputs=>inputs.map(input=>input.value)),['180','0','120']);
+  await page.setViewportSize({width:390,height:850});
+  assert.deepEqual(await saved.evaluateAll(inputs=>inputs.map(input=>input.value)),['180','0','120']);
+  await page.setViewportSize({width:1440,height:900});
   assert.ok(await page.locator('#receipt-save').isDisabled());
   await page.locator('#receipt-number').fill('1');
   assert.equal(await saved.count(),0);

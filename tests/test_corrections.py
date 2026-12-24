@@ -1,9 +1,10 @@
 """End-to-end ledger invariants for historical quantity changes."""
+import json
 import unittest
 import uuid
 from datetime import datetime
 
-from sop import committee_backfill, corrections, history_entry
+from sop import committee, committee_backfill, correction_ledger, corrections, history_entry
 from sop.operations import list_operations
 from sop.store import ConflictError, SOPStore, TZ, ValidationError
 from sop.weekly_maintenance import status
@@ -126,6 +127,110 @@ class CorrectionsTest(unittest.TestCase):
         self.fix("committee",did,None,match)
         self.assertNotIn(260,[r["sop"] for r in self.s.view_plans()])
         self.assertEqual(f.amounts(),{(3,f.s9,f.target):220})
+
+    def crossed_catalog(self):
+        # A frozen trim and the present base model share an ID. The current
+        # trim label also differs by a single space from its old spelling.
+        models = ["T6 2027款", "T6精英版 2027款"]
+        ids = self.s.save_grid_batch(self.f.body(entries=[
+            {"client_id":str(i), "plan_level":"model","brand":"智界","model":model,
+             "plans":[{"month":"2027-06","sop":100+i}]} for i,model in enumerate(models)]))["entry_ids"]
+        base, trim = "智界|T6 2027款", "智界|T6 精英版 2027款"
+        frozen = {"products":[dict(id=pid, brand="智界", model=key.split("|")[1],
+                                   version="车型总量（不分版本）", plan_level="model")
+                              for key,pid in [(base,ids["1"]),(trim,ids["0"])]]}
+        months = [f"2027-{i:02}" for i in range(6,13)]
+        before = [30,20,15,16,17,18,19]
+        extra = [5,10,30,31,32,33,34]
+        plans = [dict(product_id=p["id"], month=m, sop=q)
+                 for p,values in zip(frozen["products"],[before,extra]) for m,q in zip(months,values)]
+        req = dict(period="2026-10",level=2,meeting_no=1,scope="all",brands=[],meeting_date="2026-10-26",
+                   start_month=months[0],end_month=months[-1])
+        did = committee.capture(self.s,req,frozen,frozen,"录入人","2026-11-01T12:00:00+08:00",
+                                operation_id="test-committee",historical_plans=plans)["id"]
+        return did,base,trim,months,[a+b for a,b in zip(before,extra)],ids
+
+    def correct_series(self,did,key,quantities):
+        data = corrections.preview(self.s,"committee",did,"复核人",True)
+        changes = [{"index":i,"sop":quantities[int(c["month"][-2:])-6]}
+                   for i,c in enumerate(data["cells"]) if c["model_key"]==key]
+        return corrections.save(self.s,dict(kind="committee",id=did,action="edit",reason="归并",
+                                base_revision=data["base_revision"],changes=changes),"复核人",True)
+
+    def test_crossed_ids_edit_only_frozen_model_and_preserve_current_plans(self):
+        did,base,trim,months,expected,ids = self.crossed_catalog()
+        live = self.s.view_plans()
+        self.assertEqual(self.correct_series(did,trim,[0]*7)["identity_skipped"],7)
+        self.assertEqual(self.correct_series(did,base,expected)["identity_skipped"],7)
+        detail = self.s.get_committee_decision(did)
+        for rows in [detail["amounts"],detail["batch_amounts"]]:
+            cells = {(a["model_key"],a["month"]):a["sop"] for a in rows}
+            self.assertEqual([cells[base,m] for m in months],expected)
+            self.assertEqual([cells[trim,m] for m in months],[0]*7)
+        self.assertEqual(self.s.view_plans(),live)
+        alias = "智界|T6精英版 2027款"
+        state = self.s.state()
+        self.assertEqual(state["committee"]["model_aliases"]["2026-10|2|1"].get(trim),alias)
+        req = dict(kind="committee",request_id=str(uuid.uuid4()),base_revision=state["committee"]["base_revision"],
+                   generation_signature=state["generation_view"]["signature"],
+                   committee=dict(period="2026-10",level=2,meeting_no=1,meeting_date="2026-10-26"),
+                   plan_start=months[0],plan_end=months[-1],changes=[dict(model_key=alias,month=months[0],quantity=8)])
+        with self.assertRaisesRegex(ValidationError,"同次计委已包含"):
+            history_entry.save(self.s,req,"录入人")
+        req["committee"].update(period="2026-12",meeting_date="2026-12-02")
+        history_entry.save(self.s,req,"录入人")
+        state = self.s.state()["committee"]
+        self.assertEqual(state["model_aliases"]["2026-10|2|1"].get(trim),alias)
+        values = {a["month"]:a["sop"] for a in state["amounts"] if a.get("current_model_key",a["model_key"])==alias}
+        self.assertEqual([values[m] for m in months],[8]+[0]*6)
+        self.assertEqual(committee.model_aliases([trim],[alias,trim]),{})
+        self.assertEqual(committee.model_aliases([trim],[base]),{})
+        self.assertEqual(committee.model_aliases([trim],[alias.replace("2027","2028")]),{})
+        for model, qty in [("T6 2027款",expected[0]),("T6精英版 2027款",0)]:
+            history,_ = committee.matching_history(self.s, {months[0]:[{"id":ids["0" if qty else "1"],
+                                                    "brand":"智界","model":model}]}, ["2026-12-01"])
+            self.assertEqual(list(history["2026-12-01"][months[0]].values()),[(qty,did)])
+
+    def test_old_crossed_correction_is_projected_only_with_audit_evidence(self):
+        did,base,trim,months,expected,ids = self.crossed_catalog()
+        self.correct_series(did,trim,[0]*7)
+        db = self.s.db
+        prior = db.execute("SELECT * FROM plan_corrections WHERE decision_id=?", (did,)).fetchone()
+        frozen, amounts = json.loads(prior["payload"]), json.loads(prior["amounts"])
+        changes = []
+        for row in amounts:
+            i = months.index(row["month"])
+            if row["model_key"]==base:
+                changes.append({**row, "after":expected[i]})
+            else:
+                row["sop"] = expected[i]
+        frozen["plans"] = [dict(product_id=ids["0"],month=m,sop=v) for m,v in zip(months,expected)]
+        when = "2026-12-24T12:00:00+08:00"
+        cid = db.execute("""INSERT INTO plan_corrections
+            (source,decision_id,owner,reason,recorded_at,action,changes,payload,amounts)
+            VALUES (?,?,?,?,?,'edit',?,?,?)""", (prior["source"],did,"复核人","归并",when,
+            json.dumps(changes),json.dumps(frozen),json.dumps(amounts))).lastrowid
+        live = dict(id=ids["0"],brand="智界",model="T6 2027款",plan_level="model")
+        # Omit the last input: neither a similar name nor a matching value suffices.
+        for m,q in list(zip(months,expected))[:-1]:
+            db.execute("INSERT INTO corrected_inputs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       (cid,prior["source"],ids["0"],m,"2026-10-26",when,0,"2026-12-24",0,q,json.dumps(live)))
+        self.s.close()
+        self.s = SOPStore(self.f.db_path,self.f.source,lambda:self.f.now)
+        self.addCleanup(self.s.close)
+        detail = self.s.get_committee_decision(did)
+        for rows in [detail["amounts"],detail["batch_amounts"]]:
+            cells = {(a["model_key"],a["month"]):a["sop"] for a in rows}
+            self.assertEqual([cells[base,m] for m in months],expected[:-1]+[19])
+            self.assertEqual([cells[trim,m] for m in months],[0]*6+[53])
+        self.assertEqual(json.loads(self.s.db.execute("SELECT amounts FROM plan_corrections WHERE id=?",(cid,)).fetchone()[0]),amounts)
+        old = correction_ledger.revision(self.s.db,did,"2026-12-23T23:59:59+08:00")
+        self.assertEqual(old["amounts"],prior["amounts"])
+        self.assertEqual(next(p["sop"] for p in detail["plans"] if p["product_id"]==ids["1"] and p["month"]==months[0]),expected[0])
+        self.day(26)
+        self.fix("committee",did,36,lambda c:c["model_key"]==base and c["month"]==months[0])
+        newer = self.s.get_committee_decision(did)["batch_amounts"]
+        self.assertEqual(next(a["sop"] for a in newer if a["model_key"]==base and a["month"]==months[0]),36)
 
     def test_multi_month_total_uses_one_anchor(self):
         f = self.f

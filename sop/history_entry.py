@@ -92,11 +92,12 @@ def _decision(store, body, products, plans, cells, owner, now, request_id):
         FROM committee_decisions d JOIN committee_dates t ON t.id=d.id
         JOIN valid_committee_amounts a ON a.decision_id=d.id
         WHERE d.period=? AND d.level=? AND d.meeting_no=?""",
-        (req["period"], req["level"], req["meeting_no"]))
+        (req["period"], req["level"], req["meeting_no"])).fetchall()
+    aliases = committee.model_aliases((key for _, key, _ in previous), committee._model_groups(sales))
     for day, key, month in previous:
         if day and day != req["meeting_date"]:
             raise ValidationError("同次计委已有其他决议日期，请核对期次和会议次数。")
-        if month in cells.get(key, ()):
+        if month in cells.get(aliases.get(key, key), ()):
             raise ValidationError(f"同次计委已包含 {month} 的该车型，请核对已有决议。")
     result = committee.capture(store, req, sales, sales, owner, now, operation_id=request_id,
                                historical_plans=plans, explicit_months=cells)

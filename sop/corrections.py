@@ -154,19 +154,19 @@ def _update_frozen(frozen, amounts, inputs, groups, products, selected, void, ow
             continue
         # A direct correction to a model total takes precedence over its versions.
         candidates = frozen_groups[key]
-        anchor = next((p for p in candidates if is_model_plan(p)),None)
+        anchor = anchors.get(key) or next((p for p in candidates if is_model_plan(p)),None)
         # Preserve the original version identity when it was the only input.
         if not anchor and len(candidates)==1 and (candidates[0]["id"],month) in inputs:
             changes[candidates[0]["id"],month] = cell["after"]
             continue
-        actual = anchors.get(key) or next((p for p in groups.get(key,[]) if is_model_plan(p)),None)
-        if not anchor or (actual and anchor["id"]!=actual["id"]):
-            if anchor:
-                plans.pop((anchor["id"],month),None)
+        if not anchor:
+            # A model total can have moved to a different product ID since the
+            # meeting. Never put today's ID into another frozen model's cell.
+            frozen_ids = {p["id"] for p in frozen["products"]}
+            actual = next((p for p in groups.get(key,[]) if is_model_plan(p) and p["id"] not in frozen_ids),None)
             anchor = actual or {**candidates[0],"id":"manual_"+uuid.uuid4().hex,"source_ids":[],
                                 "source_backed":False,"plan_level":"model","version":MODEL_PLAN_LABEL}
-            if anchor["id"] not in {p["id"] for p in frozen["products"]}:
-                frozen["products"].append(anchor)
+            frozen["products"].append(anchor)
             products[anchor["id"]] = anchor
             for parent in frozen["products"]:
                 if anchor.get("parent_generation") and parent.get("summary_generation")==anchor["parent_generation"]:
@@ -194,6 +194,11 @@ def _update_frozen(frozen, amounts, inputs, groups, products, selected, void, ow
             amounts.pop(pair)
         else:
             amounts[pair]["sop"] = amount
+    for cell in selected:
+        if not void and "model_key" in cell:
+            pair = cell["model_key"], cell["month"]
+            if pair not in touched or amounts[pair]["sop"] != cell["after"]:
+                raise ValidationError("更正量与原计委车型或月份不一致，未保存。请核对车型总量和版本明细。")
     frozen["plans"] = list(plans.values())
     return changes
 
@@ -243,10 +248,17 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
                 products.setdefault(pid,p)
     related = dated_plans._related(groups)
     catalog = {p["id"]:p for p in store._catalog_items()}
-    saved, created = [], set()
+    current_keys = {p["id"]:key for key, group in groups.items() for p in group}
+    saved, created, identity_skipped = [], set(), 0
     for (pid,month), desired in changes.items():
         p = products[pid]
         model_key = committee._model_key(p)
+        if did and ((pid in catalog and (current_keys.get(pid)!=model_key or is_model_plan(catalog[pid])!=is_model_plan(p))) or
+                    (is_model_plan(p) and any(is_model_plan(q) and q["id"]!=pid for q in groups.get(model_key,())))):
+            # Updating a historical decision does not authorize writing through
+            # a reused ID or creating a second total in the current catalog.
+            identity_skipped += 1
+            continue
         related_ids = {pid, *related[pid], *(x["id"] for x in groups.get(model_key,()))}
         later = min((following[i,month] for i in related_ids if (i,month) in following),default=None)
         value = prior.get((pid,month)) if void else desired
@@ -264,6 +276,7 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
                 (id,source_json,overrides_json,active,source_present,revision,created_at,updated_at,start_month)
                 VALUES (?,'{}',?,1,0,1,?,?,?)""", (pid,_json(labels),now,now,now[:7]))
             catalog[pid] = p
+            current_keys[pid] = model_key
             created.add(pid)
         old = db.execute("SELECT * FROM plans WHERE product_id=? AND month=?", (pid,month)).fetchone()
         if (old and old["actual_receipt"] is not None) or (old["sop"] if old else None)==value:
@@ -276,7 +289,7 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
         store._validate_model_plan_catalog(created)
         store._record_catalog(owner,reason,operation_id=op)
     store._apply_changes(saved,"plan",owner,reason,"",operation_id=op)
-    return len(saved)
+    return len(saved), identity_skipped
 
 
 def save(store, body, actor, admin=False):
@@ -299,10 +312,10 @@ def save(store, body, actor, admin=False):
                 (source,decision_id,owner,reason,recorded_at,action,changes,payload,amounts)
                 VALUES (?,?,?,?,?,?,?,?,?)""",(source,did,actor,reason,now,body["action"],_json(selected),
                 _json(frozen) if did else None,_json(list(amounts.values())) if did else None)).lastrowid
-            live = _apply_inputs(store,source,origin,preview_data["day"],did,changes,groups,products,
-                                 void,actor,now,cid,reason,selected)
+            live, skipped = _apply_inputs(store,source,origin,preview_data["day"],did,changes,groups,products,
+                                          void,actor,now,cid,reason,selected)
             db.commit()
-            return {"ok":True,"count":len(selected),"live_count":live,"correction_id":cid}
+            return {"ok":True,"count":len(selected),"live_count":live,"correction_id":cid,"identity_skipped":skipped}
         except Exception:
             db.rollback()
             raise

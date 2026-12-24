@@ -141,10 +141,10 @@ function groupMeetings(items) {
   return meetings;
 }
 
-function meetingCells(rows) {
+function meetingCells(rows,aliases={}) {
   const cells=new Map();
   for (const {model_key,month,sop,decision_id} of rows) {
-    const key=cellKey(model_key,month);
+    const key=cellKey(aliases[model_key]||model_key,month);
     if (!cells.has(key)) cells.set(key,{values:new Set(),sources:[]});
     const cell=cells.get(key);
     cell.values.add(sop);
@@ -157,7 +157,7 @@ function meetingCells(rows) {
 }
 
 export function openReceiptEditor({host,actions,models,records,initial,month,yearMonths,shift,kind,owner,esc,opt,icon,
-    save,cancel,today,requestId,canWrite,identified,api,committeeBatchTitle,committeeSelectionControls,scopeModels,initialScope}) {
+    save,cancel,today,requestId,canWrite,identified,api,committeeBatchTitle,committeeSelectionControls,scopeModels,modelAliases,initialScope}) {
   const year=month.slice(0,4);
   const baseline = new Map(records.map(r=>[cellKey(r.model_key,r.month),r]));
   const receiptModels=models;
@@ -266,7 +266,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
       // A single detail response includes every valid submission for the same meeting.
       const detail=await api('/api/committee-decisions/'+encodeURIComponent(group.item.id));
       if (!form.isConnected || version!==readVersion) return;
-      existing=meetingCells(detail.batch_amounts);
+      existing=meetingCells(detail.batch_amounts,modelAliases?.[key]);
     } catch(err) {
       if (version!==readVersion) return;
       failure=`计委决策量读取失败，${err.message}`;

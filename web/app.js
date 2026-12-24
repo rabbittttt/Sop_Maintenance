@@ -728,7 +728,7 @@ function indexData() {
     planCatalogGroups.get(id).push(p.id);
   }
   committeeIndex = new Map((state.committee?.amounts||[]).map(r=>[
-    committeeKey(r.level,r.model_key||modelGroupKey(r),r.month),r.sop,
+    committeeKey(r.level,r.current_model_key||r.model_key||modelGroupKey(r),r.month),r.sop,
   ]));
 }
 let loadSequence=0;
@@ -1619,7 +1619,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   const initialKind=(month || matchMetric==='actuals')?'receipt':'committee';
   month ||= defaultReceiptMonth();
   const request=++activeRequest;
-  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=receipt-status-1');
+  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=committee-identity-1');
   if(request!==activeRequest||page!=='matching'||!access.canWrite)return;
   const catalog=new Map();
   for(const p of allProducts()){
@@ -1647,7 +1647,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   openReceiptEditor({host:$('#receipt-entry'),actions:$('#primary-actions'),models,initial:targets.length===1?targets[0]:null,
     records:state.receipt_actuals||[],month,yearMonths,shift,today:state.now.slice(0,10),
     kind:initialKind,icon:planToolIcon,api,committeeBatchTitle,committeeSelectionControls,
-    scopeModels,initialScope:model?'models':brand?'brands':'',
+    scopeModels,modelAliases:state.committee?.model_aliases,initialScope:model?'models':brand?'brands':'',
     owner:access.user||owner,identified:hasTrustedOperator(),esc,opt,requestId:gridUUID,canWrite:()=>access.canWrite,
     cancel:()=>{exit();matchingPage();},
     save:async body=>{
