@@ -144,15 +144,15 @@ function groupMeetings(items) {
 function meetingCells(rows,aliases={}) {
   const cells=new Map();
   for (const {model_key,month,sop,decision_id} of rows) {
+    // SOP confirmations can include blank months. Only an explicit amount, including zero, occupies a cell.
+    if (sop==null) continue;
     const key=cellKey(aliases[model_key]||model_key,month);
     if (!cells.has(key)) cells.set(key,{values:new Set(),sources:[]});
     const cell=cells.get(key);
     cell.values.add(sop);
-    cell.sources.push(`#${decision_id} · ${sop??'未填写'}`);
+    cell.sources.push(`#${decision_id} · ${sop}`);
   }
-  for (const cell of cells.values()) {
-    cell.text=[...cell.values].map(v=>v??'未填写').join(' / ');
-  }
+  for (const cell of cells.values()) cell.text=[...cell.values].join(' / ');
   return cells;
 }
 
@@ -193,7 +193,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
       <label class="field" data-for="committee">决策期次<input type="month" id="receipt-period" required max="${esc(today.slice(0,7))}"></label>
       <label class="field" data-for="committee">会议次数<input id="receipt-number" type="number" min="1" step="1" required value="1"></label>
       <label class="field" data-for="committee">决策范围<select id="receipt-scope" required>
-        ${[['','选择范围'],['all','全部'],['brands','按品牌'],['models','按车型']].map(([v,l])=>opt(v,l,selection.scope)).join('')}
+        ${[['all','全部'],['brands','按品牌'],['models','按车型']].map(([v,l])=>opt(v,l,selection.scope)).join('')}
       </select></label>
       <label class="field" data-for="receipt">结算状态<select id="receipt-status">${Object.entries(statuses).map(([label,value])=>opt(value,label,'settled')).join('')}</select></label>
       <label class="field" data-for="receipt">实绩批次<input id="receipt-batch" required maxlength="100"></label>
@@ -282,7 +282,6 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
         const cell=existing.get(cellKey(models[input.dataset.row].key,months[input.dataset.col]));
         if (cell) visibleCount++;
         const draft=edits.has(input);
-        input.disabled=!selection.scope && !cell;
         input.readOnly=!!cell && !draft;
         input.tabIndex=input.readOnly?-1:0;
         input.title=cell?cell.sources.join('，'):'';
@@ -333,7 +332,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     scope.disabled=!committee || keepRange;
     const options=choices.querySelector('fieldset');
     if (options) options.disabled=keepRange;
-    const noScope=committee && (!selection.scope || !models.length);
+    const noScope=committee && !models.length;
     range.disabled=keepRange || kind!=='receipt';
     level.disabled=kind!=='committee' || (keepRange && !!level.value);
     start.disabled=keepRange || !useStart();

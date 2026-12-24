@@ -608,6 +608,8 @@ async function checkHistoryEntry(page,state) {
     recorded_at:'2025-11-09T10:00:00+08:00',start_month:'2025-09',end_month:'2027-01',
     scope:'models',model_keys:[key,'享界|S9 2026款'],model_count:2,owner:'测试'};
   const batch_amounts=[{decision_id:15,model_key:key,month:'2025-09',sop:180},
+    {decision_id:15,model_key:key,month:'2025-10',sop:null},
+    {decision_id:15,model_key:key,month:'2025-11',sop:null},
     {decision_id:16,model_key:key,month:'2025-10',sop:0},
     {decision_id:16,model_key:'享界|S9  2026款',month:'2025-11',sop:120}];
   await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[
@@ -646,9 +648,9 @@ async function checkHistoryEntry(page,state) {
   assert.equal(await page.locator('#receipt-date,#receipt-label').count(),0);
   assert.equal(await page.locator('#receipt-level').inputValue(),'');
   const scope=page.locator('#receipt-scope'), meeting=page.locator('#receipt-meeting');
-  assert.deepEqual(await scope.locator('option').allTextContents(),['选择范围','全部','按品牌','按车型']);
-  assert.ok(await page.locator('#receipt-import').isDisabled());
-  await scope.selectOption('all');
+  assert.deepEqual(await scope.locator('option').allTextContents(),['全部','按品牌','按车型']);
+  assert.equal(await scope.inputValue(),'all');
+  assert.ok(await page.locator('#receipt-import').isEnabled());
   const start=page.locator('#receipt-start'), end=page.locator('#receipt-end'), level=page.locator('#receipt-level');
   const reset=page.locator('#receipt-reset-end');
   assert.ok(await end.isEnabled());
@@ -691,6 +693,7 @@ async function checkHistoryEntry(page,state) {
   await page.locator('#receipt-batch').waitFor();
   await page.locator('[data-kind="committee"]').click();
   await scope.selectOption('brands');
+  assert.ok(await page.locator('#receipt-import').isDisabled());
   const choices=page.locator('#receipt-selection');
   await choices.locator('input[value="智界"]').check();
   await choices.locator('input[value="享界"]').check();
@@ -785,9 +788,30 @@ async function checkHistoryEntry(page,state) {
   assert.equal(await end.inputValue(),'2027-01');
   const saved=page.locator('#receipt-grid input[readonly]');
   await saved.first().waitFor();
-  assert.deepEqual(await saved.evaluateAll(inputs=>inputs.map(input=>input.value)),['180','0','120']);
-  await page.setViewportSize({width:390,height:850});
-  assert.deepEqual(await saved.evaluateAll(inputs=>inputs.map(input=>input.value)),['180','0','120']);
+  const blank=page.locator('#receipt-grid input[data-row="0"][data-col="2"]');
+  const uncovered=page.locator('#receipt-grid input[data-row="1"][data-col="3"]');
+  for (const width of [1440,390]) {
+    await page.setViewportSize({width,height:850});
+    assert.equal(await scope.inputValue(),'all');
+    assert.deepEqual(await saved.evaluateAll(inputs=>inputs.map(input=>input.value)),['180','0','120']);
+    assert.ok(await blank.isEditable() && await uncovered.isEditable());
+    assert.ok(await page.locator('#receipt-template').isEnabled() && await page.locator('#receipt-import').isEnabled());
+  }
+  await blank.fill('200');
+  await uncovered.fill('0');
+  assert.match(await page.locator('#receipt-count').innerText(),/待保存 2 条/);
+  assert.ok(await page.locator('#receipt-save').isEnabled());
+  await blank.clear();
+  await uncovered.clear();
+  const [supplement]=await Promise.all([page.waitForEvent('download'),page.locator('#receipt-template').click()]);
+  assert.equal(supplement.suggestedFilename(),'计委决策量补录模板_二级计委_2025-09至2027-01.xlsx');
+  const [picker]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#receipt-import').click()]);
+  await picker.setFiles({name:'补录空格.csv',mimeType:'text/csv',
+    buffer:Buffer.from('品牌,车型,2025-10,2025-11\r\n智界,R7 2026款,0,200')});
+  await preview.locator('[data-existing]').first().waitFor();
+  assert.deepEqual(await preview.locator('[data-existing]').allTextContents(),['0','—']);
+  assert.match(await page.locator('#receipt-count').innerText(),/待保存 1 条/);
+  await preview.getByRole('button',{name:'移除文件'}).click();
   await page.setViewportSize({width:1440,height:900});
   assert.ok(await page.locator('#receipt-save').isDisabled());
   await page.locator('#receipt-number').fill('1');

@@ -120,6 +120,28 @@ class HistoricalEntriesTest(unittest.TestCase):
         self.submit(self.body(changes=[dict(model_key=self.model, month="2026-12", quantity=75)]))
         self.assertEqual(len(self.store.committee_decisions()["items"]), 2)
 
+    def test_supplement_fills_a_blank_confirmation_once_and_preserves_zero(self):
+        meeting = dict(level=2, period=self.f.previous, meeting_no=1, meeting_date="2026-10-26", scope="all")
+        request = self.f.confirm(level=2, scope="models", models=[self.f.s7])
+        request["committee"]["meeting_date"] = meeting["meeting_date"]
+        original = self.store.save_grid_batch(request)["committee"]["id"]
+        amounts = self.store.get_committee_decision(original)["amounts"]
+        self.assertEqual({row["month"]: row["sop"] for row in amounts},
+                         {self.f.target: 0, self.f.next_target: None})
+
+        blank = dict(model_key=self.f.s7, month=self.f.next_target, quantity=36)
+        zero = dict(blank, month=self.f.target)
+        with self.assertRaisesRegex(ValidationError, "其他决议日期"):
+            self.submit(self.body(committee=dict(meeting, meeting_date="2026-10-27"), changes=[blank]))
+        with self.assertRaisesRegex(ValidationError, "同次计委已包含"):
+            self.submit(self.body(committee=meeting, changes=[blank, zero]))
+        saved = self.submit(self.body(committee=meeting, changes=[blank]))
+        self.assertEqual(self.store.get_committee_decision(original)["amounts"], amounts)
+        self.assertEqual(self.store.get_committee_decision(saved["decision_id"])["amounts"][0]["sop"], 36)
+        self.assertEqual(self.f.amounts()[(2, self.f.s7, self.f.next_target)], 36)
+        with self.assertRaisesRegex(ValidationError, "同次计委已包含"):
+            self.submit(self.body(committee=meeting, changes=[blank]))
+
     def test_entry_scope_preserves_selection_but_only_freezes_filled_cells(self):
         for i, selection in enumerate([dict(scope="all"), dict(scope="brands", brands=["智界"]),
                                        dict(scope="models", model_keys=[self.model, self.f.s7])], 1):
