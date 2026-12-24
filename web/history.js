@@ -388,9 +388,8 @@ function openCommitteeComparison(decision,groups,recordIds){
   model.onchange=month.onchange=render;
   render();
 }
-// Both archives display frozen cells. The live planning grid can substitute
-// receipts or today's catalog, so only share its layout and formatting here.
-function archiveColumns(months){
+// Monthly cells stay frozen. Only the annual plan subtotal uses earlier receipts.
+function archiveColumns(months,asOf='',source=''){
   const columns=[];
   let period=[];
   for(const [i,month] of months.entries()){
@@ -398,7 +397,10 @@ function archiveColumns(months){
     columns.push({month});
     period.push(month);
     if(months[i+1]?.slice(0,4)!==year){
-      columns.push({year,period});
+      const prior=yearMonths(year).filter(m=>m<asOf);
+      const planned=period.filter(m=>m>=asOf);
+      const title=asOf?`${source} ${asOf} · ${year}年${prior.length?'前 '+prior.length+' 个月按实际入库量汇总':'按原计划汇总'}`:'仅汇总已填数量';
+      columns.push({year,period,prior,planned,title});
       period=[];
     }
   }
@@ -406,8 +408,8 @@ function archiveColumns(months){
 }
 function archiveSheet(label,columns,rows,versions=true){
   const yearCount=columns.filter(c=>c.year).length;
-  const headers=columns.map(({month,year,period})=>year
-    ?`<th scope="col" class="annual-total calendar-plan" title="仅汇总已填数量 · ${esc(period.join('、'))}">${esc(year)}总计</th>`
+  const headers=columns.map(({month,year,title})=>year
+    ?`<th scope="col" class="annual-total calendar-plan" title="${esc(title)}">${esc(year)}总计</th>`
     :`<th scope="col">${esc(shortMonth(month))}</th>`).join('');
   return `<div class="annual-sheet archive-sheet"><div class="table-scroll" tabindex="0" aria-label="${esc(label)}">
     <table class="plan-table" style="--plan-month-count:${columns.length-yearCount};--archive-years:${yearCount}"><thead><tr>
@@ -431,6 +433,7 @@ function archiveSum(rows){
   for(const row of rows){
     if(!row)continue;
     if(row.conflict)sum.conflict=true;
+    if(row.partial)sum.partial=true;
     for(const field of ['sop','forecast','actual_receipt']){
       if(row[field]!=null)sum[field]=(sum[field]??0)+row[field];
     }
@@ -446,7 +449,7 @@ function archiveWithTotals(items,byBrand,months){
   for(const item of items){
     const brand=item.brand||'未归类';
     if(brand!==previous){
-      lines.push({rowClass:'group-row',label:esc(brand)+'总计',cells:byBrand.get(brand)||new Map()});
+      lines.push({brand,rowClass:'group-row',label:esc(brand)+'总计',cells:byBrand.get(brand)||new Map()});
       previous=brand;
     }
     lines.push({item});
@@ -454,8 +457,22 @@ function archiveWithTotals(items,byBrand,months){
   if(items.length)lines.push({rowClass:'total-row',label:'全部总计',cells:archiveMonthlyTotals([...byBrand.values()],months)});
   return lines;
 }
-function archiveMetricRows(label,columns,cells,metrics,{committee=false,infoFields=[],rowClass='model-row',modelKey}={}){
-  const data=columns.map(({month,period})=>period?archiveSum(period.map(m=>cells.get(m))):cells.get(month));
+function archiveYear(column,cells,receipts){
+  const {period,prior,planned}=column;
+  const result=archiveSum(period.map(m=>cells.get(m)));
+  if(!prior.length)return result;
+  const actuals=prior.map(m=>receipts?.get(m));
+  const actual=archiveSum(actuals),plan=archiveSum(planned.map(m=>cells.get(m)));
+  const known=actuals.filter(row=>row?.sop!=null).length;
+  const quantity=n=>n==null?'—':fmt(n)+' 台';
+  const parts=[`实际入库 ${quantity(actual.sop)}（${known}/${prior.length} 个月）`];
+  if(planned.length)parts.push('计划 '+quantity(plan.sop));
+  if(known<prior.length||actual.partial||plan.partial)parts.push('仅合计已知数量');
+  // Keep the other metrics (including the archived receipt row) on their original calendar.
+  return {...result,sop:archiveSum([actual,plan]).sop,conflict:plan.conflict,annualTitle:parts.join(' · ')};
+}
+function archiveMetricRows(label,columns,cells,metrics,{committee=false,infoFields=[],rowClass='model-row',modelKey,receipts}={}){
+  const data=columns.map(col=>col.year?archiveYear(col,cells,receipts):cells.get(col.month));
   // Each group owns its name column, including optional maintenance fields.
   const rows=[...metrics,...infoFields].map(([field,name],i)=>{
     const primary=field==='sop',info=i>=metrics.length;
@@ -466,7 +483,7 @@ function archiveMetricRows(label,columns,cells,metrics,{committee=false,infoFiel
       if(info)return `<td class="archive-text${annual}">${esc(value||'')}</td>`;
       if(year||rowClass!=='model-row'){
         const conflict=primary&&row?.conflict;
-        const title=conflict?'含冲突量，无法合计':year?
+        const title=conflict?'含冲突量，无法合计':primary&&row?.annualTitle?esc(row.annualTitle):year?
           `${esc(year)}年 · 已填 ${period.filter(m=>cells.get(m)?.[field]!=null).length} 个月`:'仅汇总已填数量';
         const number=value==null?'<span class="missing">—</span>':fmt(value);
         return `<td class="number${annual}" title="${title}">${conflict?'有冲突':number}</td>`;
@@ -486,27 +503,62 @@ function archiveMetricRows(label,columns,cells,metrics,{committee=false,infoFiel
   }).join('');
   return `<tbody>${rows}</tbody>`;
 }
-function committeeSheets(models,months,{products=[],plans=[],decision,summary_models={}},combined){
-  const columns=archiveColumns(months);
-  const modelsByBrand=sortedProducts([...models].map(([id,cells])=>({...committeeModelInfo(id),cells,modelKey:id})));
+function archiveModelTotals(models,summaryModels,months){
   const contributions=new Map();
-  for(const {brand,parent,cells} of modelsByBrand){
+  for(const [id,cells] of models){
+    const {brand,parent}=committeeModelInfo(id);
     if(!contributions.has(brand))contributions.set(brand,[]);
-    const parentCells=parent&&models.get(summary_models[parent]);
+    const parentCells=parent&&models.get(summaryModels[parent]);
     contributions.get(brand).push(parentCells?new Map([...cells].filter(([month])=>{
       const total=parentCells.get(month);
       return total?.sop==null&&!total?.conflict;
     })):cells);
   }
-  const byBrand=new Map([...contributions].map(([brand,groups])=>[brand,archiveMonthlyTotals(groups,months)]));
-  const modelRows=archiveWithTotals(modelsByBrand,byBrand,months).map(({item,label,cells,rowClass})=>
-    archiveMetricRows(item?archiveLabel(item.name):label,columns,item?.cells||cells,[['sop','计委量']],{committee:true,rowClass,modelKey:item?.modelKey})).join('');
+  return new Map([...contributions].map(([brand,groups])=>[brand,archiveMonthlyTotals(groups,months)]));
+}
+function archiveReceipts(columns,modelKeys,summaryModels,aliases={}){
+  const months=columns.flatMap(c=>c.prior||[]);
+  const models=new Map();
+  function amounts(index,id){
+    return new Map(months.map(month=>{
+      const sop=confirmedReceipt(index.get(key(id,month)));
+      return [month,{sop,partial:sop==null}];
+    }));
+  }
+  for(const id of new Set(modelKeys))models.set(id,amounts(modelReceipts,aliases[id]||id));
+  const brands=archiveModelTotals(models,summaryModels,months);
+  const total=archiveMonthlyTotals([...brands.values()],months);
+  const catalog=new Map(allProducts().map(p=>[p.id,p]));
+  return {
+    model:id=>models.get(id),
+    aggregate:brand=>brand?brands.get(brand):total,
+    version(product,id){
+      const live=catalog.get(product.id);
+      if(live&&modelGroupKey(live)===(aliases[id]||id)&&live.version===product.version)
+        return amounts(versionReceipts,product.id);
+    }
+  };
+}
+function committeeSheets(models,months,{products=[],plans=[],decision,summary_models={},batch_amounts=[]},combined){
+  const ids=combined?[...new Set(batch_amounts.map(row=>row.decision_id))]:[decision.id];
+  const dates=ids.map(id=>id===decision.id?decision:committeeHistoryById.get(id));
+  const monthsHeld=new Set(dates.map(d=>d?.meeting_date?.slice(0,7)).filter(Boolean));
+  const [held]=monthsHeld;
+  const columns=monthsHeld.size===1?archiveColumns(months,held,'决议月'):archiveColumns(months,decision.period,'按计委期次');
+  const batchKey=[decision.period,decision.level,decision.meeting_no||1].join('|');
+  const receipts=archiveReceipts(columns,models.keys(),summary_models,state.committee?.model_aliases?.[batchKey]);
+  const modelsByBrand=sortedProducts([...models].map(([id,cells])=>({...committeeModelInfo(id),cells,modelKey:id})));
+  const byBrand=archiveModelTotals(models,summary_models,months);
+  const modelRows=archiveWithTotals(modelsByBrand,byBrand,months).map(({item,brand,label,cells,rowClass})=>
+    archiveMetricRows(item?archiveLabel(item.name):label,columns,item?.cells||cells,[['sop','计委量']],{
+      committee:true,rowClass,modelKey:item?.modelKey,receipts:item?receipts.model(item.modelKey):receipts.aggregate(brand)
+    })).join('');
   const table=archiveSheet('计委车型总量',columns,modelRows,false);
   const versions=archiveGroups(plans,row=>row.product_id);
   const versionRows=sortedProducts(products).filter(p=>!p.read_only&&!isModelPlan(p)&&
     months.some(m=>versions.get(p.id)?.get(m)?.sop!=null)).map(p=>
     archiveMetricRows(archiveLabel(committeeModelName(modelGroupKey(p)),p.version),columns,
-      versions.get(p.id),[['sop','版本计划量']],{committee:true})).join('');
+      versions.get(p.id),[['sop','版本计划量']],{committee:true,receipts:receipts.version(p,modelGroupKey(p))})).join('');
   return table+(versionRows?`<details class="committee-version-detail"><summary>版本明细${combined?' · 记录 #'+esc(decision.id):''}</summary>
     ${archiveSheet('计委版本明细',columns,versionRows)}</details>`:'');
 }
@@ -737,12 +789,19 @@ function finishSnapshotRows(){
 function renderSnapshot(detail) {
   const snapshot=detail.snapshot, meta=detail.meta||snapshot.meta||{};
   const {months,products,groups}=snapshotMatrix(detail);
-  const columns=archiveColumns(months);
+  const columns=archiveColumns(months,(snapshot.business_date||snapshot.cutoff_at||'').slice(0,7),'快照月');
+  const scope=detail.receipt_scope||{};
+  const entries=products.map(p=>scope[p.id]).filter(Boolean);
+  const summaries=Object.fromEntries(entries.filter(p=>p.summary_generation).map(p=>[p.summary_generation,p.model_key]));
+  const receipts=archiveReceipts(columns,entries.map(p=>p.model_key),summaries);
   const lines=archiveWithTotals(products,archiveGroups(detail.brand_totals||[],row=>row.brand),months);
   const infoFields=[['owner','维护人'],['reason','调整原因'],['notes','调整说明']];
   const hasInfo=detail.plans?.some(row=>infoFields.some(([field])=>row[field]));
-  const rowHtml=({item:product,cells,label,rowClass})=>{
+  const rowHtml=({item:product,brand,cells,label,rowClass})=>{
+    let actuals=receipts.aggregate(brand);
     if(product){
+      const entry=scope[product.id];
+      actuals=entry?.is_model?receipts.model(entry.model_key):receipts.version(product,entry?.model_key);
       cells=groups.get(product.id)||new Map();
       label=archiveLabel([product.brand,product.model].filter(Boolean).join(' · '),product.version||product.id);
     }
@@ -751,7 +810,7 @@ function renderSnapshot(detail) {
     if(values.some(row=>row.forecast!=null))metrics.push(['forecast','预测销量']);
     if(values.some(row=>row.actual_receipt!=null))metrics.push(['actual_receipt','实际入库量']);
     return archiveMetricRows(label,columns,cells,metrics,{
-      rowClass,infoFields:product?infoFields.filter(([field])=>values.some(row=>row[field])):[]
+      rowClass,receipts:actuals,infoFields:product?infoFields.filter(([field])=>values.some(row=>row[field])):[]
     });
   };
   const batchSize=32;

@@ -1,8 +1,8 @@
 """Plan quantities and differences in immutable historical snapshots."""
 from collections import defaultdict
 
-from .plan_scope import effective_products, plan_total
-from .source_rules import (_generations as source_generations, generation_parent,
+from .plan_scope import effective_products, is_model_plan, plan_total
+from .source_rules import (MergeRuleError, _generations as source_generations, generation_parent,
                            normalize_generation, project_generation_hierarchy, project_generation_sources)
 
 
@@ -13,6 +13,20 @@ def snapshot_catalog(payload):
     if rules["groups"]:
         return project_generation_hierarchy(catalog, rules)[0]
     return project_generation_sources(catalog, "detail", rules)[0]
+
+
+def snapshot_receipt_scope(payload):
+    """Keep generation identities when the history view reduces products to display labels."""
+    from .committee import _model_groups
+
+    try:
+        groups = _model_groups(snapshot_catalog(payload))
+    except MergeRuleError:
+        # A legacy snapshot can still display its frozen plans without a safe receipt match.
+        return {}
+    return {product["id"]: {"model_key": key, "is_model": is_model_plan(product),
+                            "summary_generation": product.get("summary_generation")}
+            for key, products in groups.items() for product in products}
 
 
 def freeze_summary_plans(payload, groups):

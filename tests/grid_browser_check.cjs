@@ -353,6 +353,7 @@ async function checkCommitteeComparison(page,state) {
   await detail.getByText('暂无已填写的计委量').waitFor();
   assert.equal(await detail.locator('table').count(),0);
   await checkCommitteeSupplement(page,state);
+  await checkArchiveReceipts(page,state);
   await checkArchiveHeight(page,items[0]);
 }
 
@@ -423,6 +424,61 @@ async function checkCommitteeSupplement(page,state){
     });
     await table.locator('.total-row .annual-total').filter({hasText:/^0$/}).waitFor({timeout:4000});
     assert.equal(await page.locator('[data-committee-decision="12"].active').count(),1);
+  }
+}
+
+async function checkArchiveReceipts(page,state){
+  const model_key='智界|R7 2026款',parent='智界 R7 汇总';
+  const child=JSON.stringify(['member',parent,'智界','R7 单代际']);
+  const receipt=(month,quantity,status='settled')=>({model_key,month,quantity,status});
+  state.receipt_actuals=[receipt('2026-01',0),receipt('2026-02',666,'pending'),
+    receipt('2026-09',50),receipt('2026-10',900),receipt('2027-01',700),
+    {...receipt('2026-09',20),model_key:child},{...receipt('2026-09',888),model_key:'智界|空车型'}];
+  state.version_receipt_actuals=[{product_id:'x',month:'2026-09',quantity:12,status:'settled'}];
+  const decision={id:21,level:2,meeting_no:1,period:'2026-11',scope:'all',model_count:2,owner:'测试',
+    meeting_date:'2026-10-20',recorded_at:'2026-12-01T10:00:00+08:00'};
+  const amounts=[120,80,100,10].map((sop,i)=>({model_key,sop,month:['2026-10','2026-11','2026-12','2027-01'][i]}));
+  const batch_amounts=[...amounts.map(a=>({...a,decision_id:21})),{...amounts[0],decision_id:22},
+    {...amounts[1],decision_id:22,model_key:child,sop:5},{...amounts[1],decision_id:22,model_key:'智界|空车型',sop:null}];
+  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[decision,{...decision,id:22}]}}));
+  await page.route(origin+'/api/committee-decisions/21',route=>route.fulfill({json:{
+    decision,amounts,batch_amounts,summary_models:{[parent]:model_key}
+  }}));
+  // The snapshot includes a September plan, but the committee record starts in October.
+  const months=['2026-09',...amounts.map(r=>r.month)];
+  const plans=[{product_id:'m',month:months[0],sop:999,forecast:600},
+    ...amounts.map(({month,sop})=>({product_id:'m',month,sop})),{product_id:'x',month:months[1],sop:10}];
+  await page.route(origin+'/api/snapshots/2?view=plans',route=>route.fulfill({json:{
+    snapshot:{id:2,kind:'daily',label:'月末快照',business_date:'2026-10-31',cutoff_at:'2026-11-01T00:00:00+08:00'},
+    meta:{months},plans,products:[{id:'m',brand:'智界',model:'R7 2026款',version:'车型总量（不分版本）'},
+      {id:'x',brand:'智界',model:'R7 2026款',version:'Pro'}],
+    receipt_scope:{m:{model_key,is_model:true},x:{model_key,is_model:false}},
+    brand_totals:plans.filter(p=>p.product_id==='m').map(p=>({...p,brand:'智界'}))
+  }}));
+  const totals=async grid=>{
+    for(const selector of ['.total-row','.group-row','.model-row']){
+      const row=grid.locator(selector+'.metric-plan-row').filter({hasNotText:/单代际|Pro/}).first();
+      const annual=row.locator('td.annual-total');
+      assert.deepEqual(await annual.allTextContents(),['350','10']);
+      assert.match(await annual.first().getAttribute('title'),/实际入库 50 台（2\/9 个月） · 计划 300 台/);
+    }
+  };
+  for(const width of [1440,375]){
+    await page.setViewportSize({width,height:900});
+    await page.reload();
+    await page.locator('.top-nav [data-page="history"]').click();
+    await page.locator('[data-committee-decision="21"]').click();
+    const committee=page.locator('[aria-label="计委车型总量"]');
+    await committee.waitFor();
+    await totals(committee);
+    assert.equal(await committee.locator('.model-row').filter({hasText:'单代际'}).locator('.annual-total').first().innerText(),'25');
+    await page.locator('[data-snapshot="2"]').click();
+    await page.locator('#snapshot-detail h2').filter({hasText:'月末快照'}).waitFor();
+    const grid=page.locator('[aria-label="快照计划明细"]');
+    await totals(grid);
+    assert.equal(await grid.locator('.total-row.metric-plan-row td.number').first().innerText(),'999');
+    assert.equal(await grid.locator('.total-row.metric-lock-row .annual-total').first().innerText(),'600');
+    assert.equal(await grid.locator('.model-row').filter({hasText:'Pro'}).locator('.annual-total').first().innerText(),'22');
   }
 }
 

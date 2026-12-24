@@ -12,7 +12,7 @@ from tests.committee_fixture import confirm_month
 from sop.committee_adjustments import adjustment_report
 from sop.plan_scope import MODEL_PLAN_LABEL, is_model_plan, plan_total
 from sop.reconcile_baseline import capture_baseline
-from sop.snapshot_plans import snapshot_brand_totals
+from sop.snapshot_plans import snapshot_brand_totals, snapshot_receipt_scope
 from sop.store import ConflictError, SOPStore, TZ, ValidationError
 
 
@@ -241,6 +241,12 @@ class SummaryHierarchyTest(unittest.TestCase):
         self.groups = {self.group: ["智界 R7 2026款"]}
         self.write_rules(); self.store.state()
         original = self.store.get_snapshot(manual["snapshot"]["id"])
+        scope = snapshot_receipt_scope(original)
+        self.assertEqual(json.loads(scope["old"]["model_key"]), ["member", self.group, "智界", "R7 2025款"])
+        self.assertNotEqual(scope["new"]["model_key"], scope["old"]["model_key"])
+        self.assertFalse(scope["old"]["is_model"])
+        self.assertEqual(scope[parent["id"]], {"model_key": "智界|R7 2026款", "is_model": True,
+                                               "summary_generation": self.group})
         totals = snapshot_brand_totals(original)
         self.assertEqual([r["sop"] for r in totals if r["month"] == "2026-11" and r["brand"] == "智界"], [30])
         self.assertEqual(next(row["sop"] for row in original["plans"] if row["product_id"] == parent["id"] and row["month"] == "2026-11"), 30)
