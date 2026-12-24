@@ -503,18 +503,22 @@ function archiveMetricRows(label,columns,cells,metrics,{committee=false,infoFiel
   }).join('');
   return `<tbody>${rows}</tbody>`;
 }
-function archiveModelTotals(models,summaryModels,months){
+function archiveContributions(models,summaryModels){
   const contributions=new Map();
   for(const [id,cells] of models){
     const {brand,parent}=committeeModelInfo(id);
     if(!contributions.has(brand))contributions.set(brand,[]);
     const parentCells=parent&&models.get(summaryModels[parent]);
-    contributions.get(brand).push(parentCells?new Map([...cells].filter(([month])=>{
+    const counted=parentCells?new Map([...cells].filter(([month])=>{
       const total=parentCells.get(month);
       return total?.sop==null&&!total?.conflict;
-    })):cells);
+    })):cells;
+    contributions.get(brand).push({id,cells:counted});
   }
-  return new Map([...contributions].map(([brand,groups])=>[brand,archiveMonthlyTotals(groups,months)]));
+  return contributions;
+}
+function archiveBrandTotals(contributions,months){
+  return new Map([...contributions].map(([brand,groups])=>[brand,archiveMonthlyTotals(groups.map(g=>g.cells),months)]));
 }
 function archiveReceipts(columns,modelKeys,summaryModels,aliases={}){
   const months=columns.flatMap(c=>c.prior||[]);
@@ -526,10 +530,12 @@ function archiveReceipts(columns,modelKeys,summaryModels,aliases={}){
     }));
   }
   for(const id of new Set(modelKeys))models.set(id,amounts(modelReceipts,aliases[id]||id));
-  const brands=archiveModelTotals(models,summaryModels,months);
+  const contributions=archiveContributions(models,summaryModels);
+  const brands=archiveBrandTotals(contributions,months);
   const total=archiveMonthlyTotals([...brands.values()],months);
   const catalog=new Map(allProducts().map(p=>[p.id,p]));
   return {
+    contributions,
     model:id=>models.get(id),
     aggregate:brand=>brand?brands.get(brand):total,
     version(product,id){
@@ -539,20 +545,63 @@ function archiveReceipts(columns,modelKeys,summaryModels,aliases={}){
     }
   };
 }
-function committeeSheets(models,months,{products=[],plans=[],decision,summary_models={},batch_amounts=[]},combined){
+function committeeReceipts(columns,models,records,coverage,summaryModels,aliases={}){
+  // Retired models can be absent even from the original "all" or brand selection.
+  // Keep the union of effective scopes, including blank cells for model selections.
+  const all=records.some(r=>r?.scope==='all');
+  const brands=new Set(records.flatMap(r=>r?.scope==='brands'?r.brands:[]));
+  const current=id=>aliases[id]||id;
+  const selected=new Set(coverage.map(r=>current(r.model_key||modelGroupKey(r))));
+  const prior=new Set(columns.flatMap(c=>c.prior||[]));
+  const ids=new Map([...models.keys()].map(id=>[current(id),id]));
+  for(const receipt of modelReceipts.values()){
+    const id=receipt.model_key;
+    if(ids.has(id)||!prior.has(receipt.month)||confirmedReceipt(receipt)==null)continue;
+    if(all||selected.has(id)||brands.has(committeeModelInfo(id).brand))ids.set(id,id);
+  }
+  // The ledger also contains parent totals derived from members outside the meeting.
+  const parents={...summaryModels};
+  for(const p of allProducts()){
+    if(p.summary_generation&&!p.read_only&&!parents[p.summary_generation])
+      parents[p.summary_generation]=modelGroupKey(p);
+  }
+  for(const name of Object.keys(parents))parents[name]=ids.get(current(parents[name]))||parents[name];
+  return archiveReceipts(columns,ids.values(),parents,aliases);
+}
+function committeeReceiptSubtotal(columns,groups){
+  const values=columns.map(({year,prior})=>{
+    if(!year)return '<td></td>';
+    const entries=groups.map(({id,cells})=>({id,sop:archiveSum(prior.map(m=>cells.get(m))).sop}))
+      .filter(row=>row.sop!=null);
+    const title=entries.map(({id,sop})=>`${committeeModelName(id)} ${fmt(sop)} 台`).join(' · ');
+    const total=archiveSum(entries).sop;
+    return `<td class="number annual-total calendar-plan" title="${esc(title)}">${total==null?'':fmt(total)}</td>`;
+  }).join('');
+  return `<tbody><tr class="receipt-subtotal metric-plan-row"><th scope="row" class="sticky-name">仅前月入库</th>
+    <td class="sticky-metric"><span class="metric-label">入库量</span></td>${values}</tr></tbody>`;
+}
+function committeeSheets(models,months,{products=[],plans=[],decision,summary_models={},amounts=[],batch_amounts=[]},combined){
   const ids=combined?[...new Set(batch_amounts.map(row=>row.decision_id))]:[decision.id];
-  const dates=ids.map(id=>id===decision.id?decision:committeeHistoryById.get(id));
-  const monthsHeld=new Set(dates.map(d=>d?.meeting_date?.slice(0,7)).filter(Boolean));
+  const records=ids.map(id=>id===decision.id?decision:committeeHistoryById.get(id));
+  const monthsHeld=new Set(records.map(d=>d?.meeting_date?.slice(0,7)).filter(Boolean));
   const [held]=monthsHeld;
   const columns=monthsHeld.size===1?archiveColumns(months,held,'决议月'):archiveColumns(months,decision.period,'按计委期次');
   const batchKey=[decision.period,decision.level,decision.meeting_no||1].join('|');
-  const receipts=archiveReceipts(columns,models.keys(),summary_models,state.committee?.model_aliases?.[batchKey]);
-  const modelsByBrand=sortedProducts([...models].map(([id,cells])=>({...committeeModelInfo(id),cells,modelKey:id})));
-  const byBrand=archiveModelTotals(models,summary_models,months);
-  const modelRows=archiveWithTotals(modelsByBrand,byBrand,months).map(({item,brand,label,cells,rowClass})=>
-    archiveMetricRows(item?archiveLabel(item.name):label,columns,item?.cells||cells,[['sop','计委量']],{
+  const receipts=committeeReceipts(columns,models,records,combined?batch_amounts:amounts,summary_models,
+    state.committee?.model_aliases?.[batchKey]);
+  const items=[...models].map(([id,cells])=>({...committeeModelInfo(id),cells,modelKey:id}));
+  for(const [brand,groups] of receipts.contributions){
+    const extra=groups.filter(({id,cells})=>!models.has(id)&&[...cells.values()].some(row=>row.sop!=null));
+    if(extra.length)items.push({brand,extra});
+  }
+  if(!items.length)return '';
+  const byBrand=archiveBrandTotals(archiveContributions(models,summary_models),months);
+  const modelRows=archiveWithTotals(sortedProducts(items),byBrand,months).map(({item,brand,label,cells,rowClass})=>{
+    if(item?.extra)return committeeReceiptSubtotal(columns,item.extra);
+    return archiveMetricRows(item?archiveLabel(item.name):label,columns,item?.cells||cells,[['sop','计委量']],{
       committee:true,rowClass,modelKey:item?.modelKey,receipts:item?receipts.model(item.modelKey):receipts.aggregate(brand)
-    })).join('');
+    });
+  }).join('');
   const table=archiveSheet('计委车型总量',columns,modelRows,false);
   const versions=archiveGroups(plans,row=>row.product_id);
   const versionRows=sortedProducts(products).filter(p=>!p.read_only&&!isModelPlan(p)&&
@@ -577,7 +626,8 @@ function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
   const groups=recordIds.size>1||combined?filledCommitteeModels(committeeComparisonRows(batch)):[];
   const canCompare=recordIds.size>1&&groups.length>0;
   const rows=combined?groups:filledCommitteeModels(amounts);
-  const months=[...new Set(rows.map(row=>row.month))].sort();
+  const calendar=rows.length?rows:combined?batch:amounts;
+  const months=[...new Set(calendar.map(row=>row.month))].sort();
   const models=archiveGroups(rows,row=>row.model_key||modelGroupKey(row));
   const conflicts=combined?groups.filter(row=>row.conflict).length:0;
   const selected=`记录 #${esc(decision.id)}${decision.correction_status?' · '+esc(decision.correction_status):''}`;
@@ -594,7 +644,7 @@ function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
       <div class="toolbar">${correct}${amounts.length?button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small'):''}
         ${canDelete?'<button type="button" class="button small danger" id="delete-committee" aria-haspopup="dialog">删除记录</button>':''}
         ${canCompare?'<button type="button" class="button small" id="open-committee-comparison" aria-haspopup="dialog">同次计委决策核对</button>':''}
-      </div></div>${rows.length?committeeSheets(models,months,detail,combined):'<div class="empty-state compact">暂无已填写的计委量</div>'}</section>`;
+      </div></div>${committeeSheets(models,months,detail,combined)||'<div class="empty-state compact">暂无已填写的计委量</div>'}</section>`;
   const toggle=$('#committee-selected-only');
   if(toggle)toggle.onclick=()=>{
     renderCommitteeDecision(detail,!selectedOnly);

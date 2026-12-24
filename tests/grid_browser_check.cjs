@@ -354,6 +354,7 @@ async function checkCommitteeComparison(page,state) {
   assert.equal(await detail.locator('table').count(),0);
   await checkCommitteeSupplement(page,state);
   await checkArchiveReceipts(page,state);
+  await checkEarlyReceipts(page,state);
   await checkArchiveHeight(page,items[0]);
 }
 
@@ -455,12 +456,13 @@ async function checkArchiveReceipts(page,state){
     receipt_scope:{m:{model_key,is_model:true},x:{model_key,is_model:false}},
     brand_totals:plans.filter(p=>p.product_id==='m').map(p=>({...p,brand:'智界'}))
   }}));
-  const totals=async grid=>{
+  const totals=async (grid,includeEarlier=false)=>{
     for(const selector of ['.total-row','.group-row','.model-row']){
       const row=grid.locator(selector+'.metric-plan-row').filter({hasNotText:/单代际|Pro/}).first();
       const annual=row.locator('td.annual-total');
-      assert.deepEqual(await annual.allTextContents(),['350','10']);
-      assert.match(await annual.first().getAttribute('title'),/实际入库 50 台（2\/9 个月） · 计划 300 台/);
+      const extra=includeEarlier&&selector!=='.model-row';
+      assert.deepEqual(await annual.allTextContents(),[extra?'1,238':'350','10']);
+      assert.ok((await annual.first().getAttribute('title')).includes(`实际入库 ${extra?938:50} 台（2/9 个月） · 计划 300 台`));
     }
   };
   for(const width of [1440,375]){
@@ -470,7 +472,8 @@ async function checkArchiveReceipts(page,state){
     await page.locator('[data-committee-decision="21"]').click();
     const committee=page.locator('[aria-label="计委车型总量"]');
     await committee.waitFor();
-    await totals(committee);
+    await totals(committee,true);
+    assert.deepEqual(await committee.locator('.receipt-subtotal .annual-total').allTextContents(),['888','']);
     assert.equal(await committee.locator('.model-row').filter({hasText:'单代际'}).locator('.annual-total').first().innerText(),'25');
     await page.locator('[data-snapshot="2"]').click();
     await page.locator('#snapshot-detail h2').filter({hasText:'月末快照'}).waitFor();
@@ -479,6 +482,42 @@ async function checkArchiveReceipts(page,state){
     assert.equal(await grid.locator('.total-row.metric-plan-row td.number').first().innerText(),'999');
     assert.equal(await grid.locator('.total-row.metric-lock-row .annual-total').first().innerText(),'600');
     assert.equal(await grid.locator('.model-row').filter({hasText:'Pro'}).locator('.annual-total').first().innerText(),'22');
+  }
+}
+
+async function checkEarlyReceipts(page,state){
+  const active='智界|R7 2026款',retired='智界|S7 2025款',other='享界|S9 2024款';
+  const decision={id:31,level:2,meeting_no:1,period:'2026-09',meeting_date:'2026-09-12',
+    recorded_at:'2026-10-01T10:00:00+08:00',scope:'brands',brands:['智界'],owner:'测试',model_count:1};
+  const second={...decision,id:32,scope:'models',brands:[],model_keys:[other]};
+  const amounts=[{decision_id:31,model_key:active,month:'2026-09',sop:300}];
+  const batch_amounts=[...amounts,{decision_id:32,model_key:other,month:'2026-09',sop:null}];
+  const months=[1,2,3,4,5].map(n=>'2026-0'+n);
+  state.products.push({id:'s7-old',brand:'智界',model:'S7 2025款',version:'Pro',active:false,end_month:'2026-05'});
+  state.plans.push(...months.map(month=>({product_id:'s7-old',month,sop:130})),
+    {product_id:'x',month:'2026-07',sop:1234}); // No receipt: an earlier plan cannot fill the gap.
+  const actual=(model_key,month,quantity,status='settled')=>({model_key,month,quantity,status});
+  state.receipt_actuals=[...months.map(m=>actual(retired,m,100)),actual(active,'2026-08',50),
+    actual(retired,'2026-06',200,'pending'),actual(retired,'2026-09',700),actual(retired,'2025-12',900),
+    actual(other,'2026-01',0),actual('享界|S9 2026款','2026-01',400)];
+  await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{items:[decision,second]}}));
+  await page.route(origin+'/api/committee-decisions/31',route=>route.fulfill({json:{decision,amounts,batch_amounts}}));
+  for(const width of [1440,375]){
+    await page.setViewportSize({width,height:900});
+    await page.reload();
+    await page.locator('.top-nav [data-page="history"]').click();
+    await page.locator('[data-committee-decision="31"]').click();
+    const grid=page.locator('[aria-label="计委车型总量"]');
+    await grid.waitFor();
+    assert.deepEqual(await grid.locator('.total-row .number').allTextContents(),['300','850']);
+    assert.deepEqual(await grid.locator('.group-row .annual-total').allTextContents(),['850','0']);
+    assert.deepEqual(await grid.locator('.model-row .annual-total').allTextContents(),['350']);
+    const extras=grid.locator('.receipt-subtotal .annual-total');
+    assert.deepEqual(await extras.allTextContents(),['500','0']);
+    assert.match(await extras.first().getAttribute('title'),/S7 2025款 500 台/);
+    await page.locator('#committee-selected-only').click();
+    assert.deepEqual(await extras.allTextContents(),['500']);
+    assert.equal(await grid.locator('.total-row .annual-total').innerText(),'850');
   }
 }
 
