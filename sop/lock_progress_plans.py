@@ -26,6 +26,7 @@ def current_scope(store):
     active = store._published_order_rules()
     if active is not None:
         data = {"products": store._catalog_items()}
+        active = store._planning_rules(data["products"], active)
         if store.settings().get("generation_mode") == "summary":
             return project_generation_hierarchy(data, active)[0]
         data["products"] = [p for p in data["products"] if not p.get("summary_generation")]

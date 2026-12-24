@@ -201,7 +201,7 @@ def subjects_from_sheets(sheets):
     return subjects
 
 
-def latest_subjects(subjects):
+def latest_subjects(subjects, *, all_years=False):
     """Match latestQuickGenerations in 订单分析/templates/dashboard.js."""
     candidates, newest = {}, {}
     for name, info in subjects.items():
@@ -214,7 +214,8 @@ def latest_subjects(subjects):
         candidates[name] = (family, year, (model, info["is_aggregate"]))
     winners = {}
     for name, (family, year, key) in candidates.items():
-        if year == newest[family] and (key not in winners or name < winners[key]):
+        key = (key, year)
+        if (all_years or year == newest[family]) and (key not in winners or name < winners[key]):
             winners[key] = name
     return {name: subjects[name] for name in winners.values()}
 
@@ -235,8 +236,8 @@ def publication_subjects(data):
             if eligible(name, secondary) and all(eligible(member, secondary) for member in info["members"])}
 
 
-def order_rules(subjects):
-    active = latest_subjects(subjects)
+def order_rules(subjects, *, all_years=False):
+    active = latest_subjects(subjects, all_years=all_years)
     groups = {name: info["members"] for name, info in active.items()
               if info["is_aggregate"] or info["members"]}
     signature = hashlib.sha256(json.dumps(active, ensure_ascii=False, sort_keys=True).encode()).hexdigest()

@@ -898,9 +898,9 @@ function modelSale(generation,month){
 }
 function sumSales(ps,month, data=salesIndex,allowModelTotals=ps.length>1) {
   let value=0,modelReference=false,referenceConflict=false,summaryKnown=0,summaryTotal=0;
-  const parents=allowModelTotals?ps.filter(p=>isModelPlan(p)&&p.summary_generation):[];
+  const parents=allowModelTotals?ps.filter(p=>isModelPlan(p)&&(p.summary_generation||p.model_lock_generation)):[];
   const parentKeys=new Set(parents.map(modelGroupKey));
-  for(const parent of parents){summaryTotal++;const ref=modelSale(parent.summary_generation,month);if(ref?.value!=null){value+=ref.value;summaryKnown++;modelReference=true;}}
+  for(const parent of parents){summaryTotal++;const ref=modelSale(parent.summary_generation||parent.model_lock_generation,month);if(ref?.value!=null){value+=ref.value;summaryKnown++;modelReference=true;}}
   ps=ps.filter(p=>!isModelPlan(p)&&!parentKeys.has(modelGroupKey(p)));
   const groups=new Map(),modelScoped=new Set(),known=new Set(),references=[];
   ps.forEach(p=>productGenerations(p).forEach(g=>{if(!groups.has(g))groups.set(g,[]);groups.get(g).push(p);}));
@@ -1244,7 +1244,7 @@ function catalogSourceLookup() {
   const versions=indexSheets(allSales(),'product_id'), models=indexSheets(allModelSales(),'generation');
   return p=>{
     const isModel=isModelPlan(p);
-    const version=isModel?'':(p.configuration||p.source_version);
+    const version=isModel?'':(p.source_versions?.join('、')||p.configuration||p.source_version);
     const generation=p.source_generation||p.generation;
     const identity=(names)=>[...names,version].filter(Boolean).join(' · ');
     if(p.source_backed&&p.source_present===false){
@@ -1265,6 +1265,11 @@ function catalogSourceLookup() {
       if(!names.size&&p.source_present&&p.source_backed&&sheets.has(generation+'by月'))names.add(generation);
     }
     if(!names.size){
+      if(isModel){
+        const match=lockModelChoices().find(x=>x.brand===p.brand&&x.model===p.model);
+        if(match)return match.generation;
+      }
+      if(p.source_backed&&generation)return identity([generation]);
       if(p.source_backed===false)return '手工建立 · 尚未关联销量来源';
       return [identity([generation]),'来源位置未记录'].filter(Boolean).join(' · ');
     }
@@ -1295,7 +1300,7 @@ function productManager() {
           <td><span class="badge ${p.active===false?'neutral':'good'}">${p.active===false?'已停用':'使用中'}</span></td>
           <td title="${esc(source)}">${esc(source)}</td>
           <td><button type="button" class="button small" data-catalog-edit="${esc(p.id)}" aria-label="维护${title} ${esc(p.version)}">维护</button>
-          <button type="button" class="button small" data-catalog-bind="${esc(p.id)}" aria-label="关联${esc(p.model)} ${esc(p.version)}的销量来源">关联来源</button></td></tr>`);
+          ${isModelPlan(p)?'':`<button type="button" class="button small" data-catalog-bind="${esc(p.id)}" aria-label="关联${esc(p.model)} ${esc(p.version)}的销量来源">关联来源</button>`}</td></tr>`);
       });
     }
     return rows.join('');
@@ -1372,17 +1377,54 @@ function productFormError(err) {
   const el=$('#catalog-error');el.textContent=err.message;el.focus();
 }
 function bindProductSource(id) {
-  const p=allProducts().find(x=>x.id===id);if(!p)return;
-  if(p.read_only)return toast('自动汇总的版本行只读，请展开单代际维护成员计划',true);
-  const sourceFor=catalogSourceLookup();
-  const candidates=allProducts().filter(x=>!x.read_only&&!x.summary_generation&&x.id!==id&&x.source_backed&&x.source_present!==false&&!allPlans().some(r=>r.product_id===x.id)&&!(state.receipts||[]).some(r=>r.product_id===x.id));
-  openDialog(`<form id="bind-source-form"><h2>关联销量来源</h2><p class="subtitle">${esc(p.brand)} · ${esc(p.model)} · ${esc(p.version)}</p><div id="catalog-error" class="inline-error" role="alert" tabindex="-1"></div><div class="form-grid"><label class="field full">对应的销量版本<select id="bind-source" required><option value="">请选择并核对来源</option>${candidates.map(x=>{
-    const name=`${x.brand} ${x.model} · ${x.version}`, source=sourceFor(x);
-    return opt(x.id,name===source?name:`${name}（${source}）`,'');
-  }).join('')}</select></label><label class="field full">维护人<input id="bind-owner" value="${esc(owner)}" required maxlength="100"></label></div><p class="form-help">关联后合并为当前版本。</p>${candidates.length?'':'<p class="inline-error">当前没有可关联的来源版本。</p>'}<div class="dialog-actions">${button('返回目录','manage-products')}<button type="submit" class="button primary" ${candidates.length?'':'disabled'}>关联并更新模板</button></div></form>`);
-  $('#bind-source-form').onsubmit=async e=>{e.preventDefault();const save=$('button[type="submit"]',e.target);save.disabled=true;try{
-    await saveCatalog([{id:p.id,revision:p.revision||0,bind_source_id:$('#bind-source').value}],$('#bind-owner').value.trim());
-  }catch(err){productFormError(err);save.disabled=false;}};
+  const p=allProducts().find(x=>x.id===id);
+  if(!p||p.read_only||isModelPlan(p))return;
+  const sourceFor=catalogSourceLookup(),used=new Set([...allPlans(),...(state.receipts||[])].map(r=>r.product_id));
+  const sameModel=x=>catalogKey(x.brand)===catalogKey(p.brand)&&catalogKey(x.model)===catalogKey(p.model);
+  const candidates=allProducts().filter(x=>!x.read_only&&!x.summary_generation&&!isModelPlan(x)&&
+    x.source_backed&&x.source_present!==false&&sameModel(x));
+  const rows=candidates.map(x=>{
+    const own=x.id===p.id;
+    const reason=own?'已关联':x.source_reserved||x.source_ids?.some(sid=>sid!==x.id)?'已占用':used.has(x.id)?'已维护':'';
+    return `<label class="source-choice"><input type="checkbox" name="source" value="${esc(x.id)}" ${own?'checked':''} ${reason?'disabled':''}>
+      <span>${esc(sourceFor(x))}</span>${reason?`<small>${reason}</small>`:''}</label>`;
+  });
+  openDialog(`<form id="bind-source-form"><h2>关联销量来源</h2>
+    <div class="version-fields-heading"><strong>${esc(p.brand)} ${esc(p.model)} · ${esc(p.version)}</strong>
+      <label class="checkbox-label"><input type="checkbox" id="bind-all">全选</label></div>
+    <div id="catalog-error" class="inline-error" role="alert" tabindex="-1"></div>
+    <div id="bind-source" role="group" aria-label="对应的销量版本">${rows.join('')||'<div class="empty">暂无同年款来源版本</div>'}</div>
+    <label class="field">维护人<input id="bind-owner" value="${esc(owner)}" ${hasTrustedOperator()?'readonly':''} required maxlength="100"></label>
+    <div class="dialog-actions">${button('返回目录','manage-products')}<button type="submit" class="button primary" disabled>确认关联</button></div></form>`);
+  const form=$('#bind-source-form'),all=$('#bind-all'),save=$('button[type="submit"]',form);
+  const available=$$('input[name="source"]:not(:disabled)',form);
+  const chosen=()=>available.filter(x=>x.checked).map(x=>x.value);
+  function sync(){
+    const count=chosen().length;
+    all.disabled=!available.length;
+    all.checked=count>0&&count===available.length;
+    all.indeterminate=count>0&&!all.checked;
+    save.disabled=!count;
+    save.textContent=count?`确认关联（${count}）`:'确认关联';
+  }
+  all.onchange=()=>{for(const box of available)box.checked=all.checked;sync();};
+  $('#bind-source').onchange=sync;
+  sync();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(save.disabled)return;
+    const ids=chosen();
+    save.disabled=true;
+    all.disabled=true;
+    for(const box of available)box.disabled=true;
+    try{
+      await saveCatalog([{id:p.id,revision:p.revision||0,bind_source_ids:ids}],$('#bind-owner').value.trim());
+    }catch(err){
+      productFormError(err);
+      for(const box of available)box.disabled=false;
+      sync();
+    }
+  };
 }
 async function saveCatalog(changes,newOwner,modelGroups) {
   if(changes.some(change=>allProducts().find(p=>p.id===change.id)?.read_only))throw new Error('自动汇总的版本行只读，请展开单代际维护成员计划');
@@ -1469,6 +1511,32 @@ async function createCatalogModel(items,newOwner){
   if(!brandIncluded(addedBrand,showWenjie,showShangjie))setOptionalBrandVisibility(addedBrand,true);
   await refreshCatalog(newOwner,'车型已新增');
 }
+function catalogKey(value){return String(value||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase();}
+function lockModelChoices(){
+  if(state.lock_models)return state.lock_models;
+  const candidates=new Map();
+  for(const row of allModelSales()){
+    if(row.metric==='locked_orders'&&row.value!=null&&row.brand&&row.model)candidates.set(modelGroupKey(row),row);
+  }
+  return [...candidates.values()];
+}
+function setupLockModelChoices(){
+  const brandInput=$('#catalog-brand'),modelInput=$('#catalog-model'),list=$('#catalog-models');
+  const choices=lockModelChoices().filter(x=>/20\d{2}款/.test(x.model))
+    .sort((a,b)=>compareBrands(a.brand,b.brand)||a.model.localeCompare(b.model,'zh-CN',{numeric:true}));
+  function update(){
+    const key=catalogKey(brandInput.value);
+    list.innerHTML=choices.filter(x=>!key||catalogKey(x.brand)===key)
+      .map(x=>`<option value="${esc(x.model)}" label="${esc(x.brand)}"></option>`).join('');
+  }
+  brandInput.oninput=update;
+  modelInput.oninput=()=>{
+    if(brandInput.value.trim())return;
+    const match=choices.filter(x=>catalogKey(x.model)===catalogKey(modelInput.value));
+    if(match.length===1){brandInput.value=match[0].brand;update();}
+  };
+  update();
+}
 function editProduct(id='',newModel=false) {
   const p=allProducts().find(x=>x.id===id)||{brand:brand||'',model:newModel?'':model||'',version:'',active:true,start_month:state.current_month};
   if(p.read_only)return toast('自动汇总的版本行只读，请展开单代际维护成员计划',true);
@@ -1484,13 +1552,14 @@ function editProduct(id='',newModel=false) {
     <div class="form-grid">
       <label class="field">品牌<input id="catalog-brand" ${identityLocked?'readonly':''} list="catalog-brands" value="${esc(p.brand)}" required maxlength="100">
         <datalist id="catalog-brands">${knownBrands.map(b=>`<option value="${esc(b)}">`).join('')}</datalist></label>
-      <label class="field">${newModel?'车型及年款':'车型'}<input id="catalog-model" ${identityLocked?'readonly':''} ${newModel?'placeholder="如 M5 2027款"':'list="catalog-models"'} value="${esc(id?catalogModel(p):p.model)}" required maxlength="100">
+      <label class="field">${newModel?'车型及年款':'车型'}<input id="catalog-model" ${identityLocked?'readonly':''} list="catalog-models" ${newModel?'placeholder="如 M5 2027款"':''} value="${esc(id?catalogModel(p):p.model)}" required maxlength="100">
         <datalist id="catalog-models">${models.map(m=>`<option value="${esc(m)}">`).join('')}</datalist></label>
       ${versionField}${lifecycle}
       <label class="field">维护人<input id="catalog-owner" value="${esc(owner)}" required maxlength="100"></label>
     </div>${id?`<p class="form-help">销量来源　${esc(catalogSourceLookup()(p))}</p>`:''}
     <div class="dialog-actions">${button('返回目录','manage-products')}<button type="submit" class="button primary">保存</button></div></form>`);
   if(!id)setupCatalogVersions();
+  if(newModel)setupLockModelChoices();
   if(!newModel)$('#catalog-active').onchange=()=>{if($('#catalog-active').value==='active'&&p.active===false)$('#catalog-end').value='';};
   $('#catalog-form').onsubmit=async e=>{
     e.preventDefault();
@@ -1510,7 +1579,25 @@ function editProduct(id='',newModel=false) {
       if(id){
         await saveCatalog([{...change,id,revision:p.revision||0,version:$('#catalog-version').value.trim()}],newOwner);
       }else{
-        const items=catalogNewItems(change,$$('#catalog-versions input').map(input=>input.value),newModel);
+        let versions=$$('#catalog-versions input').map(input=>input.value);
+        const match=newModel&&lockModelChoices().find(x=>catalogKey(x.brand)===catalogKey(change.brand)&&catalogKey(x.model)===catalogKey(change.model));
+        if(match){
+          change.brand=match.brand;
+          change.model=match.model;
+          const lockedNames=new Set((match.versions||[]).map(catalogKey));
+          versions=versions.filter(name=>!lockedNames.has(catalogKey(name)));
+          if(allProducts().some(x=>x.brand===match.brand&&x.model===match.model)){
+            if(versions.some(v=>v.trim()))await saveCatalog(catalogNewItems(change,versions,false),newOwner);
+            else {
+              productManager();
+              const search=$('#catalog-search');
+              search.value=change.brand+' '+change.model;
+              search.oninput({target:search});
+            }
+            return;
+          }
+        }
+        const items=catalogNewItems(change,versions,newModel);
         if(newModel)await createCatalogModel(items,newOwner);
         else await saveCatalog(items,newOwner);
       }

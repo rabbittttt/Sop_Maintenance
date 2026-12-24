@@ -325,6 +325,10 @@ assert.equal(get("sumSales(state.products,'2026-08',salesIndex,false).value"),30
 vm.runInContext("salesIndex=new Map();state.model_sales.push({generation:'new',month:'2026-08',metric:'locked_orders',value:200})",context);
 assert.deepEqual(get("sumSales(state.products,'2026-08',salesIndex,true)"),{value:null,known:0,total:1,reference_conflict:true});
 assert.match(get("planMetricRow(state.products,'M5','model','m',['2026-08'],'locks')"),/来源冲突/);
+// A model-only sheet has no version row on which to hang its observation.
+vm.runInContext("state.products=[{id:'total',plan_level:'model',model_lock_generation:'g'}]",context);
+assert.equal(get("sumSales(state.products,'2026-08',salesIndex,true).value"),200);
+assert.equal(get("sumSales(state.products,'2026-08',salesIndex,false).value"),null);
 // A saved hidden choice is explicit; after enabling locks and expanding M5,
 // source version quantities appear in the rolling view while absent months stay blank.
 const screen = {innerHTML:''}, options = {innerHTML:''};

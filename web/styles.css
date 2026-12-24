@@ -442,6 +442,13 @@ dialog .subtitle { margin-bottom: 18px; }
 dialog.catalog-dialog { width: min(960px, calc(100vw - 24px)); padding: 16px 18px; }
 .catalog-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 8px; }
 .catalog-scroll { max-height: 60vh; }
+#bind-source { max-height: 40vh; overflow: auto; margin: 12px 0; border-block: 1px solid var(--border); }
+.source-choice { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 5px 3px; cursor: pointer; }
+.source-choice + .source-choice { border-top: 1px solid var(--border); }
+.source-choice input { flex: none; margin: 0; }
+.source-choice span { overflow-wrap: anywhere; }
+.source-choice small { flex: none; margin-left: auto; color: var(--muted); }
+.source-choice:has(:disabled) { cursor: default; color: var(--muted); }
 .catalog-scroll .detail-table { table-layout: fixed; min-width: 660px; }
 .version-fields-heading, .catalog-version-row { display: flex; align-items: center; gap: 8px; }
 .version-fields-heading { justify-content: space-between; }

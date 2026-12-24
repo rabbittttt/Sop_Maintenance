@@ -13,7 +13,7 @@ from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-from . import dated_plans, correction_ledger
+from . import dated_plans, correction_ledger, model_years
 from .snapshot_plans import compare_plans, freeze_summary_plans
 from .brand import brand_order_key
 from .order_identity import order_rules, publication_subjects, version_id, subject_id
@@ -410,6 +410,11 @@ class SOPStore:
         item["name"] = " ".join(str(item.get(k) or "") for k in ("brand", "model", "version")).strip()
         return item
 
+    def _source_has_history(self, pid):
+        return (self.db.execute("SELECT 1 FROM plans WHERE product_id=? LIMIT 1", (pid,)).fetchone()
+                or self.db.execute("SELECT 1 FROM receipts WHERE product_id=? LIMIT 1", (pid,)).fetchone()
+                or self.db.execute("SELECT 1 FROM business_events WHERE product_id=? AND entity IN ('plan','receipt') LIMIT 1", (pid,)).fetchone())
+
     def _catalog_items(self):
         aliases = self.source_aliases()
         items = []
@@ -421,10 +426,19 @@ class SOPStore:
             item["source_ids"] = sorted({source["id"]} if source.get("id") else set())
             item["source_ids"] = sorted(set(item["source_ids"]) | {sid for sid, target in aliases.items() if target == row["id"]})
             generations = set(item["source_generations"])
+            combined = json.loads(row["overrides_json"]).get("combined_source_ids", [])
+            if combined:
+                item["source_ids"] = sorted(set(item["source_ids"]) | set(combined))
+                item["source_versions"] = []
             for sid in item["source_ids"]:
-                linked = self.db.execute("SELECT source_generations_json FROM product_catalog WHERE id=?", (sid,)).fetchone()
+                linked = self.db.execute("SELECT source_generations_json,source_json FROM product_catalog WHERE id=?", (sid,)).fetchone()
                 if linked:
                     generations.update(json.loads(linked["source_generations_json"]))
+                    if combined:
+                        original = json.loads(linked["source_json"])
+                        label = original.get("configuration") or original.get("version")
+                        if label and label not in item["source_versions"]:
+                            item["source_versions"].append(label)
             item["source_generations"] = sorted(generations)
             items.append(item)
         _mark_name_conflicts(items)
@@ -443,24 +457,49 @@ class SOPStore:
         known = {normalize_generation(row[0]) for row in self.db.execute("SELECT generation FROM generation_summary_history")}
         return summary_names(rules) | (known - members)
 
-    def _remap_sales(self, data, aliases):
+    def _remap_sales(self, data, aliases, pending_groups=None):
         result = dict(data)
         known = self._known_summary_names() if aliases and "order_subjects" not in data.get("meta", {}) else set()
         excluded_aliases = {p["id"] for p in data.get("products", [])
                             if p["id"] in aliases and source_generations(p)
                             and all(normalize_generation(g) in known for g in source_generations(p))}
+        allowed = {}
+        if aliases:
+            for target in set(aliases.values()):
+                row = self.db.execute("SELECT overrides_json FROM product_catalog WHERE id=?", (target,)).fetchone()
+                if row:
+                    allowed[target] = set(json.loads(row[0]).get("combined_source_ids", []))
+        allowed.update(pending_groups or {})
+        generations = {p["id"]: p.get("generation") for p in data.get("products", [])}
+
         def remap(rows):
-            output, keys = [], set()
+            output, seen = {}, defaultdict(set)
             for row in rows:
-                if row["product_id"] in excluded_aliases:
+                sid = row["product_id"]
+                if sid in excluded_aliases:
                     continue
-                item = {**row, "product_id": aliases.get(row["product_id"], row["product_id"])}
-                key = (item["product_id"], item.get("month"), item.get("metric"))
-                if key in keys:
-                    raise ValidationError("关联后同一产品月份出现重复销量；请先核对来源，未合并数量。")
-                keys.add(key)
-                output.append(item)
-            return output
+                target = aliases.get(sid, sid)
+                key = (target, row.get("month"), row.get("metric"))
+                ids = seen[key]
+                if ids:
+                    # Only explicitly selected, distinct versions of the same
+                    # year may contribute to the same metric and month.
+                    union = ids | {sid}
+                    years = {generations.get(source) for source in union}
+                    if (sid in ids or not union <= allowed.get(target, set()) or len(years) != 1
+                            or not all(years) or key[2] not in {"locked_orders", "delivery_reference"}):
+                        raise ValidationError("关联后同一产品月份出现重复销量；请先核对来源，未合并数量。")
+                    item = output[key]
+                    for field in ("value", "source_version_value"):
+                        if row.get(field) is not None:
+                            item[field] = (item.get(field) or 0) + row[field]
+                    item.pop("source_cell", None)
+                    item.pop("source_row", None)
+                    item["source_product_ids"] = sorted(union)
+                else:
+                    output[key] = {**row, "product_id": target}
+                ids.add(sid)
+            return list(output.values())
         result["sales"] = remap(data.get("sales", []))
         if isinstance(data.get("version_reference"), dict):
             result["version_reference"] = {**data["version_reference"], "sales": remap(data["version_reference"].get("sales", []))}
@@ -515,7 +554,7 @@ class SOPStore:
                 with self.sales_path.open("r", encoding="utf-8-sig") as stream:
                     data = json.load(stream)
             subjects = publication_subjects(data)
-            self._order_rules_cache = (key, order_rules(subjects) if subjects is not None else None)
+            self._order_rules_cache = (key, order_rules(subjects, all_years=True) if subjects is not None else None)
         return self._order_rules_cache[1]
 
     def _generation_rules(self):
@@ -540,6 +579,10 @@ class SOPStore:
                     "signature": mode + ":" + rules["signature"], "config_path": rules["config_path"],
                     "derived": False, "hierarchy": mode == "summary"}
 
+    def _planning_rules(self, catalog, rules):
+        month = self.clock().astimezone(TZ).strftime("%Y-%m")
+        return model_years.planning_rules(self.db, month, catalog, rules)
+
     def _catalog_sales(self, data, include_excluded=False):
         rules = self._generation_rules()
         catalog = self._catalog_items()
@@ -550,11 +593,13 @@ class SOPStore:
         # Order summaries have their own lock observations. Older snapshots
         # derived them from members and excluded summary aliases first.
         if "subjects" in rules:
-            source = data
+            rules = self._planning_rules(catalog, rules)
+            source = order_source_view(data, rules)
         else:
             source, _ = project_generation_sources(data, "detail", rules, known)
         result = {**self._remap_sales(source, self.source_aliases()), "products": catalog}
         result.pop("option_mix_sheets", None)
+        result["lock_models"] = model_years.lock_models(data)
         try:
             if mode == "summary":
                 result, warnings = project_generation_hierarchy(result, rules, known)
@@ -770,9 +815,10 @@ class SOPStore:
                 linked = self.db.execute("SELECT * FROM product_catalog WHERE id=?", (primary,)).fetchone()
                 target_row = self.db.execute("SELECT * FROM product_catalog WHERE id=?", (target,)).fetchone()
                 present = int(target in source_products or any(sid in source_products for sid in source_ids))
-                if linked and target_row and (target_row["source_json"] != linked["source_json"] or target_row["source_present"] != present):
-                    self.db.execute("UPDATE product_catalog SET source_json=?,source_present=?,revision=revision+1,updated_at=? WHERE id=?",
-                                    (linked["source_json"], present, current, target))
+                encoded = (json.dumps(source_products[target], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                           if target in source_products else linked["source_json"] if linked else None)
+                if encoded and target_row and (target_row["source_json"] != encoded or target_row["source_present"] != present):
+                    self.db.execute("UPDATE product_catalog SET source_json=?,source_present=?,revision=revision+1,updated_at=? WHERE id=?", (encoded, present, current, target))
                     changed = True
             changed = self._ensure_catalog_fields() or changed
             if changed or not self.db.execute("SELECT 1 FROM catalog_versions LIMIT 1").fetchone():
@@ -970,7 +1016,7 @@ class SOPStore:
                     if is_model_plan({**prior, **overrides}):
                         if not prior.get("summary_generation") and not re.search(r"20\d{2}款", overrides.get("model", prior.get("model", ""))):
                             raise ValidationError("车型总量请填写带年款的车型名称，例如 M5 2026款。")
-                        if change.get("bind_source_id"):
+                        if change.get("bind_source_id") or "bind_source_ids" in change:
                             raise ValidationError("车型总量无需关联版本销量来源。")
                         overrides["plan_level"] = "model"
                     active = change.get("active", prior.get("active", True))
@@ -1007,34 +1053,54 @@ class SOPStore:
                     binding = change.get("bind_source_id")
                     if binding is not None and (not isinstance(binding, str) or not binding):
                         raise ValidationError("关联来源编号无效。")
-                    prepared.append((pid, before, overrides, active, binding, start_month, end_month))
+                    multiple = "bind_source_ids" in change
+                    if multiple:
+                        ids = change["bind_source_ids"]
+                        if (binding is not None or not before or not isinstance(ids, list) or not 1 <= len(ids) <= 500
+                                or any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids)):
+                            raise ValidationError("请勾选不重复的来源版本。")
+                        bindings = ids
+                    else:
+                        bindings = [binding] if binding else []
+                    prepared.append((pid, before, overrides, active, bindings, start_month, end_month))
                 if conflicts:
                     raise ConflictError(conflicts)
-                pending_bindings = {}
-                for pid, before, overrides, active, binding, start_month, end_month in prepared:
-                    if binding is None:
+                pending_bindings, pending_groups = {}, {}
+                source_data = self._read_source_sales()
+                incoming = {p["id"]: p for p in source_data["products"]}
+                for (pid, before, overrides, _, bindings, _, _), change in zip(prepared, body["changes"]):
+                    if not bindings:
                         continue
-                    source = self.db.execute("SELECT * FROM product_catalog WHERE id=?", (binding,)).fetchone()
-                    if binding == pid or not source or not source["source_present"] or not json.loads(source["source_json"]).get("id"):
-                        raise ValidationError("请选择本次销量来源中另一条有效来源记录。")
-                    if binding in aliases or binding in aliases.values() or binding in pending_bindings or binding in seen or pid in pending_bindings:
-                        raise ValidationError("来源已关联或本次请求存在交叉关联，请逐条核对。")
-                    used = (self.db.execute("SELECT 1 FROM plans WHERE product_id=? LIMIT 1", (binding,)).fetchone()
-                            or self.db.execute("SELECT 1 FROM receipts WHERE product_id=? LIMIT 1", (binding,)).fetchone()
-                            or self.db.execute("SELECT 1 FROM business_events WHERE product_id=? AND entity IN ('plan','receipt') LIMIT 1", (binding,)).fetchone())
-                    if used:
-                        raise ValidationError("该来源已填写计划或入库记录，不能关联；请先核对，系统不会自动迁移数量。")
                     if before:
                         prior = self._catalog_product(before)
                         for field in ("brand", "model", "version"):
                             overrides.setdefault(field, prior[field])
-                    pending_bindings[binding] = pid
-                source_data = self._read_source_sales()
+                    for binding in bindings:
+                        if binding == pid or binding not in incoming:
+                            raise ValidationError("请选择本次销量来源中另一条有效来源记录。")
+                        if binding in aliases or binding in aliases.values() or binding in pending_bindings or binding in seen or pid in pending_bindings:
+                            raise ValidationError("来源已关联或本次请求存在交叉关联，请逐条核对。")
+                        if self._source_has_history(binding):
+                            raise ValidationError("该来源已填写计划或入库记录，不能关联；请先核对，系统不会自动迁移数量。")
+                        pending_bindings[binding] = pid
+                    if "bind_source_ids" in change:
+                        ids = set(bindings) | {k for k, v in aliases.items() if v == pid}
+                        if pid in incoming:
+                            ids.add(pid)
+                        identity = model_years.model_key(prior["brand"], product_display_model(prior))
+                        selected_sources = [incoming[i] for i in ids if i in incoming]
+                        names = {p.get("generation") for p in selected_sources}
+                        if (len(names) != 1 or not all(names)
+                                or any(model_years.model_key(p["brand"], product_display_model(p)) != identity
+                                       for p in selected_sources)):
+                            raise ValidationError("仅可关联同品牌、同车型、同年款的来源版本。")
+                        overrides["combined_source_ids"] = sorted(ids)
+                        pending_groups[pid] = ids
                 combined_aliases = {**aliases, **pending_bindings}
-                self._remap_sales(source_data, combined_aliases)
+                self._remap_sales(source_data, combined_aliases, pending_groups)
                 self._validate_model_aliases(source_data, combined_aliases)
                 saved_ids, changed = [], False
-                for pid, before, overrides, active, binding, start_month, end_month in prepared:
+                for pid, before, overrides, active, bindings, start_month, end_month in prepared:
                     encoded = json.dumps(overrides, ensure_ascii=False, sort_keys=True)
                     if before is None:
                         self.db.execute("INSERT INTO product_catalog(id,source_json,overrides_json,active,source_present,revision,created_at,updated_at,start_month,end_month) VALUES (?,?,?,?,?,?,?,?,?,?)", (pid, "{}", encoded, int(active), 0, 1, current, current, start_month, end_month))
@@ -1042,10 +1108,12 @@ class SOPStore:
                     elif overrides != json.loads(before["overrides_json"]) or active != bool(before["active"]) or (start_month, end_month) != (before["start_month"], before["end_month"]):
                         self.db.execute("UPDATE product_catalog SET overrides_json=?,active=?,start_month=?,end_month=?,revision=revision+1,updated_at=? WHERE id=?", (encoded, int(active), start_month, end_month, current, pid))
                         changed = True
-                    if binding:
-                        source = self.db.execute("SELECT * FROM product_catalog WHERE id=?", (binding,)).fetchone()
-                        self.db.execute("INSERT INTO source_aliases VALUES (?,?,?,?)", (binding, pid, current, owner))
-                        self.db.execute("UPDATE product_catalog SET source_json=?,source_present=1,revision=revision+1,updated_at=? WHERE id=?", (source["source_json"], current, pid))
+                    if bindings:
+                        self.db.executemany("INSERT INTO source_aliases VALUES (?,?,?,?)",
+                                            [(binding, pid, current, owner) for binding in bindings])
+                        primary = pid if pid in incoming else bindings[-1]
+                        encoded_source = json.dumps(incoming[primary], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                        self.db.execute("UPDATE product_catalog SET source_json=?,source_present=1,revision=revision+1,updated_at=? WHERE id=?", (encoded_source, current, pid))
                         changed = True
                     saved_ids.append(pid)
                 self._validate_model_plan_catalog(saved_ids)
@@ -1112,6 +1180,16 @@ class SOPStore:
             visible_ids = {p["id"] for p in data["products"]}
             plans = self.view_plans(data)
             model_receipts, version_receipts = receipt_indexes(self, data)
+            # A source without version rows still has a valid model-level observation.
+            model_only = {model_years.model_key(m["brand"], m["model"]): m["generation"]
+                          for m in data["lock_models"] if not m["versions"]}
+            for p in data["products"] + data.get("generation_members", {}).get("products", []):
+                if is_model_plan(p):
+                    source = model_only.get(model_years.model_key(p["brand"], p["model"]))
+                    if source and not p.get("summary_generation"):
+                        p["model_lock_generation"] = source
+                elif p.get("source_backed") and self._source_has_history(p["id"]):
+                    p["source_reserved"] = True
             data.update({
                 **demand.state(self),
                 "receipt_actuals": list(model_receipts.values()),

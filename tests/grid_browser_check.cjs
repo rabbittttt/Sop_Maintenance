@@ -1637,7 +1637,13 @@ async function main() {
     await editor.getByRole('button',{name:'返回目录'}).click();
     await manualRow.locator('[data-catalog-bind]').click();
     const binding=page.getByRole('dialog',{name:'关联销量来源'});
-    assertSalesSource(await binding.locator('#bind-source option[value="x2"]').innerText(),'原始Plus');
+    assert.equal(await binding.locator('#bind-source input').count(),0);
+    await binding.getByRole('button',{name:'返回目录'}).click();
+    await r7.locator('[data-catalog-bind]').click();
+    assertSalesSource(await binding.locator('#bind-source label:has(input[value="x2"])').innerText(),'原始Plus');
+    assert.ok(await binding.locator('#bind-source input[value="x"]').isDisabled());
+    await binding.locator('#bind-all').check();
+    assert.ok(await binding.locator('#bind-source input[value="x2"]').isChecked());
     await binding.getByRole('button',{name:'返回目录'}).click();
     await catalog.getByRole('button',{name:'关闭',exact:true}).click();
     console.log('PASS: compact version rows, source identity and associated catalog actions.');
