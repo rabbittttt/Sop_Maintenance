@@ -64,6 +64,7 @@ function committeeBatchTitle(item){
   return `${item.period} · ${committeeLevelLabel(item.level,item.brand)} · 第 ${item.meeting_no??1} 次`;
 }
 let committeeHistoryById=new Map();
+let historyFilterQuery='',historyFilterLevel='';
 let pendingCommitteeEntry=null;
 let committeeUpdates;
 try{
@@ -89,15 +90,20 @@ function committeeHistory(items,selectedId,filledCounts={}){
     if(!batches.has(title))batches.set(title,[]);
     batches.get(title).push(item);
   }
-  const record=item=>{
+  const record=(item,title)=>{
     const count=filledCounts[item.id]??item.model_count;
-    const scope=esc(committeeScopeName(item)+committeeHistoryMonths(item));
-    return `<button class="snapshot-item${item.id===selectedId?' active':''}" type="button" data-committee-decision="${esc(item.id)}">
-      <div><strong>决议日 ${esc(item.meeting_date||'待补填')}</strong><span>#${esc(item.id)}</span><span class="badge neutral">${esc(item.correction_status||count+' 个车型')}</span></div>
-      <p title="${scope}">${scope}</p><small>录入 ${esc(dateText(item.recorded_at))} · ${esc(item.owner)}</small></button>`;
+    const badge=item.correction_status||count+' 个车型';
+    const scopeText=committeeScopeName(item)+committeeHistoryMonths(item);
+    const scope=esc(scopeText);
+    const meta=`录入 ${dateText(item.recorded_at)} · ${item.owner}`;
+    const search=[title,`决议日 ${item.meeting_date||'待补填'}`,`#${item.id}`,badge,scopeText,
+      (item.brands||[]).join(' '),(item.model_keys||[]).map(committeeModelName).join(' '),meta].join(' ');
+    return `<button class="snapshot-item${item.id===selectedId?' active':''}" type="button" data-committee-decision="${esc(item.id)}" data-committee-level="${esc(item.level)}" data-search="${esc(search)}">
+      <div><strong>决议日 ${esc(item.meeting_date||'待补填')}</strong><span>#${esc(item.id)}</span><span class="badge neutral">${esc(badge)}</span></div>
+      <p title="${scope}">${scope}</p><small title="${esc(meta)}">${esc(meta)}</small></button>`;
   };
-  const records=[...batches].map(([title,batch])=>`<section class="committee-batch"><h3>${esc(title)}</h3>${batch.map(record).join('')}</section>`).join('');
-  return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2><button type="button" class="button small" id="open-adjustments" data-page="adjustments">计委调整复盘</button></div>${records?`<div class="snapshot-list">${records}</div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
+  const records=[...batches].map(([title,batch])=>`<section class="committee-batch"><h3>${esc(title)}</h3>${batch.map(item=>record(item,title)).join('')}</section>`).join('');
+  return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2><span class="history-filter-count" id="committee-filter-count" hidden></span><button type="button" class="button small" id="open-adjustments" data-page="adjustments">计委调整复盘</button></div>${records?`<div class="snapshot-list">${records}<div class="empty-state compact filter-empty" id="committee-filter-empty" hidden>无匹配的计委记录</div></div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
 }
 const adjustmentView={model:'',brand:'',month:''};
 const adjustmentScope={model:'车型',member:'单代际',summary:'汇总代际'};
@@ -794,6 +800,10 @@ async function historyPage(saved=null,deleted=null) {
   }
   if(page!=='history'||request!==activeRequest)return;
   snapshotList=[...archive.items].sort((a,b)=>String(b.cutoff_at).localeCompare(String(a.cutoff_at))||b.id-a.id);
+  if(saved||pendingCommitteeEntry){
+    historyFilterQuery='';
+    historyFilterLevel='';
+  }
   if(saved){
     currentSnapshot=saved;
     currentCommitteeDecision=null;
@@ -806,32 +816,80 @@ async function historyPage(saved=null,deleted=null) {
   const sibling=deleted&&committees.items.find(item=>committeeBatchTitle(item)===committeeBatchTitle(deleted));
   const decisionId=selectedDecision?.id??sibling?.id??(deleted||!snapshotList.length?committees.items[0]?.id:null);
   const snapshotId=decisionId==null?(snapshotList.find(item=>item.id===currentSnapshot?.snapshot.id)??snapshotList[0])?.id:null;
-  const rows=snapshotList.map(s=>`<button type="button" class="snapshot-item${s.id===snapshotId?' active':''}" data-snapshot="${esc(s.id)}">
-    <div><strong>${esc(s.label||s.business_date)}</strong><span class="badge ${s.kind==='manual'?'good':'neutral'}">${s.kind==='sunday'?'周日快照':s.kind==='daily'?'每日快照':s.kind==='backfill'?'历史补录':'手动快照'}</span></div>
-    <small>${esc(dateText(s.cutoff_at))} · ${s.plan_count??0} 条计划 · ${snapshotBackupLabel(s.excel_backup)}</small></button>`).join('');
+  const rows=snapshotList.map(s=>{
+    const title=s.label||s.business_date;
+    const kind=s.kind==='sunday'?'周日快照':s.kind==='daily'?'每日快照':s.kind==='backfill'?'历史补录':'手动快照';
+    const backup=snapshotBackupLabel(s.excel_backup);
+    const meta=`${dateText(s.cutoff_at)} · ${s.plan_count??0} 条计划 · ${backup}`;
+    const search=[`#${s.id}`,s.label,s.business_date,kind,meta].filter(Boolean).join(' ');
+    return `<button type="button" class="snapshot-item${s.id===snapshotId?' active':''}" data-snapshot="${esc(s.id)}" data-search="${esc(search)}">
+    <div><strong title="${esc(title)}">${esc(title)}</strong><span class="badge ${s.kind==='manual'?'good':'neutral'}">${kind}</span></div>
+    <small title="${esc(meta)}">${esc(meta)}</small></button>`;
+  }).join('');
   const backupWarning=backups.failed?`<p class="history-backup-warning" role="status">${backups.failed} 份 Excel 备份异常${backups.last_error?' · '+esc(backups.last_error):''}</p>`:'';
+  const hasCommittee=committees.items.length>0;
+  const hasFilter=Boolean(rows||hasCommittee);
+  const backupTitle=`${backups.directory} · 永久归档全部快照，共 ${backups.total} 份，已备份 ${backups.ready} 份`;
+  const levelOptions=[['','全部级别'],['1','一级计委'],['2','二级计委'],['3','三级计委']].map(([v,l])=>opt(v,l,historyFilterLevel)).join('');
   $('#page-tools').innerHTML=`
-    <span class="history-backups" title="${esc(backups.directory)}">Excel备份 ${backups.ready}/${backups.total}${backups.pending?` · ${backups.pending} 份待完成`:''}
+    <span class="history-backups" title="${esc(backupTitle)}">Excel备份 ${backups.ready}/${backups.total}${backups.pending?` · ${backups.pending} 份待完成`:''}
       ${button('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8a9 9 0 1 0 1 7M20 3v6h-6"/></svg>','refresh-backups','small','aria-label="刷新备份状态" title="刷新备份状态"')}</span>
-    ${rows?'<label class="field inline-field snapshot-filter"><input id="snapshot-filter" type="search" placeholder="筛选快照名称或日期" aria-label="筛选快照"></label>':''}
+    ${hasCommittee?`<label class="field inline-field history-level-filter"><select id="history-level-filter" aria-label="筛选计委级别">${levelOptions}</select></label>`:''}
+    ${hasFilter?`<label class="field inline-field snapshot-filter"><input id="snapshot-filter" type="search" value="${esc(historyFilterQuery)}" placeholder="筛选计委记录或快照" aria-label="筛选计委记录或快照" title="支持空格分隔多关键词，按品牌、车型、计委级别、日期、维护人或快照名筛选"></label>`:''}
     <div class="toolbar">${button('保存临时计划快照','create-snapshot','primary small')}</div>`;
   $('#app').innerHTML=pageHeading('history')+`<section class="history-archive" aria-label="快照档案">${backupWarning}
     <div class="history-archive-body"><div class="history-archive-nav">
     ${committeeHistory(committees.items,decisionId,committees.filled_model_counts)}
     <section class="card" aria-label="快照列表">
-      <div class="panel-head"><h2>计划快照</h2><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled title="至少需要两份快照"':''}>比较快照</button></div>
-      ${rows?`<div class="snapshot-list">${rows}</div>`:'<div class="empty-state compact">暂无快照</div>'}
+      <div class="panel-head"><h2>计划快照</h2><span class="history-filter-count" id="snapshot-filter-count" hidden></span><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled title="至少需要两份快照"':''}>比较快照</button></div>
+      ${rows?`<div class="snapshot-list">${rows}<div class="empty-state compact filter-empty" id="snapshot-filter-empty" hidden>无匹配的计划快照</div></div>`:'<div class="empty-state compact">暂无快照</div>'}
     </section></div><section id="snapshot-detail" aria-label="所选记录明细"></section></div></section>`;
   $('#open-snapshot-comparison').onclick=openSnapshotComparison;
-  const filterInput=$('#snapshot-filter');
-  if(filterInput){
-    filterInput.oninput=()=>{
-      const term=filterInput.value.trim().toLowerCase();
-      $$('[data-snapshot]').forEach(item=>{
-        item.hidden=!!term&&!item.textContent.toLowerCase().includes(term);
-      });
+  const filterInput=$('#snapshot-filter'), levelSelect=$('#history-level-filter');
+  const applyHistoryFilter=()=>{
+    historyFilterQuery=filterInput?.value||'';
+    historyFilterLevel=levelSelect?.value||'';
+    const tokens=historyFilterQuery.trim().toLowerCase().split(/[\s·]+/).filter(Boolean);
+    const matches=(el,queryTokens)=>{
+      if(!queryTokens.length)return true;
+      const text=(el.dataset.search||el.textContent||'').toLowerCase();
+      return queryTokens.every(token=>text.includes(token));
     };
-  }
+    const committeeItems=$$('[data-committee-decision]');
+    let visibleCommittees=0;
+    for(const item of committeeItems){
+      const levelOk=!historyFilterLevel||item.dataset.committeeLevel===historyFilterLevel;
+      const show=levelOk&&matches(item,tokens);
+      item.hidden=!show;
+      if(show)visibleCommittees++;
+    }
+    for(const batch of $$('.committee-batch')){
+      batch.hidden=!$$('[data-committee-decision]:not([hidden])',batch).length;
+    }
+    const committeeCount=$('#committee-filter-count'), committeeEmpty=$('#committee-filter-empty');
+    const filteringCommittee=Boolean(tokens.length||historyFilterLevel);
+    if(committeeCount){
+      committeeCount.hidden=!filteringCommittee;
+      committeeCount.textContent=`${visibleCommittees}/${committeeItems.length}`;
+    }
+    if(committeeEmpty)committeeEmpty.hidden=committeeItems.length===0||visibleCommittees>0;
+    const snapshotItems=$$('[data-snapshot]');
+    let visibleSnapshots=0;
+    for(const item of snapshotItems){
+      const show=matches(item,tokens);
+      item.hidden=!show;
+      if(show)visibleSnapshots++;
+    }
+    const snapshotCount=$('#snapshot-filter-count'), snapshotEmpty=$('#snapshot-filter-empty');
+    if(snapshotCount){
+      snapshotCount.hidden=!tokens.length;
+      snapshotCount.textContent=`${visibleSnapshots}/${snapshotItems.length}`;
+    }
+    if(snapshotEmpty)snapshotEmpty.hidden=snapshotItems.length===0||visibleSnapshots>0;
+  };
+  if(filterInput)filterInput.oninput=applyHistoryFilter;
+  if(levelSelect)levelSelect.onchange=applyHistoryFilter;
+  if(hasFilter)applyHistoryFilter();
   if(decisionId==null)currentCommitteeDecision=null;
   const previous=currentSnapshot?.snapshot;
   if(snapshotId!=null&&snapshotId===previous?.id){

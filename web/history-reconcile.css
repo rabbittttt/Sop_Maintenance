@@ -13,16 +13,27 @@
 }
 .history-archive-nav, #snapshot-detail { min-width: 0; }
 .snapshot-filter input { width: clamp(200px, 20vw, 280px); }
-.history-archive .snapshot-list { max-height: min(44vh, 480px); overflow: auto; padding: 6px; }
-.history-archive .snapshot-item { padding: 8px; overflow-wrap: anywhere; }
-.history-archive .snapshot-item > div { gap: 4px 6px; }
-.history-archive .snapshot-item .badge { margin-inline-start: auto; }
-.history-archive .snapshot-item p { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.history-archive .snapshot-item + .snapshot-item { margin-top: 2px; }
-.history-archive .snapshot-item small { display: block; margin-top: 3px; }
-.history-archive-nav .page-section { margin: 0 0 10px; }
-.committee-batch h3 { margin: 0; padding: 8px 10px; font-size: var(--type-note); }
-.committee-batch + .committee-batch { border-top: 1px solid var(--border); }
+.history-level-filter select { width: auto; min-width: 102px; }
+#page-tools[popover] :is(.snapshot-filter, .snapshot-filter input, .history-level-filter, .history-level-filter select) {
+  width: 100%; max-width: 100%;
+}
+.history-archive .snapshot-list { max-height: min(44vh, 480px); overflow: auto; padding: 4px; }
+.history-archive .snapshot-item { padding: 5px 7px; overflow-wrap: anywhere; }
+.committee-batch .snapshot-item { padding: 4px 7px; }
+.history-archive .snapshot-item > div { gap: 2px 5px; flex-wrap: nowrap; min-width: 0; line-height: 1.25; }
+.history-archive .snapshot-item strong { font-size: 12px; line-height: 1.25; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.committee-batch .snapshot-item > div > span:not(.badge) { font-size: 11px; color: var(--muted); white-space: nowrap; flex: none; }
+.history-archive .snapshot-item .badge { margin-inline-start: auto; flex: none; padding: 0 5px; font-size: 11px; line-height: 1.4; }
+.history-archive .snapshot-item p { margin: 1px 0 0; font-size: 11px; line-height: 1.3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.history-archive .snapshot-item + .snapshot-item { margin-top: 1px; }
+.history-archive .snapshot-item small { display: block; margin-top: 1px; font-size: 11px; line-height: 1.25; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.history-archive-nav .page-section { margin: 0 0 8px; }
+.history-archive-nav .panel-head { padding: 7px 10px; gap: 4px 8px; }
+.history-archive-nav .panel-head h2 { margin-bottom: 0; font-size: var(--type-body); }
+.history-filter-count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; margin-right: auto; }
+.history-archive-nav .filter-empty { padding: 14px 8px; }
+.committee-batch h3 { margin: 0; padding: 4px 6px 2px; font-size: 11px; line-height: 1.3; color: var(--muted); font-weight: 600; }
+.committee-batch + .committee-batch { margin-top: 3px; padding-top: 2px; border-top: 1px solid var(--border); }
 .committee-decision-detail .panel-head > :first-child { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
 .committee-decision-detail .toolbar { margin-inline-start: auto; justify-content: flex-end; }
 .committee-heading { display: flex; align-items: center; gap: 2px 8px; flex-wrap: wrap; }
@@ -268,9 +279,12 @@ dialog:has(.adjustment-detail) { width: min(1140px, calc(100vw - 24px)); }
   .history-archive { flex: 1; min-height: 340px; }
   .history-archive-body { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
   .history-archive .panel-head, #snapshot-detail .table-footer { flex: none; }
-  .history-archive-nav > .card:not(:last-child) { flex: none; max-height: calc(50% - 5px); }
+  .history-archive-nav > .card:not(:last-child) {
+    flex: 0 1 auto;
+    max-height: min(calc(76% - 4px), calc(100% - 160px));
+  }
   .history-archive-nav > .card:last-child, #snapshot-detail > .card { flex: 1; }
-  .history-archive .snapshot-list { max-height: none; }
+  .history-archive-nav .snapshot-list, .history-archive .snapshot-list { max-height: none; }
   #snapshot-detail .archive-sheet:has(+ .table-footer) { flex: 1; }
   #snapshot-detail > .card > .archive-sheet > .table-scroll { flex: 1 1 auto; max-height: none; }
   #snapshot-detail .committee-decision-detail:has(details[open]) > .archive-sheet { min-height: 90px; }
@@ -476,6 +490,8 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
 @media (max-width: 760px) {
   .history-archive-body { grid-template-columns: minmax(0, 1fr); }
   .history-archive .snapshot-list { max-height: 175px; }
+  .history-archive-nav > .card:not(:last-child) .snapshot-list { max-height: min(44dvh, 300px); }
+  .history-archive-nav > .card:last-child .snapshot-list { max-height: 140px; }
   .rec-head { padding: 4px 8px 0; }
   .rec-head .rec-actions { width: 100%; padding-block: 4px; }
   .rec-head .rec-actions > .button { flex: 1 0 auto; min-height: 40px; padding-inline: 8px; }

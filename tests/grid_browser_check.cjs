@@ -587,7 +587,12 @@ async function checkArchiveHeight(page,decision){
   const snapshots=Array.from({length:59},(_,i)=>({id:100-i,kind:'daily',label:'快照 '+(100-i),cutoff_at:'2026-12-24T00:00:00+08:00'}));
   const products=Array.from({length:96},(_,i)=>({id:'v'+i,brand:'享界',model:'V8',version:'版本 '+i}));
   await page.route(origin+'/api/committee-decisions',route=>route.fulfill({json:{
-    items:Array.from({length:18},(_,i)=>({...decision,id:i+1,meeting_no:i+1}))
+    items:Array.from({length:18},(_,i)=>({...decision,id:i+1,meeting_no:i+1,
+      level:i<6?1:i<12?2:3,
+      scope:i===0?'models':'brands',
+      brands:i===0?[]:[i%2?'智界':'享界'],
+      model_keys:i===0?['尊界|S800 2026款']:[],
+      owner:i===0?'张伟':'测试'+(i+1)}))
   }}));
   await page.route(origin+'/api/snapshots',route=>route.fulfill({json:{items:snapshots}}));
   await page.route(origin+'/api/snapshots/100?view=plans',route=>route.fulfill({json:{
@@ -599,6 +604,7 @@ async function checkArchiveHeight(page,decision){
   await page.locator('.top-nav [data-page="history"]').click();
   await page.locator('#snapshot-detail h2').filter({hasText:'快照 100'}).waitFor();
   const grid=page.locator('#snapshot-detail .table-scroll');
+  const panels=page.locator('.history-archive-nav > .card');
   for(const height of [914,2160]){
     await page.setViewportSize({width:1897,height});
     await page.waitForFunction(()=>{
@@ -611,12 +617,57 @@ async function checkArchiveHeight(page,decision){
       return Math.abs(left.bottom-right.bottom)<1 && right.bottom<=innerHeight &&
         Math.abs(box('#snapshot-detail .table-footer').top-el.getBoundingClientRect().bottom)<1;
     }));
+    const [committeeBox,snapshotBox]=await panels.evaluateAll(cards=>cards.map(c=>c.getBoundingClientRect()));
+    assert.ok(committeeBox.height>snapshotBox.height*2,`committee ${committeeBox.height} should exceed 2x snapshot ${snapshotBox.height}`);
+    assert.ok(snapshotBox.height>=140,`snapshot card height ${snapshotBox.height} should be >= 140`);
+    if(height===914){
+      const layout=await panels.first().locator('.snapshot-list').evaluate(list=>{
+        const listBox=list.getBoundingClientRect();
+        const visible=[...list.querySelectorAll('[data-committee-decision]')].filter(el=>{
+          const b=el.getBoundingClientRect();
+          return b.top>=listBox.top-1 && b.bottom<=listBox.bottom+1;
+        }).length;
+        return {visible,overflowX:list.scrollWidth>list.clientWidth+1};
+      });
+      assert.ok(layout.visible>=6,`expected >= 6 full committee items visible at 914px, got ${layout.visible}`);
+      assert.equal(layout.overflowX,false,'committee list should not overflow horizontally');
+    }
   }
   await grid.evaluate(el=>el.scrollTop=el.scrollHeight);
   await grid.getByText('版本 95',{exact:true}).waitFor();
   assert.equal(await grid.locator('.total-row .annual-total').innerText(),'4,560');
   await grid.evaluate(el=>el.scrollTop=el.scrollHeight);
   assert.ok(await grid.evaluate(el=>el.querySelector('tbody:last-child').getBoundingClientRect().bottom<=el.getBoundingClientRect().bottom+1));
+  // Test combined multi-token and level filtering without affecting snapshots.
+  const filter=page.locator('#snapshot-filter');
+  const levelFilter=page.locator('#history-level-filter');
+  await filter.fill('S800 张伟');
+  assert.equal(await page.locator('[data-committee-decision]:visible').count(),1);
+  assert.equal(await page.locator('.committee-batch:visible').count(),1);
+  assert.equal(await page.locator('#committee-filter-count').innerText(),'1/18');
+  assert.ok(await page.locator('#snapshot-filter-empty').isVisible());
+  await filter.fill('');
+  await levelFilter.selectOption('1');
+  assert.equal(await page.locator('[data-committee-decision]:visible').count(),6);
+  assert.equal(await page.locator('[data-snapshot]:visible').count(),59);
+  assert.equal(await page.locator('#committee-filter-count').innerText(),'6/18');
+  assert.equal(await page.locator('#snapshot-filter-count').isVisible(),false);
+  await filter.fill('快照 100');
+  assert.ok(await page.locator('#committee-filter-empty').isVisible());
+  assert.equal(await page.locator('[data-snapshot]:visible').count(),1);
+  assert.equal(await page.locator('#snapshot-filter-count').innerText(),'1/59');
+  await levelFilter.selectOption('');
+  await filter.fill('');
+  assert.equal(await page.locator('[data-committee-decision]:visible').count(),18);
+  assert.equal(await page.locator('.committee-batch:visible').count(),18);
+  assert.equal(await page.locator('#committee-filter-count').isVisible(),false);
+  assert.equal(await page.locator('#snapshot-filter-count').isVisible(),false);
+  await page.setViewportSize({width:375,height:812});
+  await page.locator('#tools-btn').click();
+  await levelFilter.waitFor();
+  assert.ok(await page.locator('#page-tools').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({width:1897,height:914});
 }
 
 async function checkSnapshotComparison(page) {
@@ -1820,6 +1871,15 @@ async function main() {
       }
       assert.deepEqual(errors,[]);
       console.log('PASS: desktop/narrow model settings, optional and multiple versions, admin deletion, conflicts and member permissions.');
+      return;
+    }
+    if(process.argv.includes('--check-history-archive')){
+      state.committee={amounts:[]};
+      await page.goto(origin+'/');
+      await checkArchiveHeight(page,{id:1,level:2,period:'2026-10',meeting_no:1,meeting_date:'2026-10-20',
+        recorded_at:'2026-10-22T08:00:00+08:00',scope:'all',model_count:2,owner:'测试1'});
+      assert.deepEqual(errors,[]);
+      console.log('历史快照布局与筛选验收通过');
       return;
     }
     if(process.argv.includes('--check-snapshot-comparison')){
