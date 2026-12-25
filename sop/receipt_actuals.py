@@ -12,12 +12,13 @@ def applies(product, month):
 
 
 def combined(rows):
-    known = [row for row in rows if row and row["quantity"] is not None]
+    present = [row for row in rows if row]
+    known = [row for row in present if row["quantity"] is not None]
     return {
         "quantity": sum(row["quantity"] for row in known) if known and len(known) == len(rows) else None,
-        "status": "pending" if any(row["status"] == "pending" for row in known) else "settled",
-        "revision": max((row["revision"] for row in rows if row), default=0),
-        "source": " / ".join(sorted({row["source"] for row in known if row["source"]})),
+        "status": "pending" if any(row["status"] == "pending" for row in present) else "settled",
+        "revision": max((row["revision"] for row in present), default=0),
+        "source": " / ".join(sorted({row["source"] for row in present if row.get("source")})),
         "batch": "",
     }
 
@@ -28,24 +29,87 @@ def confirmed_quantity(record):
     return None
 
 
+def _aggregate_receipts(groups, by_id, totals, versions, months):
+    result = {}
+    # Compute single generations before summaries, so parent totals can override their members.
+    ordered = sorted(groups.items(), key=lambda item: any(p.get("summary_generation") for p in item[1]))
+    for key, ps in ordered:
+        parent = next((p for p in ps if p.get("summary_generation")), None)
+        for period in months:
+            value = totals.get((key, period))
+            if parent:
+                if value is None:
+                    children = {_model_key(by_id[i]) for i in parent.get("summary_member_product_ids", []) if i in by_id
+                                 and (applies(by_id[i], period) or (i, period) in versions or (_model_key(by_id[i]), period) in totals)}
+                    rows = [result.get((child, period)) for child in children]
+                    if parent.get("missing_member_generations"):
+                        rows.append(None)
+                    value = combined(rows)
+            else:
+                vrows = [versions.get((p["id"], period)) for p in ps if not is_model_plan(p)
+                         and (applies(p, period) or (p["id"], period) in versions)]
+                latest_version_rev = max((row["revision"] for row in vrows if row), default=0)
+                if value is None or latest_version_rev > value["revision"]:
+                    value = combined(vrows)
+            if value["revision"]:
+                result[key, period] = {**value, "model_key": key, "month": period}
+    return result
+
+
+def receipt_indexes_from_rows(rows, sales):
+    """Build model and version receipt indexes from frozen snapshot receipt rows."""
+    groups = _model_groups(sales)
+    by_id = {p["id"]: p for ps in groups.values() for p in ps}
+    versions, totals = {}, {}
+    months = set()
+    for idx, data in enumerate(rows, 1):
+        pid = data.get("product_id")
+        period = data.get("month")
+        product = by_id.get(pid)
+        if not product or not period or data.get("quantity") is None:
+            continue
+        row = {"quantity": data["quantity"], "source": data.get("source") or "",
+               "status": receipt_status(data.get("status") or "settled"),
+               "batch": data.get("batch", ""), "revision": data.get("revision") or idx}
+        if data.get("scope") == "model" or is_model_plan(product):
+            key = (_model_key(product), period)
+            if key not in totals or row["revision"] >= totals[key]["revision"]:
+                totals[key] = row
+        else:
+            key = (product["id"], period)
+            if key not in versions or row["revision"] >= versions[key]["revision"]:
+                versions[key] = row
+        months.add(period)
+    return _aggregate_receipts(groups, by_id, totals, versions, months), versions
+
+
 def receipt_indexes(store, sales, month=None):
     """Read the latest model and version receipts from the same ledger snapshot."""
     groups = _model_groups(sales)
     by_id = {p["id"]: p for ps in groups.values() for p in ps}
     versions, totals = {}, {}
     months = set()
-    query = """SELECT MAX(id) AS id, entity, month, product_id, after_json FROM business_events WHERE (entity='receipt' OR
+    subquery = """SELECT MAX(id) FROM business_events WHERE (entity='receipt' OR
         (entity='plan' AND reason='按实际入库量修正' AND month < substr(recorded_at,1,7)
          AND (json_extract(after_json,'$.actual_receipt') IS NOT NULL OR
               json_extract(after_json,'$.sop') IS NOT json_extract(before_json,'$.sop'))))"""
-    query += (" AND month=?" if month else "") + " GROUP BY entity, entity_key ORDER BY MAX(id)"
+    if month:
+        subquery += " AND month=?"
+    subquery += " GROUP BY entity, entity_key"
+    query = f"SELECT id, entity, action, month, product_id, after_json FROM business_events WHERE id IN ({subquery}) ORDER BY id"
     for event in store.db.execute(query, (month,) if month else ()):
+        if event["action"] == "delete":
+            continue
         product = by_id.get(event["product_id"])
         if not product:
             continue
-        data = json.loads(event["after_json"])
+        data = json.loads(event["after_json"] or "{}")
+        if not data:
+            continue
         period = event["month"]
         receipt = event["entity"] == "plan"
+        if not receipt and "quantity" not in data:
+            continue
         row = {"quantity": data["sop"] if receipt else data["quantity"],
                "source": "SOP入库" if receipt else data["source"], "status": "settled" if receipt else receipt_status(data["status"]),
                "batch": data.get("batch", ""), "revision": event["id"]}
@@ -55,27 +119,7 @@ def receipt_indexes(store, sales, month=None):
             versions[product["id"], period] = row
         months.add(period)
 
-    result = {}
-    # Compute single generations before summaries, so parent totals can override their members.
-    ordered = sorted(groups.items(), key=lambda item: any(p.get("summary_generation") for p in item[1]))
-    for key, ps in ordered:
-        parent = next((p for p in ps if p.get("summary_generation")), None)
-        for period in months:
-            value = totals.get((key, period))
-            if value is None:
-                if parent:
-                    children = {_model_key(by_id[i]) for i in parent.get("summary_member_product_ids", []) if i in by_id
-                                 and (applies(by_id[i], period) or (i, period) in versions or (_model_key(by_id[i]), period) in totals)}
-                    rows = [result.get((child, period)) for child in children]
-                    if parent.get("missing_member_generations"):
-                        rows.append(None)
-                else:
-                    rows = [versions.get((p["id"], period)) for p in ps if not is_model_plan(p)
-                            and (applies(p, period) or (p["id"], period) in versions)]
-                value = combined(rows)
-            if value["revision"]:
-                result[key, period] = {**value, "model_key": key, "month": period}
-    return result, versions
+    return _aggregate_receipts(groups, by_id, totals, versions, months), versions
 
 
 def actuals(store, sales, month=None):

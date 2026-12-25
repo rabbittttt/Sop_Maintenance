@@ -67,10 +67,11 @@ def _page_keys(db, entity, cursor, catalog_details):
         sources.append("""SELECT recorded_at, 'committee' AS entity, id AS entry, 'deletion' AS batch,
                 NULL AS operation_id, owner, 'deletion:' || id AS group_key FROM committee_deletions""")
     if not entity or entity in ("committee","plan"):
-        sources.append("""SELECT recorded_at, CASE WHEN decision_id IS NULL THEN 'plan' ELSE 'committee' END AS entity,
+        sources.append("""SELECT recorded_at,
+                    CASE WHEN decision_id IS NOT NULL OR source LIKE 'history:%' THEN 'committee' ELSE 'plan' END AS entity,
                     id AS entry, 'correction' AS batch, NULL AS operation_id, owner, 'correction:'||id AS group_key
-                    FROM plan_corrections""" + (" WHERE decision_id IS NULL" if entity=="plan" else
-                                              " WHERE decision_id IS NOT NULL" if entity else ""))
+                    FROM plan_corrections""" + (" WHERE decision_id IS NULL AND source NOT LIKE 'history:%'" if entity=="plan" else
+                                              " WHERE decision_id IS NOT NULL OR source LIKE 'history:%'" if entity=="committee" else ""))
     # Reconciliation creates its tables only when first used.
     if (not entity or entity == "reconcile") and db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_audit'").fetchone():
@@ -274,7 +275,12 @@ def _operation(db, key, entity_filter, catalog_at, catalog_details):
     if key["batch"] == "correction":
         row = db.execute("SELECT * FROM plan_corrections WHERE id=?", (entry,)).fetchone()
         action = "作废" if row["action"]=="void" else "修改"
-        action += f"计委记录 #{row['decision_id']}" if row["decision_id"] else "历史计划"
+        if row["decision_id"]:
+            action += f"计委记录 #{row['decision_id']}"
+        elif (row["source"] or "").startswith("history:"):
+            action += "计委补录"
+        else:
+            action += "历史计划"
         changes = []
         for c in json.loads(row["changes"]):
             old = "空白" if c["sop"] is None else c["sop"]

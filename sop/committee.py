@@ -1,6 +1,7 @@
 """Scoped, immutable committee decisions captured inside a planning save."""
 
 import json
+from collections import defaultdict
 from datetime import date
 from functools import lru_cache
 
@@ -452,18 +453,36 @@ def state(store, current_period, base_revision, months, catalog):
         """)
     latest = list(rows)
     current = _model_groups(catalog)
+    catalog_by_id = {p["id"]: key for key, group in current.items() for p in group}
     aliases = {}
     if any(row["model_key"] not in current for row in latest):
-        # Different meetings can use different spellings of the very same
-        # model. Within a meeting two distinct keys must remain distinct.
+        # Different meetings can use different spellings or former names of the
+        # very same model. Within a meeting two distinct keys must remain distinct.
         batches = {}
-        for period, level, number, scope, brands, model_keys, key in store.db.execute("""
-                SELECT DISTINCT d.period, d.level, d.meeting_no, d.scope, d.brands, d.model_keys, a.model_key
-                FROM committee_decisions d JOIN valid_committee_amounts a ON a.decision_id=d.id"""):
+        batch_payloads = defaultdict(list)
+        for did, period, level, number, scope, brands, model_keys, payload_raw, key in store.db.execute("""
+                SELECT DISTINCT d.id, d.period, d.level, d.meeting_no, d.scope, d.brands, d.model_keys,
+                       COALESCE(r.payload, d.payload), a.model_key
+                FROM committee_decisions d
+                LEFT JOIN revised_decisions r ON r.decision_id=d.id
+                JOIN valid_committee_amounts a ON a.decision_id=d.id"""):
             batch = batch_key(period, level, number, decision_brand(level, scope, brands, model_keys))
             batches.setdefault(batch, set()).add(key)
+            if payload_raw and did not in {item[0] for item in batch_payloads[batch]}:
+                batch_payloads[batch].append((did, payload_raw))
         for batch, keys in batches.items():
-            mapping = model_aliases(keys, current)
+            mapping = dict(model_aliases(keys, current))
+            occupied = set(mapping.values()) | (keys & current.keys())
+            for _, payload_raw in batch_payloads[batch]:
+                try:
+                    frozen_groups = _model_groups(json.loads(payload_raw))
+                except (TypeError, ValueError):
+                    continue
+                resolved = model_mapping(frozen_groups, catalog_by_id)
+                for old_key, new_key in resolved.items():
+                    if old_key in keys and old_key != new_key and old_key not in mapping and new_key not in occupied:
+                        mapping[old_key] = new_key
+                        occupied.add(new_key)
             if mapping:
                 aliases[batch] = mapping
     unique = {}
@@ -601,9 +620,26 @@ def save_meeting_date(store, body):
             if day != decision["meeting_date"]:
                 if base != decision["date_revision"]:
                     raise ConflictError([{"message": "实际决议日期已更新，请重新打开该记录。"}])
+                now = stamp(store.clock())
                 store.db.execute("""INSERT INTO committee_meeting_dates
                     (decision_id, meeting_date, owner, recorded_at) VALUES (?,?,?,?)""",
-                    (decision["id"], day, owner, stamp(store.clock())))
+                    (decision["id"], day, owner, now))
+                # Keep companion records from the same meeting batch aligned so
+                # multi-part meetings do not split with conflicting meeting dates.
+                companions = store.db.execute("""
+                    SELECT d.id, d.level, d.scope, d.brands, d.model_keys, d.recorded_at, t.meeting_date
+                    FROM committee_decisions d JOIN committee_dates t ON t.id=d.id
+                    WHERE d.period=? AND d.level=? AND d.meeting_no=? AND d.id!=?""",
+                    (decision["period"], decision["level"], decision["meeting_no"], decision["id"])).fetchall()
+                for comp in companions:
+                    comp_brand = decision_brand(comp["level"], comp["scope"], comp["brands"], comp["model_keys"])
+                    if comp_brand == decision["brand"] and comp["meeting_date"] == decision["meeting_date"]:
+                        comp_day = validate_meeting_date(day, comp["recorded_at"][:10])
+                        if comp_day != comp["meeting_date"]:
+                            store.db.execute("""INSERT INTO committee_meeting_dates
+                                (decision_id, meeting_date, owner, recorded_at) VALUES (?,?,?,?)""",
+                                (comp["id"], comp_day, owner, now))
+                store.snapshot_plan_counts.clear()
                 detail = get_decision(store, decision["id"])
             store.db.execute("COMMIT")
         except Exception:

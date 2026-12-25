@@ -96,7 +96,7 @@ def _next_days(db, groups, day, start, end):
         FROM valid_committee_amounts a JOIN committee_dates t ON t.id=a.decision_id
         JOIN committee_decisions d ON d.id=a.decision_id
         WHERE a.month BETWEEN ? AND ? AND t.effective_day>?
-          AND d.operation_id NOT LIKE 'history:%'
+          AND COALESCE(d.operation_id,'') NOT LIKE 'history:%'
           AND NOT EXISTS (SELECT 1 FROM committee_backfills WHERE decision_id=d.id)
         GROUP BY a.model_key, a.month
     """, (start, end, day))
@@ -207,17 +207,21 @@ def record(db, decision, dated):
         (decision_id,product_id,month,effective_day,overlay_end,plan_json,product_json)
         VALUES (?,?,?,?,?,?,?)""", (
         (decision["id"], row["product_id"], row["month"], decision["meeting_date"], end,
-         json.dumps({**row, "updated_at": decision["recorded_at"]}, ensure_ascii=False),
+         json.dumps({**row, "updated_at": decision["meeting_date"]}, ensure_ascii=False),
          json.dumps(product, ensure_ascii=False)) for row, product, end in dated))
 
 
 def annotate(store, items):
-    """Cache counts by snapshot, original decision and correction."""
+    """Cache counts by snapshot, original decision, correction and meeting date revision."""
     intervals = store.db.execute("""
-        SELECT effective_day, MAX(overlay_end), batch_id, 0 FROM dated_plan_inputs
-        WHERE effective_day<overlay_end GROUP BY batch_id,effective_day
+        SELECT COALESCE(t.effective_day, c.effective_day), MAX(c.overlay_end), c.batch_id, 0,
+               CASE WHEN (SELECT COUNT(*) FROM committee_meeting_dates m WHERE m.decision_id=c.batch_id) > 1
+                    THEN COALESCE(t.date_revision, 0) ELSE 0 END AS date_rev
+        FROM dated_plan_inputs c LEFT JOIN committee_dates t ON t.id=c.batch_id
+        WHERE COALESCE(t.effective_day, c.effective_day)<c.overlay_end
+        GROUP BY c.batch_id, COALESCE(t.effective_day, c.effective_day), date_rev
         UNION ALL
-        SELECT effective_day, MAX(overlay_end), 0, correction_id FROM corrected_inputs
+        SELECT effective_day, MAX(overlay_end), 0, correction_id, 0 FROM corrected_inputs
         WHERE effective_day<overlay_end GROUP BY correction_id,effective_day""").fetchall()
     if not intervals:
         return
@@ -225,10 +229,10 @@ def annotate(store, items):
         if item["kind"] not in ("daily", "sunday"):
             continue
         day = item["business_date"]
-        active = [(d,c) for start,end,d,c in intervals if start<=day<end]
+        active = [(d,c,dr) for start,end,d,c,dr in intervals if start<=day<end]
         if not active:
             continue
-        key = (max(d for d,_ in active),max(c for _,c in active))
+        key = (max(d for d,_,_ in active), max(c for _,c,_ in active), max(dr for _,_,dr in active))
         cached = store.snapshot_plan_counts.get(item["id"])
         if not cached or cached[0]!=key:
             cached = (key, store.get_snapshot(item["id"])["snapshot"])
@@ -242,16 +246,19 @@ def project(db, item, payload, *, cutoff=None):
         return
     day = item["business_date"]
     rows = db.execute("""
-        SELECT c.product_id,c.month,c.product_json,c.plan_json,c.effective_day,
+        SELECT c.product_id,c.month,c.product_json,c.plan_json,
+               COALESCE(t.effective_day, c.effective_day) AS effective_day,
                c.operation_id AS source,0 AS voided,
-               c.recorded_at AS written_at,c.batch_id AS decision_id,0 AS correction_id
-        FROM dated_plan_inputs c
-        WHERE c.effective_day<=? AND c.overlay_end>? AND (? IS NULL OR c.recorded_at<=?)
+               c.recorded_at AS written_at,c.batch_id AS decision_id,0 AS correction_id,
+               CASE WHEN (SELECT COUNT(*) FROM committee_meeting_dates m WHERE m.decision_id=c.batch_id) > 1
+                    THEN COALESCE(t.date_revision, 0) ELSE 0 END AS date_revision
+        FROM dated_plan_inputs c LEFT JOIN committee_dates t ON t.id=c.batch_id
+        WHERE COALESCE(t.effective_day, c.effective_day)<=? AND c.overlay_end>? AND (? IS NULL OR c.recorded_at<=?)
         UNION ALL
         SELECT c.product_id,c.month,c.product_json,
                json_object('product_id',c.product_id,'month',c.month,'sop',c.sop,
-                           'owner',r.owner,'reason',r.reason,'updated_at',r.recorded_at),
-               c.effective_day,c.source,c.voided,r.recorded_at,0,c.correction_id
+                           'owner',r.owner,'reason',r.reason,'updated_at',c.effective_day),
+               c.effective_day,c.source,c.voided,r.recorded_at,0,c.correction_id,0
         FROM corrected_inputs c JOIN plan_corrections r ON r.id=c.correction_id
         WHERE c.effective_day<=? AND c.overlay_end>? AND (? IS NULL OR r.recorded_at<=?)
         ORDER BY written_at, correction_id, decision_id, effective_day
@@ -284,6 +291,11 @@ def project(db, item, payload, *, cutoff=None):
             identities[_identity(product)].add(pid)
         row = json.loads(change["plan_json"])
         row["product_id"] = pid
+        # Use the business effective date for SOP freshness checks, and retain
+        # the untouched forecast timestamp separately.
+        row["updated_at"] = change["effective_day"]
+        if previous.get("forecast") is not None:
+            row["forecast_updated_at"] = previous.get("forecast_updated_at") or previous.get("updated_at")
         for field in ("forecast", "actual_receipt"):
             row[field] = previous.get(field)
         plans[pid, month] = row
@@ -291,8 +303,11 @@ def project(db, item, payload, *, cutoff=None):
     freeze_summary_plans(payload, payload.get("generation_rules", {}).get("groups", {}))
     decision = max(change["decision_id"] for change in rows)
     correction = max(change["correction_id"] for change in rows)
+    date_rev = max(change["date_revision"] for change in rows)
     if decision:
         item["plan_revision"] = decision
     if correction:
         item["correction_revision"] = correction
+    if date_rev:
+        item["date_revision"] = date_rev
     item["plan_count"] = len(payload["plans"])

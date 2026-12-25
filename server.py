@@ -267,17 +267,22 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                 return
             if len(parts) == 2:
                 round_id, action = parts
+                result = None
                 if action == "metrics":
-                    self._json(service.update_rules(round_id, body))
-                    return
-                if action == "baseline":
-                    self._json(service.update_baseline(round_id, body))
-                    return
-                if action in {"import", "restore"}:
-                    self._json(service.import_sources(round_id, body, restore=action == "restore"))
-                    return
-                if action == "records":
-                    self._json(service.update_records(round_id, body))
+                    result = service.update_rules(round_id, body)
+                elif action == "baseline":
+                    result = service.update_baseline(round_id, body)
+                elif action in {"import", "restore"}:
+                    result = service.import_sources(round_id, body, restore=action == "restore")
+                elif action == "records":
+                    result = service.update_records(round_id, body)
+                if result is not None:
+                    if round_id == "workspace" and action in {"metrics", "import", "restore", "records"}:
+                        try:
+                            service.ensure_weekly()
+                        except Exception:
+                            LOGGER.exception("Weekly reconciliation update pending; the worker will retry")
+                    self._json(result)
                     return
             self._json({"error": "接口不存在。"}, 404)
 
@@ -445,6 +450,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                         state["weekly_maintenance"] = weekly_maintenance.status(store)
                         state["database_directory"] = str(store.db_path.parent)
                     state["source_refresh"] = source_refresh.status()
+                    if snapshot_backup:
+                        state["snapshot_backup"] = {"last_export_at": snapshot_backup.last_export_at}
                     self._json(state)
                 elif path == "/api/option-mix":
                     with store.lock:
@@ -461,15 +468,24 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     self._json(store.list_products())
                 elif path == "/api/status":
                     from sop import demand
-                    try:
-                        generation_view = store.generation_view()
-                    except (ValidationError, MergeRuleError) as error:
-                        generation_view = {"error": str(error)}
-                    now = store.clock()
-                    self._json({"data_revision": store.data_revision(), "source_refresh": source_refresh.status(),
-                                "view_revisions": view_revisions(store),
-                                "now": stamp(now), "weekly_maintenance": weekly_maintenance.status(store, now),
-                                "generation_view": generation_view, "demand_revision": demand.revision(store)})
+                    with store.lock:
+                        try:
+                            generation_view = store.generation_view()
+                        except (ValidationError, MergeRuleError) as error:
+                            generation_view = {"error": str(error)}
+                        now = store.clock()
+                        status_payload = {
+                            "data_revision": store.data_revision(),
+                            "view_revisions": view_revisions(store),
+                            "now": stamp(now),
+                            "weekly_maintenance": weekly_maintenance.status(store, now),
+                            "generation_view": generation_view,
+                            "demand_revision": demand.revision(store),
+                        }
+                    status_payload["source_refresh"] = source_refresh.status()
+                    if snapshot_backup:
+                        status_payload["snapshot_backup"] = {"last_export_at": snapshot_backup.last_export_at}
+                    self._json(status_payload)
                 elif path == "/api/operations/committee":
                     from sop.committee_backfill import preview
                     self._json(preview(store, query.get("event")))
@@ -575,6 +591,11 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     if not service:
                         raise GatewayError("当前服务不接受要货计划更新。")
                     result = service.handle(self, store, gateway)
+                    if result.get("ok") and reconcile_service_instance is not None:
+                        try:
+                            reconcile_service_instance.ensure_weekly()
+                        except Exception:
+                            LOGGER.exception("Weekly reconciliation update pending; the worker will retry")
                     self._json(result, 200 if result["ok"] else 409)
                 except Exception as error:
                     self._handle_error(error)
@@ -714,7 +735,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     return
                 if reconcile_service_instance is not None and path in {
                         "/api/weekly-maintenance/keep", "/api/plans", "/api/plans/batch-edit",
-                        "/api/plans/import-xlsx", "/api/corrections",
+                        "/api/plans/import-xlsx", "/api/corrections", "/api/receipts", "/api/shipments",
+                        "/api/products", "/api/settings", "/api/refresh",
                         "/api/operations/committee", "/api/history-entries", "/api/committee-decisions/delete",
                         "/api/committee-decisions/meeting-date"}:
                     # The plan is already committed. Reporting failures must not replay a user's save.

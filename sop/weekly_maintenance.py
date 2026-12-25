@@ -92,6 +92,15 @@ def _activity(store, start, now):
             yield brand, "edited", owner, at, event
     yield from _committee_activity(db, start, now)
     yield from _correction_activity(db, start, now)
+    for row in db.execute("""SELECT json_extract(c.product_json, '$.brand'),
+                                    json_extract(c.plan_json, '$.owner'), c.recorded_at, c.batch_id
+                             FROM standalone_plan_cells c
+                             WHERE c.recorded_at>=? AND c.recorded_at<=? AND c.month>=substr(c.recorded_at,1,7)
+                               AND NOT EXISTS (SELECT 1 FROM current_input_edits x WHERE x.voided=1
+                                   AND x.source=c.operation_id AND x.product_id=c.product_id AND x.month=c.month)
+                             ORDER BY c.batch_id""", (start, now)):
+        if row[0] in BRANDS:
+            yield row[0], "edited", row[1] or "", row[2], row[3]
     for row in db.execute("""SELECT brand,owner,recorded_at,id FROM sop_weekly_keeps
                              WHERE week_start=? AND recorded_at<=?""", (start, now)):
         yield row[0], "kept", row[1], row[2], row[3]
@@ -110,9 +119,16 @@ def status(store, now=None):
                         (SELECT MAX(id) FROM sop_weekly_keeps), (SELECT MAX(id) FROM plan_corrections),
                         (SELECT MAX(id) FROM committee_decisions), (SELECT MAX(id) FROM catalog_versions),
                         (SELECT MAX(id) FROM committee_deletions)""").fetchone())
+        max_recorded = store.db.execute("""SELECT MAX(ts) FROM (
+                        SELECT MAX(recorded_at) ts FROM events
+                        UNION ALL SELECT MAX(recorded_at) FROM sop_weekly_keeps
+                        UNION ALL SELECT MAX(recorded_at) FROM plan_corrections
+                        UNION ALL SELECT MAX(recorded_at) FROM committee_decisions
+                        UNION ALL SELECT MAX(recorded_at) FROM catalog_versions
+                        UNION ALL SELECT MAX(recorded_at) FROM committee_deletions)""").fetchone()[0] or ""
         cache = getattr(store, "_weekly_status", None)
         key = (start, advance_notice, due, revisions)
-        if cache and cache[0] == key and cache[1] <= current:
+        if cache and cache[0] == key and cache[1] <= current and current >= max_recorded:
             return cache[2]
         items = {b: {"brand": b, "action": "pending"} for b in BRANDS}
         on_time = set()
@@ -133,7 +149,7 @@ def status(store, now=None):
         # Early reminders belong only to the SOP page, never to the frozen Friday report.
         if advance_notice:
             result["reminders"] = pending
-        if not store.db.in_transaction:
+        if not store.db.in_transaction and current >= max_recorded:
             store._weekly_status = (key, current, result)
         return result
 

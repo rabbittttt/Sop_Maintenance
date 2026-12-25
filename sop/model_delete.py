@@ -27,6 +27,10 @@ def filter_deleted_sources(db, data):
     if isinstance(result.get("option_mix_sheets"), dict):
         result["option_mix_sheets"] = {name: sheet for name, sheet in result["option_mix_sheets"].items()
                                        if normalize_generation(name) not in generations}
+    if isinstance(result.get("meta"), dict) and isinstance(result["meta"].get("order_subjects"), dict):
+        subjects = {name: info for name, info in result["meta"]["order_subjects"].items()
+                    if normalize_generation(name) not in generations}
+        result["meta"] = {**result["meta"], "order_subjects": subjects}
     return result
 
 
@@ -86,3 +90,42 @@ def delete_model(store, group, owner, *, operation_id):
         db.execute(f"DELETE FROM {table} WHERE product_id IN (SELECT value FROM json_each(?))", (event_ids,))
     db.execute("DELETE FROM demand_plans WHERE model_key IN (SELECT value FROM json_each(?))", (demand_keys,))
     db.execute("DELETE FROM product_catalog WHERE id IN (SELECT value FROM json_each(?))", (event_ids,))
+    # Invalidate in-memory caches immediately so deleted subjects cannot leak into demand imports.
+    store._order_rules_cache = None
+    store._sales_cache = None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_records'").fetchone():
+        from hashlib import sha256
+        from .reconcile_baseline import _target_id_for_products
+        surviving_ids = {p["id"] for p in catalog.values()}
+        deleted_targets = set(all_ids)
+        for p in selected:
+            parent = p.get("parent_generation") or None
+            if not any((q.get("brand"), q.get("model"), q.get("parent_generation") or None)
+                       == (p["brand"], p["model"], parent) for q in catalog.values()):
+                deleted_targets.add(_target_id_for_products(p["brand"], p["model"], parent))
+        deleted_targets -= surviving_ids
+        round_row = db.execute("SELECT revision FROM reconcile_rounds WHERE id='workspace'").fetchone()
+        if round_row and deleted_targets:
+            edits = []
+            for rid, raw in db.execute("SELECT id, payload FROM reconcile_records WHERE round_id='workspace'").fetchall():
+                rec = json.loads(raw)
+                if rec.get("target_id") not in deleted_targets:
+                    continue
+                before = dict(rec)
+                rec["target_id"] = ""
+                if rec.get("status") == "confirmed":
+                    rec["status"] = "pending"
+                warnings = list(rec.get("warnings") or [])
+                note = "原关联车型已删除，请重新关联或排除"
+                if note not in warnings:
+                    warnings.append(note)
+                rec["warnings"] = warnings
+                rec.update(updated_at=now, updated_by=owner)
+                db.execute("UPDATE reconcile_records SET payload=? WHERE id=?",
+                           (json.dumps(rec, ensure_ascii=False, separators=(",", ":")), rid))
+                edits.append({"before": before, "after": rec})
+            if edits:
+                next_rev = round_row["revision"] + 1
+                db.execute("UPDATE reconcile_rounds SET revision=? WHERE id='workspace'", (next_rev,))
+                db.execute("INSERT INTO reconcile_audit VALUES ('workspace',?,?,?,?,?)",
+                           (next_rev, "records", json.dumps(edits, ensure_ascii=False, separators=(",", ":")), now, owner))

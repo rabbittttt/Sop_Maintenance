@@ -123,14 +123,31 @@ def _resolve_edits(store, req, sales, cells, edits):
     """Validate the merged meeting and map each edit back to a single frozen model."""
     previous = [
         row for row in store.db.execute("""SELECT t.meeting_date,a.model_key,a.month,a.sop,d.id,
-            d.scope,d.brands,d.model_keys
-            FROM committee_decisions d JOIN committee_dates t ON t.id=d.id
+            d.scope,d.brands,d.model_keys,COALESCE(r.payload,d.payload) AS payload
+            FROM committee_decisions d
+            LEFT JOIN revised_decisions r ON r.decision_id=d.id
+            JOIN committee_dates t ON t.id=d.id
             JOIN valid_committee_amounts a ON a.decision_id=d.id
             WHERE d.period=? AND d.level=? AND d.meeting_no=?""",
             (req["period"], req["level"], req["meeting_no"]))
         if committee.decision_brand(req["level"], row["scope"], row["brands"], row["model_keys"]) == req["brand"]
     ]
-    aliases = committee.model_aliases((row["model_key"] for row in previous), committee._model_groups(sales))
+    current_groups = committee._model_groups(sales)
+    catalog_by_id = {p["id"]: key for key, group in current_groups.items() for p in group}
+    aliases = dict(committee.model_aliases((row["model_key"] for row in previous), current_groups))
+    seen_decisions = set()
+    for row in previous:
+        did = row["id"]
+        if did in seen_decisions or not row["payload"]:
+            continue
+        seen_decisions.add(did)
+        try:
+            frozen_groups = committee._model_groups(json.loads(row["payload"]))
+        except (TypeError, ValueError):
+            continue
+        for old_key, new_key in committee.model_mapping(frozen_groups, catalog_by_id).items():
+            if old_key != new_key and old_key not in aliases:
+                aliases[old_key] = new_key
     sources = {}
     for row in previous:
         day, key, month, sop, did = row["meeting_date"], row["model_key"], row["month"], row["sop"], row["id"]

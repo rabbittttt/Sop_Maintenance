@@ -32,6 +32,53 @@ def model_key(brand, model):
     return json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
 
 
+def rename_models(store, before_products, after_products, owner, now, operation_id):
+    """Migrate demand_plans rows when a catalog model is renamed unambiguously."""
+    def key_map(products):
+        result = {}
+        for p in products:
+            if p.get("summary_generation"):
+                continue
+            brand, model = p.get("brand", ""), product_display_model(p)
+            result[p["id"]] = (brand, model, model_key(brand, model))
+        return result
+
+    before_map = key_map(before_products)
+    after_map = key_map(after_products)
+    after_keys = {entry[2] for entry in after_map.values()}
+    candidates = {}
+    for pid, (_, _, old_key) in before_map.items():
+        if pid not in after_map:
+            continue
+        new_brand, new_model, new_key = after_map[pid]
+        if old_key != new_key and old_key not in after_keys:
+            candidates.setdefault(old_key, set()).add((new_key, new_brand, new_model))
+    moved = 0
+    for old_key, targets in candidates.items():
+        if len(targets) != 1:
+            continue
+        new_key, new_brand, new_model = next(iter(targets))
+        rows = store.db.execute("SELECT * FROM demand_plans WHERE model_key=?", (old_key,)).fetchall()
+        for raw in rows:
+            before = dict(raw)
+            if store.db.execute("SELECT 1 FROM demand_plans WHERE model_key=? AND month=?",
+                                (new_key, before["month"])).fetchone():
+                continue
+            after = {**before, "model_key": new_key, "brand": new_brand, "model": new_model,
+                     "revision": before["revision"] + 1, "owner": owner, "updated_at": now}
+            store.db.execute("""UPDATE demand_plans SET model_key=?, brand=?, model=?, revision=?, owner=?, updated_at=?
+                                WHERE model_key=? AND month=?""",
+                             (new_key, new_brand, new_model, after["revision"], owner, now, old_key, before["month"]))
+            store.db.execute("""INSERT INTO events
+                (entity,action,product_id,month,entity_key,before_json,after_json,owner,reason,notes,recorded_at,operation_id)
+                VALUES ('demand','update',?,?,?,?,?,?,?,?,?,?)""",
+                (new_key, before["month"], json.dumps([new_key, before["month"]], ensure_ascii=False),
+                 json.dumps(before, ensure_ascii=False), json.dumps(after, ensure_ascii=False),
+                 owner, "车型改名迁移要货计划", "", now, operation_id))
+            moved += 1
+    return moved
+
+
 def revision(store):
     with store.lock:
         return store.db.execute("SELECT COALESCE(MAX(id),0) FROM events WHERE entity='demand'").fetchone()[0]

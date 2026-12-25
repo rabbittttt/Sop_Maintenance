@@ -215,6 +215,7 @@ async function openOperationTag(eventId) {
       return;
     }
     if(form.isConnected&&$('#edit-dialog').open)closeDialog();
+    notifyCommitteeUpdate();
     toast('已补标'+committeeLevelLabel(draft.level,committeeSelectedBrand(draft,source.models)));
     await operationLogPage();
     try {await load(false);} catch(err){toast(err.message,true);}

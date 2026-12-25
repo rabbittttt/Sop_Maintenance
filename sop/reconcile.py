@@ -311,8 +311,9 @@ class Reconciliation:
             deletion = self.store.db.execute("SELECT MAX(id) FROM committee_deletions").fetchone()[0]
             # A meeting date can change the selected baseline without changing quantities
             # or the brand's weekly sign-off. Only track edits since this Friday's cutoff.
+            cutoff_stamp = stamp(maintenance.boundaries(clock)[1])
             meeting_date = self.db.execute("""SELECT MAX(id) FROM committee_meeting_dates
-                WHERE recorded_at >= ?""", (stamp(maintenance.boundaries(clock)[1]),)).fetchone()[0]
+                WHERE recorded_at >= ?""", (cutoff_stamp,)).fetchone()[0]
             check = (current, correction, deletion, meeting_date)
             if getattr(self, "_checked_week", None) == check:
                 return
@@ -343,6 +344,8 @@ class Reconciliation:
                         months=excluded.months,payload=excluded.payload""",
                     (friday, now, _encode(frozen["months"]), _encode(frozen)))
 
+            if existing:
+                self.observations.invalidate()
             self._checked_week = check
             self._home_key = None
 
@@ -597,16 +600,30 @@ class Reconciliation:
             raise ValidationError("请指定可查看历史取数的车型和指标。")
         with self.store.lock:
             self.observations.load(self.db, {period})
-            values = self.observations.for_cell(target_id, "" if location == "全部仓库" else location, period, metric)
+            aliases = ()
+            if self.db.execute("SELECT 1 FROM reconcile_rounds WHERE id='workspace'").fetchone():
+                targets = self._workspace_baseline()["targets"]
+                current = next((t for t in targets if t["id"] == target_id), None)
+                if current:
+                    aliases = self.observations.alias_targets(target_id, current.get("product_ids", ()), current.get("level"))
+            values = self.observations.for_cell(target_id, "" if location == "全部仓库" else location, period, metric,
+                                                alias_ids=aliases)
             return {"observations": values}
 
     def attach_history(self, result):
         groups = result["groups"]
         with self.store.lock:
             self.observations.load(self.db, {g["period"] for g in groups if g.get("time_slices")})
+            target_info = {}
+            if groups and self.db.execute("SELECT 1 FROM reconcile_rounds WHERE id='workspace'").fetchone():
+                target_info = {t["id"]: t for t in self._workspace_baseline()["targets"]}
             for group in groups:
+                info = target_info.get(group["target_id"])
+                aliases = (self.observations.alias_targets(group["target_id"], info.get("product_ids", ()), info.get("level"))
+                           if info else ())
                 for metric, series in group.get("time_slices", {}).items():
-                    values = self.observations.for_cell(group["target_id"], group["location"], group["period"], metric)
+                    values = self.observations.for_cell(group["target_id"], group["location"], group["period"], metric,
+                                                        alias_ids=aliases)
                     if values:
                         series["observations"] = values
 
@@ -644,9 +661,10 @@ class Reconciliation:
             today = stamp(self.store.clock())[:10]
             current = today[:7]
             baseline = (live_baseline(self, records, current, reporting_month=reporting_month,
-                                      forecast_history=not first_month and not reporting_month)
+                                      forecast_history=not first_month and not reporting_month,
+                                      first_month=first_month)
                         if round_id == "workspace" else self._baseline(row))
-            openings = (month_openings(self.store, baseline["targets"], current, only=reporting_month or first_month)
+            openings = (month_openings(self.store, baseline["targets"], current, only=reporting_month)
                         if round_id == "workspace" else {})
             if round_id == "workspace":
                 baseline["records"] = list(isolate_receipt_corrections(baseline["records"], openings))
@@ -1071,7 +1089,10 @@ class Reconciliation:
                     raise ValidationError("确认状态无效。")
                 target = targets.get(record["target_id"])
                 if record["target_id"] and target is None:
-                    raise ValidationError("所选车型不在本轮基准目录中。")
+                    if record["status"] == "excluded":
+                        record["target_id"] = ""
+                    else:
+                        raise ValidationError("所选车型不在本轮基准目录中。")
                 if record["status"] == "confirmed":
                     errors = self._confirmation_errors({**record, "model": target["label"] if target else record["model"]}, row, labels)
                     if errors:

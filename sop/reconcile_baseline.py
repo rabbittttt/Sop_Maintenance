@@ -6,12 +6,72 @@ import json
 
 from .brand import brand_order_key
 from .committee import _model_key
+from .demand import model_key as demand_model_key
 from .lock_progress_source import lock_window
-from .receipt_actuals import confirmed_quantity, receipt_indexes
+from .receipt_actuals import confirmed_quantity, receipt_indexes, receipt_indexes_from_rows
 from .plan_scope import effective_products, is_model_plan, plan_value
 from .source_rules import normalize_generation, project_generation_hierarchy, project_generation_sources
 from .store import month_range, stamp
 from .plan_scope import generation_model_groups
+
+
+def _target_id_for_products(brand, model, parent):
+    identity = json.dumps([brand, model, parent], ensure_ascii=False, separators=(",", ":"))
+    return "model:" + sha256(identity.encode()).hexdigest()[:24]
+
+
+def remap_renamed_targets(db, before_products, after_products, owner, now):
+    """Update workspace reconcile_records when a non-summary model is renamed."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_records'").fetchone():
+        return 0
+    round_row = db.execute("SELECT revision FROM reconcile_rounds WHERE id='workspace'").fetchone()
+    if not round_row:
+        return 0
+
+    def model_targets(products):
+        groups, _ = generation_model_groups([p for p in products if not p.get("read_only")])
+        by_id = {}
+        labels = {}
+        for (brand, model, parent), group in groups:
+            summary = next((p for p in group if p.get("summary_generation") and is_model_plan(p)), None)
+            if summary:
+                continue
+            tid = _target_id_for_products(brand, model, parent)
+            label = f"{brand} {model}".strip()
+            labels[tid] = label
+            for p in group:
+                by_id[p["id"]] = (tid, label)
+        return by_id, labels
+
+    before_by_id, before_labels = model_targets(before_products)
+    after_by_id, after_labels = model_targets(after_products)
+    candidates = defaultdict(set)
+    for pid, (old_tid, _) in before_by_id.items():
+        if pid in after_by_id:
+            new_tid, new_label = after_by_id[pid]
+            if old_tid != new_tid and old_tid not in after_labels:
+                candidates[old_tid].add((new_tid, new_label))
+    mapping = {old_tid: next(iter(targets)) for old_tid, targets in candidates.items() if len(targets) == 1}
+    if not mapping:
+        return 0
+    edits = []
+    for rid, raw in db.execute("SELECT id, payload FROM reconcile_records WHERE round_id='workspace'").fetchall():
+        rec = json.loads(raw)
+        target = mapping.get(rec.get("target_id"))
+        if not target:
+            continue
+        before = dict(rec)
+        rec["target_id"], rec["model"] = target
+        rec.update(updated_at=now, updated_by=owner)
+        db.execute("UPDATE reconcile_records SET payload=? WHERE id=?",
+                   (json.dumps(rec, ensure_ascii=False, separators=(",", ":")), rid))
+        edits.append({"before": before, "after": rec})
+    if edits:
+        next_rev = round_row["revision"] + 1
+        db.execute("UPDATE reconcile_rounds SET revision=? WHERE id='workspace'", (next_rev,))
+        db.execute("INSERT INTO reconcile_audit VALUES ('workspace',?,?,?,?,?)",
+                   (next_rev, "records", json.dumps(edits, ensure_ascii=False, separators=(",", ":")), now, owner))
+    return len(edits)
 
 
 def _restore_legacy_receipts(store, plans, start, end, cutoff, last_event):
@@ -74,6 +134,8 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
         demand_rows = frozen.get("demand_plans", [])
         captured = frozen["snapshot"]["cutoff_at"]
         last_event = frozen.get("meta", {}).get("history_event_id") or 0
+        if not opening and frozen.get("receipts"):
+            receipts_by_model, receipts_by_version = receipt_indexes_from_rows(frozen["receipts"], sales)
 
     if opening:
         # A receipt correction can never be a target, even in a migrated snapshot.
@@ -82,7 +144,7 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                  for p in plans]
     else:
         _restore_legacy_receipts(store, plans, start, end, captured, last_event)
-    demand = {(r["brand"], r["model"], r["month"]): dict(r) for r in demand_rows}
+    demand = {(demand_model_key(r["brand"], r["model"]), r["month"]): dict(r) for r in demand_rows}
     members = sales.get("generation_members", {})
     products = [p for p in [*sales["products"], *members.get("products", [])] if not p.get("read_only")]
     by_id = {p["id"]: p for p in products}
@@ -111,7 +173,9 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
                 chosen = effective_products(children, month, plan_index)
                 stamp_ = plan_dates(chosen, month, field)
             elif row.get(field) is not None:
-                stamp_ = dates.get(key, {}).get(field) or row.get("updated_at")
+                stamp_ = (dates.get(key, {}).get(field)
+                          or (row.get("forecast_updated_at") if field == "forecast" else None)
+                          or row.get("updated_at"))
             else:
                 continue
             if not stamp_:
@@ -198,8 +262,7 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
     groups, _ = generation_model_groups(products)
     for (brand, model, parent), group in groups:
         summary = next((p for p in group if p.get("summary_generation") and is_model_plan(p)), None)
-        identity = json.dumps([brand, model, parent], ensure_ascii=False, separators=(",", ":"))
-        target_id = summary["id"] if summary else "model:" + sha256(identity.encode()).hexdigest()[:24]
+        target_id = summary["id"] if summary else _target_id_for_products(brand, model, parent)
         label = f"{brand} {model}".strip()
         base_label = label + (" · 汇总" if summary else "")
         model_target = {"id": target_id, "label": base_label, "level": "summary" if summary else "model",
@@ -215,16 +278,17 @@ def capture_baseline(store, start, end, snapshot_id=None, *, months=None, sales=
             generation = next(iter(source_generations))
         version_plan_months = defaultdict(list)
         for month in months:
-            official = demand.get((brand, model, month))
+            official = demand.get((demand_model_key(brand, model), month))
             quantity = official["quantity"] if official else None
             official_date = official.get("updated_at") if official else None
             partial_demand = False
             if quantity is None and linked:
                 children = {(p["brand"], p["model"]) for p in linked}
-                amounts = [demand[key + (month,)] for key in sorted(children) if key + (month,) in demand]
+                child_keys = sorted({demand_model_key(cb, cm) for cb, cm in children})
+                amounts = [demand[ck, month] for ck in child_keys if (ck, month) in demand]
                 quantity = sum(r["quantity"] for r in amounts) if amounts else None
                 official_date = max((r["updated_at"] for r in amounts), default=None) if all(r.get("updated_at") for r in amounts) else None
-                partial_demand = len(amounts) < len(children) or bool(summary.get("missing_member_generations"))
+                partial_demand = len(amounts) < len(child_keys) or bool(summary.get("missing_member_generations"))
             add(model_target, month, "demand_plan", quantity, f"要货计划 / {base_label} / {month}", partial_demand, official_date)
             contributing = group + linked
             chosen = effective_products(contributing, month, plan_index)

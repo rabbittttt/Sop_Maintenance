@@ -93,6 +93,7 @@ async function maintainWeek(action,el) {
   try{
     const result=await api('/api/weekly-maintenance/keep',{brand:name,owner:who,week_start:section.dataset.week});
     state.weekly_maintenance=result.weekly_maintenance;
+    await syncViewRevisions();
     if(page==='planning'&&!gridDraft)planning();
     if(section.isConnected&&$('#edit-dialog').open)closeDialog();
     toast(result.weekly_pending?'已确认，周报等待重算':`${name}已确认维持上周`);

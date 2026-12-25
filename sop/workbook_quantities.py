@@ -4,6 +4,7 @@ from collections import defaultdict
 from .committee import _model_key
 from .plan_scope import is_model_plan, plan_total
 from .receipt_actuals import confirmed_quantity, receipt_indexes
+from .store import receipt_status
 
 
 class WorkbookQuantities:
@@ -44,23 +45,50 @@ class WorkbookQuantities:
             return sum(known) if known else None
         return self.plans.get((product["id"], month), {}).get("auto_sop")
 
+    def _pending(self, products, month, *, detail=False):
+        if month >= self.current:
+            return False
+        product = products[0]
+        if detail and not is_model_plan(product):
+            record = self.versions.get((product["id"], month))
+        elif not detail and self.complete(products):
+            record = self.models.get((_model_key(product), month))
+        else:
+            return False
+        return bool(record and receipt_status(record["status"]) == "pending")
+
+    @staticmethod
+    def _is_receipt_override(row):
+        return row.get("actual_receipt") is not None or row.get("reason") == "按实际入库量修正"
+
     def amount(self, products, month, *, detail=False):
         product = products[0]
         row = self.plans.get((product["id"], month), {})
         if month not in self.receipt_months:
+            if month < self.current and self._pending(products, month, detail=detail):
+                if detail:
+                    return None if self._is_receipt_override(row) else row.get("sop")
+                if self._is_receipt_override(row):
+                    return None
             return row.get("sop") if detail else plan_total(products, month, self.plans)
         actual = self.receipt(products, month, detail=detail)
         if actual is not None:
             return actual
         if detail:
+            if self._pending(products, month, detail=True) and self._is_receipt_override(row):
+                return None
             return row.get("sop")
+        pending = self._pending(products, month, detail=False)
         known = []
         if not self.complete(products):
             products = [p for p in products if not is_model_plan(p)]
         for p in products:
             if is_model_plan(p):
-                direct = self.plans.get((p["id"], month), {}).get("sop")
+                prow = self.plans.get((p["id"], month), {})
+                direct = prow.get("sop")
                 if direct is not None:
+                    if pending and self._is_receipt_override(prow):
+                        continue
                     return direct
                 if p.get("summary_generation"):
                     return self.automatic(p, month)

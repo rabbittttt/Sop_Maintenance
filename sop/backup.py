@@ -40,6 +40,8 @@ class SnapshotBackup:
         suffix = f"_修订{int(snapshot['plan_revision'])}" if snapshot.get("plan_revision") else ""
         if snapshot.get("correction_revision"):
             suffix += f"_更正{int(snapshot['correction_revision'])}"
+        if snapshot.get("date_revision"):
+            suffix += f"_日修{int(snapshot['date_revision'])}"
         return self.directory / business_date[:7] / f"SOP快照_{business_date}_{kind}_{snapshot_id:06d}{suffix}.xlsx"
 
     @staticmethod
@@ -78,9 +80,10 @@ class SnapshotBackup:
     def info(self, snapshot, *, verify=False):
         snapshot_id = int(snapshot["id"])
         path = self.path_for(snapshot)
+        key = (snapshot_id, path)
         with self.condition:
-            error = self.errors.get(snapshot_id)
-            running = snapshot_id in self.inflight
+            error = self.errors.get(key)
+            running = key in self.inflight
         valid = self._workbook_status(snapshot_id, path, verify=verify)
         if valid is False:
             status, message = "error", "已有 Excel 备份文件损坏或不是有效 XLSX，已停止覆盖；请移走损坏文件后重试。"
@@ -124,23 +127,24 @@ class SnapshotBackup:
         snapshot = payload["snapshot"]
         snapshot_id = int(snapshot["id"])
         target = self.path_for(snapshot)
+        key = (snapshot_id, target)
         with self.condition:
             if target.is_file():
                 result = self.info(snapshot, verify=True)
                 if result["status"] == "ready":
-                    self.errors.pop(snapshot_id, None)
+                    self.errors.pop(key, None)
                 return result
-            if snapshot_id in self.inflight:
+            if key in self.inflight:
                 if not wait:
                     return self.info(snapshot)
                 deadline = time.monotonic() + 130
-                while snapshot_id in self.inflight and time.monotonic() < deadline:
+                while key in self.inflight and time.monotonic() < deadline:
                     self.condition.wait(timeout=min(1, max(0, deadline - time.monotonic())))
                 return self.info(snapshot)
-            if not retry and self.retry_at.get(snapshot_id, 0) > time.monotonic():
+            if not retry and self.retry_at.get(key, 0) > time.monotonic():
                 return self.info(snapshot)
-            self.inflight.add(snapshot_id)
-            self.errors.pop(snapshot_id, None)
+            self.inflight.add(key)
+            self.errors.pop(key, None)
         temporary = None
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -161,12 +165,12 @@ class SnapshotBackup:
             except FileExistsError:
                 pass
             with self.condition:
-                self.errors.pop(snapshot_id, None)
-                self.retry_at.pop(snapshot_id, None)
+                self.errors.pop(key, None)
+                self.retry_at.pop(key, None)
         except Exception as error:
             with self.condition:
-                self.errors[snapshot_id] = str(error) or "Excel 备份失败，后台将自动重试。"
-                self.retry_at[snapshot_id] = time.monotonic() + 30
+                self.errors[key] = str(error) or "Excel 备份失败，后台将自动重试。"
+                self.retry_at[key] = time.monotonic() + 30
         finally:
             if temporary is not None and temporary.exists():
                 try:
@@ -174,7 +178,7 @@ class SnapshotBackup:
                 except OSError:
                     pass
             with self.condition:
-                self.inflight.discard(snapshot_id)
+                self.inflight.discard(key)
                 self.condition.notify_all()
         return self.info(snapshot)
 
@@ -183,10 +187,12 @@ class SnapshotBackup:
         snapshots = sorted(self.store.snapshots()["items"], key=lambda item: item["id"])
         attempted = 0
         for snapshot in snapshots:
-            if self.path_for(snapshot).is_file():
+            target = self.path_for(snapshot)
+            if target.is_file():
                 continue
+            key = (int(snapshot["id"]), target)
             with self.condition:
-                if snapshot["id"] in self.inflight or self.retry_at.get(snapshot["id"], 0) > time.monotonic():
+                if key in self.inflight or self.retry_at.get(key, 0) > time.monotonic():
                     continue
             self.ensure(snapshot["id"], wait=False, retry=False)
             attempted += 1

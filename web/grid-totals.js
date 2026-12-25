@@ -8,17 +8,28 @@ function gridTotalLine(products,level,id,row){
 function gridMonthDrafts(){
   const drafts=new Map();
   function forMonth(month){
-    if(!drafts.has(month))drafts.set(month,{cells:new Map(),models:new Map()});
+    if(!drafts.has(month))drafts.set(month,{cells:new Map(),models:new Map(),editedGroups:new Set()});
     return drafts.get(month);
+  }
+  const summaryGroups=new Map();
+  for(const p of allProducts()){
+    if(p.summary_generation&&isModelPlan(p))summaryGroups.set(p.summary_generation,modelGroupKey(p));
   }
   for(const row of gridDraft.rows.values()){
     for(const [month,value] of Object.entries(row.values)){
+      if(month<state.current_month&&!gridDraft.historicalReceiptCorrection)continue;
       let sop;
       try{sop=gridQuantity(value);}catch{continue;} // The existing save validation reports invalid input.
       if(!gridCellChanged(row,month,sop))continue;
       const draft=forMonth(month);
       draft.cells.set(key(row.id,month),{sop});
       if(row.isModel&&row.group)draft.models.set(row.group,sop);
+      if(!row.isModel&&row.group)draft.editedGroups.add(row.group);
+      if(row.parent_generation){
+        if(row.group)draft.editedGroups.add(row.group);
+        const parentGroup=summaryGroups.get(row.parent_generation);
+        if(parentGroup)draft.editedGroups.add(parentGroup);
+      }
     }
   }
   return drafts;

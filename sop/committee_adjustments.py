@@ -4,7 +4,7 @@ from datetime import date
 from functools import lru_cache
 import json
 
-from .committee import _model_groups, decision_brand, level_label, mark_supplemented_blanks
+from .committee import _model_groups, decision_brand, level_label, mark_supplemented_blanks, model_mapping
 from .plan_scope import effective_products, plan_total
 from .receipt_actuals import actuals, confirmed_quantity
 from .reconcile_baseline import _restore_legacy_receipts
@@ -76,7 +76,7 @@ def _ledger(store, cutoff):
     return ledger
 
 
-def _collect(store, ledger):
+def _collect(store, ledger, catalog_by_id=None):
     series = defaultdict(lambda: defaultdict(list))
     dates = defaultdict(set)
     pending = {}
@@ -96,10 +96,12 @@ def _collect(store, ledger):
             with store.lock:
                 _restore_legacy_receipts(store, plans, min(legacy), max(legacy), decision["recorded_at"], None)
         frozen = _FrozenPlans(payload, plans)
+        resolved = model_mapping(frozen.models, catalog_by_id) if catalog_by_id else {}
         for amount in amounts:
-            key, month = amount["model_key"], amount["month"]
-            scope, generations = _scope(frozen.models.get(key, []))
-            plan, issue = frozen.quantity(key, month, published=amount["sop"])
+            raw_key, month = amount["model_key"], amount["month"]
+            key = resolved.get(raw_key, raw_key)
+            scope, generations = _scope(frozen.models.get(raw_key, []))
+            plan, issue = frozen.quantity(raw_key, month, published=amount["sop"])
             record = {"id": decision["id"], "recorded_at": decision["recorded_at"],
                       "dated_at": decision["dated_at"], "day": day, "plan": plan,
                       "issue": issue, "generations": generations}
@@ -151,11 +153,19 @@ def _baseline(store, day, cutoff):
     return row, frozen
 
 
-def _start(snapshot, key, month, identity):
+def _start(snapshot, key, month, identity, catalog_by_id=None):
     row, frozen = snapshot
-    if not row or _scope(frozen.models.get(key, [])) != identity:
+    if not row:
         return None
-    value, issue = frozen.quantity(key, month, snapshot=True)
+    target_key = key
+    if target_key not in frozen.models and catalog_by_id:
+        resolved = model_mapping(frozen.models, catalog_by_id)
+        matches = [old for old, mapped in resolved.items() if mapped == key]
+        if len(matches) == 1:
+            target_key = matches[0]
+    if _scope(frozen.models.get(target_key, [])) != identity:
+        return None
+    value, issue = frozen.quantity(target_key, month, snapshot=True)
     if issue:
         return None
     return {"label": f"会前快照 #{row['id']}", "day": row["business_date"], "records": [],
@@ -163,7 +173,7 @@ def _start(snapshot, key, month, identity):
             "created_at": row["created_at"]}
 
 
-def _historical_starts(store, cutoff):
+def _historical_starts(store, cutoff, catalog_by_id=None):
     """Index only supplied model/month cells. Never pretend they existed on the meeting day."""
     starts = defaultdict(list)
     with store.lock:
@@ -172,10 +182,12 @@ def _historical_starts(store, cutoff):
         for row in rows:
             payload = json.loads(row["payload"])
             groups = _model_groups(payload)
+            resolved = model_mapping(groups, catalog_by_id) if catalog_by_id else {}
             by_id = {p["id"]: key for key, products in groups.items() for p in products}
             for plan in payload["plans"]:
-                key = by_id[plan["product_id"]]
-                starts[key, plan["month"], _scope(groups[key])].append({
+                raw_key = by_id[plan["product_id"]]
+                key = resolved.get(raw_key, raw_key)
+                starts[key, plan["month"], _scope(groups[raw_key])].append({
                     "label": f"会前补录 #{row['id']}", "day": row["business_date"], "records": [],
                     "plan": plan["sop"], "issue": "", "flags": ["会前基准", "补录"],
                     "cutoff_at": row["cutoff_at"], "created_at": row["created_at"]})
@@ -185,7 +197,9 @@ def _historical_starts(store, cutoff):
 def _receipt_index(store, cutoff):
     # Avoid read_sales(), which synchronizes the catalog on read.
     sales = store._catalog_sales(store._read_source_sales())
-    scopes = {key: _scope(products) for key, products in _model_groups(sales).items()}
+    groups = _model_groups(sales)
+    catalog_by_id = {p["id"]: key for key, products in groups.items() for p in products}
+    scopes = {key: _scope(products) for key, products in groups.items()}
     receipts = actuals(store, sales)
 
     def lookup(key, month, scope, identity):
@@ -201,7 +215,7 @@ def _receipt_index(store, cutoff):
             return None, "入库待确认"
         return quantity, "已结算"
 
-    return lookup
+    return lookup, catalog_by_id
 
 
 def _timeline(key, month, scope, batches, dates, lookup, baseline):
@@ -299,8 +313,8 @@ def adjustment_report(store):
         ledger = _ledger(store, cutoff)
         if not ledger:
             return {"series": [], "summary": [], "as_of": cutoff}
-        lookup = _receipt_index(store, cutoff)
-    series, dates = _collect(store, ledger)
+        lookup, catalog_by_id = _receipt_index(store, cutoff)
+    series, dates = _collect(store, ledger, catalog_by_id)
     # Process one meeting day at a time to avoid retaining large snapshot payloads.
     @lru_cache(maxsize=1)
     def original(day):
@@ -308,10 +322,10 @@ def adjustment_report(store):
 
     @lru_cache(maxsize=1)
     def historical():
-        return _historical_starts(store, cutoff)
+        return _historical_starts(store, cutoff, catalog_by_id)
 
     def baseline(day, key, month, identity):
-        prior = _start(original(day), key, month, identity)
+        prior = _start(original(day), key, month, identity, catalog_by_id)
         if prior:
             return prior
         return next((row for row in historical().get((key, month, identity), ()) if row["day"] < day), None)

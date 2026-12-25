@@ -31,9 +31,22 @@ def month_openings(store, targets, current, *, only=None):
         report = {"snapshot_id": snapshot_id, "targets": {}}
         reports[period] = report
         old = {t["id"]: t for t in frozen["targets"]}
+        pid_to_target = {pid: t for t in targets for pid in t.get("product_ids", [])}
+        # Map renamed/moved non-summary targets back to their current target ID
+        # only when the product ID match is strictly one-to-one.
+        candidates = defaultdict(set)
+        for old_id, before in old.items():
+            if old_id in known_targets:
+                continue
+            matched = {pid_to_target[pid]["id"] for pid in before.get("product_ids", [])
+                       if pid in pid_to_target and pid_to_target[pid]["level"] == before["level"]}
+            if len(matched) == 1:
+                candidates[next(iter(matched))].add(old_id)
+        remap = {next(iter(old_ids)): new_id for new_id, old_ids in candidates.items() if len(old_ids) == 1}
         for record in frozen["records"]:
-            key = record["target_id"]
-            before = old[key]
+            raw_key = record["target_id"]
+            key = remap.get(raw_key, raw_key)
+            before = old[raw_key]
             if key not in known_targets:
                 targets.append(before)
                 known_targets.add(key)

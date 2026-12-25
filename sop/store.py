@@ -563,12 +563,16 @@ class SOPStore:
             key = key or self._publication_key()
         except FileNotFoundError:
             return None
-        if self._order_rules_cache is None or self._order_rules_cache[0] != key:
+        deleted_sig = tuple(self.db.execute("SELECT COUNT(*), COALESCE(MAX(rowid),0) FROM deleted_model_sources").fetchone())
+        cache_key = (key, deleted_sig)
+        if self._order_rules_cache is None or self._order_rules_cache[0] != cache_key:
             if data is None:
                 with self.sales_path.open("r", encoding="utf-8-sig") as stream:
                     data = json.load(stream)
+                from .model_delete import filter_deleted_sources
+                data = filter_deleted_sources(self.db, data)
             subjects = publication_subjects(data)
-            self._order_rules_cache = (key, order_rules(subjects, all_years=True) if subjects is not None else None)
+            self._order_rules_cache = (cache_key, order_rules(subjects, all_years=True) if subjects is not None else None)
         return self._order_rules_cache[1]
 
     def _generation_rules(self):
@@ -988,6 +992,7 @@ class SOPStore:
             self.read_sales()
             self.db.execute("BEGIN IMMEDIATE")
             try:
+                before_catalog = self._catalog_items()
                 self._check_model_groups(body, can_manage_models)
                 model_baseline = self._model_catalog_baseline(can_manage_models, body["changes"])
                 prepared, seen, conflicts = [], set(), []
@@ -1104,6 +1109,18 @@ class SOPStore:
                             raise ValidationError("来源已关联或本次请求存在交叉关联，请逐条核对。")
                         if self._source_has_history(binding):
                             raise ValidationError("该来源已填写计划或入库记录，不能关联；请先核对，系统不会自动迁移数量。")
+                        if before:
+                            from .demand import model_key as demand_model_key
+                            bound_item = incoming[binding]
+                            bound_key = demand_model_key(bound_item["brand"], product_display_model(bound_item))
+                            target_key = demand_model_key(overrides.get("brand", prior["brand"]),
+                                                          product_display_model({**prior, **overrides}))
+                            if (bound_key != target_key
+                                    and self.db.execute("SELECT 1 FROM demand_plans WHERE model_key=? LIMIT 1", (bound_key,)).fetchone()
+                                    and not any(item["id"] != binding
+                                                and demand_model_key(item["brand"], product_display_model(item)) == bound_key
+                                                for item in before_catalog)):
+                                raise ValidationError("该来源已有要货计划，不能关联；请先核对，系统不会自动迁移数量。")
                         pending_bindings[binding] = pid
                     if "bind_source_ids" in change:
                         ids = set(bindings) | {k for k, v in aliases.items() if v == pid}
@@ -1148,7 +1165,13 @@ class SOPStore:
                 changed = self._ensure_catalog_fields() or changed
                 self._check_model_catalog(model_baseline)
                 if changed:
-                    self._record_catalog(owner, reason)
+                    after_catalog = self._catalog_items()
+                    from .demand import rename_models
+                    from .reconcile_baseline import remap_renamed_targets
+                    op_id = uuid.uuid4().hex
+                    rename_models(self, before_catalog, after_catalog, owner, current, op_id)
+                    remap_renamed_targets(self.db, before_catalog, after_catalog, owner, current)
+                    self._record_catalog(owner, reason, operation_id=op_id)
                 saved = [p for p in self._catalog_items() if p["id"] in saved_ids]
                 self.db.execute("COMMIT")
             except Exception:
@@ -1333,6 +1356,7 @@ class SOPStore:
     def _merge_workbook_catalog(self, changes, choice, current_stamp):
         """Merge explicit label edits by trusted product ID within the caller's transaction."""
         updated, seen, conflicts = set(), set(), []
+        before_catalog = self._catalog_items()
         aliases = self.source_aliases()
         allowed = {"id", "baseline", "brand", "model", "version"}
         for change in changes:
@@ -1392,6 +1416,13 @@ class SOPStore:
         if conflicts and choice is None:
             raise ConflictError(conflicts)
         self._validate_model_plan_catalog(updated)
+        if updated:
+            after_catalog = self._catalog_items()
+            from .demand import rename_models
+            from .reconcile_baseline import remap_renamed_targets
+            op_id = uuid.uuid4().hex
+            rename_models(self, before_catalog, after_catalog, "车型维护", current_stamp, op_id)
+            remap_renamed_targets(self.db, before_catalog, after_catalog, "车型维护", current_stamp)
         return updated
 
     def import_workbook_plans(self, body, *, before_commit=None, can_manage_models=True):

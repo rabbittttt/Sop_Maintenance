@@ -31,6 +31,7 @@ function openSnapshotForm() {
     if(selectSaved)closeDialog();
     const status=saved.excel_backup?.status;
     try{
+      await syncViewRevisions();
       await historyPage(selectSaved?saved:null);
       toast(status==='ready'?'快照和 Excel 备份已保存':status==='error'?'快照已保存，Excel 备份异常':'快照已保存',status==='error');
     }catch(error){
@@ -73,14 +74,17 @@ try{
     committeeUpdates.onmessage=()=>{if(page==='history')void pollDataStatus();};
   }
 }catch{/* Storage isolation can disable messaging. The usual refresh checks still run. */}
+function notifyCommitteeUpdate(){
+  // Other tabs re-read their own selected meeting. Never broadcast business data.
+  try{committeeUpdates?.postMessage('saved');}catch{/* The server already confirmed this save. */}
+}
 function rememberCommitteeEntry(saved,changes){
   const id=saved.decision_id??changes[0]?.decision_id;
   if(id){
     currentCommitteeDecision=null;
     pendingCommitteeEntry={id,cell:changes.length===1?changes[0]:null};
   }
-  // Other tabs re-read their own selected meeting. Never broadcast business data.
-  try{committeeUpdates?.postMessage('saved');}catch{/* The server already confirmed this save. */}
+  notifyCommitteeUpdate();
 }
 function committeeHistory(items,selectedId,filledCounts={}){
   if(!state.committee)return '';
@@ -731,6 +735,7 @@ function confirmCommitteeDelete({decision,delete_revision}){
       $('#snapshot-detail')?.replaceChildren();
     }
     try{
+      notifyCommitteeUpdate();
       await load(false);
       if(page==='history')await historyPage(null,decision);
       toast(`已永久删除计委记录 #${id}`);
@@ -754,6 +759,7 @@ function editMeetingDate(){
         id:decision.id,date_revision:decision.date_revision,meeting_date:form.elements.meeting_date.value,owner:form.elements.owner.value.trim()
       });
       if(form.isConnected&&$('#edit-dialog').open)closeDialog();
+      notifyCommitteeUpdate();
       currentCommitteeDecision=detail;await load();toast('决议日期已保存');
     }catch(err){
       if(!form.isConnected||!$('#edit-dialog').open)return toast(err.message,true);

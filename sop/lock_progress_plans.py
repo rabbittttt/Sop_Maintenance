@@ -37,7 +37,7 @@ def current_scope(store):
                     store.settings().get("generation_mode", "detail"), known)
 
 
-def _targets(sales, month, plans):
+def _targets(sales, month, plans, *, include_inactive=False):
     products = [p for p in sales["products"] if not p.get("read_only") and not p.get("parent_generation")]
     members = sales.get("generation_members", {}).get("products", [])
     by_id = {p["id"]: p for p in [*products, *members]}
@@ -47,7 +47,7 @@ def _targets(sales, month, plans):
         summary = next((p for p in group if p.get("summary_generation") and is_model_plan(p)), None)
         linked = (summary or {}).get("summary_member_product_ids", [])
         contributors = group + [by_id[pid] for pid in linked if pid in by_id]
-        if not any((p.get("start_month") or "") <= month <= (p.get("end_month") or "9999-12")
+        if not include_inactive and not any((p.get("start_month") or "") <= month <= (p.get("end_month") or "9999-12")
                    or plans.get((p["id"], month), {}).get("sop") is not None for p in contributors):
             continue
         # Match the model identifiers used by the reconciliation baseline.
@@ -70,14 +70,17 @@ def _targets(sales, month, plans):
             "label": f"{brand} {model}".strip() + (" · 汇总" if summary else ""),
             "level": "summary" if summary else "model", "product_ids": [p["id"] for p in contributors],
             "order_subject": any(p.get("subject_id") for p in group),
+            "summary_generation": normalize_generation(summary["summary_generation"]) if summary else None,
+            "member_generations": sorted({normalize_generation(g) for g in summary["member_generations"]}) if summary else None,
             "source_generations": sorted(sources), "plan": quantity, "plan_reason": reason,
         }
     return targets
 
 
-def current_plans(store, month, sales):
+def current_plans(store, month, sales, *, include_inactive=False):
     rows = store.db.execute("SELECT product_id,sop FROM plans WHERE month=?", (month,))
-    return _targets(sales, month, {(pid, month): {"sop": quantity} for pid, quantity in rows})
+    return _targets(sales, month, {(pid, month): {"sop": quantity} for pid, quantity in rows},
+                    include_inactive=include_inactive)
 
 
 def historical_plans(store, cutoffs, targets):
@@ -132,7 +135,15 @@ def historical_plans(store, cutoffs, targets):
             if len(versions) != 1:
                 continue
             old, current = versions[0], targets[key]
-            if (old["plan"] is not None and old["level"] == current["level"]
-                    and old["source_generations"] == current["source_generations"]):
+            if current["level"] == "summary" and current.get("order_subject"):
+                same_scope = (
+                    old.get("summary_generation") == current.get("summary_generation")
+                    and old.get("member_generations") == current.get("member_generations")
+                    and bool(current.get("source_generations"))
+                    and all(normalize_generation(g) == current.get("summary_generation") for g in current["source_generations"])
+                )
+            else:
+                same_scope = old["source_generations"] == current["source_generations"]
+            if old["plan"] is not None and old["level"] == current["level"] and same_scope:
                 results[key][day] = old["plan"]
     return results

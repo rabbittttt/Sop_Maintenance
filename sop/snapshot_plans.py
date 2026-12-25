@@ -65,6 +65,9 @@ def freeze_summary_plans(payload, groups):
 
 def snapshot_brand_totals(payload):
     """Use the full frozen catalog before the history endpoint drops hierarchy fields."""
+    from .committee import _model_groups, _model_key
+    from .receipt_actuals import confirmed_quantity, receipt_indexes_from_rows
+
     products = {p["id"]: p for p in payload.get("products", [])}
     plans = {(row["product_id"], row["month"]): row for row in payload.get("plans", [])}
     by_brand = defaultdict(list)
@@ -78,9 +81,55 @@ def snapshot_brand_totals(payload):
         for field in ("sop", "forecast", "actual_receipt"):
             if row.get(field) is not None:
                 fields[products[pid].get("brand") or "未归类", month].add(field)
-    return [{"brand": brand, "month": month,
-             **{field: plan_total(by_brand[brand], month, plans, field) for field in sorted(metrics)}}
-            for (brand, month), metrics in fields.items()]
+    receipts = payload.get("receipts") or []
+    model_receipts = {}
+    root_by_brand = by_brand
+    if receipts:
+        try:
+            catalog = snapshot_catalog(payload)
+            groups = _model_groups(catalog)
+            model_receipts, _ = receipt_indexes_from_rows(receipts, catalog)
+            root_by_brand = defaultdict(list)
+            for p in catalog.get("products", []):
+                if not p.get("read_only"):
+                    root_by_brand[p.get("brand") or "未归类"].append(p)
+            for (key, month), record in model_receipts.items():
+                if confirmed_quantity(record) is not None and key in groups:
+                    if any(not p.get("parent_generation") for p in groups[key]):
+                        brand = groups[key][0].get("brand") or "未归类"
+                        fields[brand, month].add("actual_receipt")
+        except MergeRuleError:
+            model_receipts = {}
+            root_by_brand = by_brand
+    result = []
+    for (brand, month), metrics in fields.items():
+        entry = {"brand": brand, "month": month}
+        for field in sorted(metrics):
+            if field == "actual_receipt" and model_receipts:
+                seen_models = set()
+                total = 0
+                has_value = False
+                for product in root_by_brand[brand]:
+                    key = _model_key(product)
+                    if key in seen_models:
+                        continue
+                    seen_models.add(key)
+                    rec = model_receipts.get((key, month))
+                    qty = confirmed_quantity(rec) if rec else None
+                    if qty is not None:
+                        total += qty
+                        has_value = True
+                    else:
+                        group = [p for p in root_by_brand[brand] if _model_key(p) == key]
+                        val = plan_total(group, month, plans, "actual_receipt")
+                        if val is not None:
+                            total += val
+                            has_value = True
+                entry[field] = total if has_value else None
+            else:
+                entry[field] = plan_total(by_brand[brand], month, plans, field)
+        result.append(entry)
+    return result
 
 
 def compare_plans(a, b):

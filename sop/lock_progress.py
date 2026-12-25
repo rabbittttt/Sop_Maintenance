@@ -219,7 +219,7 @@ class LockProgress:
             scope = current_scope(self.store)
             targets = {}
             for period in {g["period"] for g in eligible}:
-                targets.update(current_plans(self.store, period, scope))
+                targets.update(current_plans(self.store, period, scope, include_inactive=True))
             versions = self._load_versions(now)
         day = date.fromisoformat(today)
         series = dict(self._series(versions, targets, day))
@@ -287,6 +287,8 @@ class LockProgress:
                 raise ValidationError("锁单进度仅支持本月和上月月末。")
             month = month or choices[0]
             start = date.fromisoformat(month + "-01")
+            if self.store.db.execute("PRAGMA query_only").fetchone()[0] == 0:
+                self.store.record_sales()
             targets = current_plans(self.store, month, current_scope(self.store))
             versions = self._load_versions(now)
             if start < current:

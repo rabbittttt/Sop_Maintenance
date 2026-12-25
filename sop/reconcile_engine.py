@@ -361,7 +361,7 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
         all_ids = {metric: [r["id"] for r in evidence] for metric, evidence in metrics.items()}
         for metric, evidence in metrics.items():
             dated = False
-            if time_slices and evidence and metric in METRICS and metric != "inbound_actual":
+            if time_slices and evidence and metric in labels and metric != "inbound_actual":
                 evidence, versions[metric] = _metric_versions(evidence, labels[metric], as_of)
                 metrics[metric] = evidence
                 dated = any(row.get("as_of") for row in evidence)

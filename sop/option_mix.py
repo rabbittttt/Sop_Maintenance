@@ -313,7 +313,7 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
         sheets, status, error = _source_rows(path, source_dir)
     else:
         sheets, status, error = published_sheets, "ready", None
-    rules = order_rules(subjects_from_sheets(sheets))
+    rules = order_rules(subjects_from_sheets(sheets), all_years=True)
     sheets = {name: sheet for name, sheet in sheets.items() if name in rules["subjects"]}
     choices = {"near28": "近28天"}
     available = {key for sheet in sheets.values() for table in sheet.get("tables", {}).values()

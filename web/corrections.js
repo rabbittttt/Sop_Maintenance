@@ -105,6 +105,7 @@ async function openCorrection(el) {
     }
     if(form.isConnected&&$('#edit-dialog').open)closeDialog();
     if(batch&&action==='edit')rememberCommitteeEntry({decision_id:id},changes);
+    else if(kind==='committee'||kind==='committee-batch')notifyCommitteeUpdate();
     const warning=saved.identity_skipped?`，因车型标识变化，有 ${saved.identity_skipped} 项未同步到 SOP 计划`:'';
     try{await load();toast(`已${verb} ${changes.length} 项${warning}`,!!warning);}
     catch{toast(`已保存更正${warning}，请刷新数据`,true);}

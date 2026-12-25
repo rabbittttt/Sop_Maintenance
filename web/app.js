@@ -730,7 +730,10 @@ async function saveGrid(){
       if(!result.saved_count)summary.push('当前计划量未变');
     }
     if(result.created_count)summary.push(`新增${result.created_count}行`);
-    if(result.committee)summary.push(committeeLevelLabel(result.committee.level,result.committee.brand)+'已留存');
+    if(result.committee){
+      summary.push(committeeLevelLabel(result.committee.level,result.committee.brand)+'已留存');
+      notifyCommitteeUpdate();
+    }
     toast(summary.join(' · ')||'已保存');
   }catch(error){
     if(!gridDraft){
@@ -1065,20 +1068,21 @@ function displayedSop(ps,month,includeModelTotals=true,draft=null){
   for(const [id,group] of groups){
     const ids=new Set(group.map(p=>p.id)),catalog=planCatalogGroups.get(id);
     const complete=catalog?.length&&catalog.every(pid=>ids.has(pid));
+    const groupEdited=Boolean(useReceipts&&draft?.editedGroups?.has(id)&&!draft?.models.has(id));
     const actual=complete&&draft?.models.has(id)?draft.models.get(id)
-      :useReceipts&&complete?confirmedReceipt(modelReceipts.get(key(id,month))):null;
+      :useReceipts&&complete&&!groupEdited?confirmedReceipt(modelReceipts.get(key(id,month))):null;
     if(actual!=null){
       quantities.push({value:actual,known:1,total:1,isReceipt:!draft?.models.has(id)});
       continue;
     }
     const parent=complete&&group.find(p=>p.summary_generation&&isModelPlan(p)&&!p.read_only);
-    const children=parent&&displayPlans.get(key(parent.id,month))?.sop==null?childProducts([parent]):[];
+    const children=parent&&(displayPlans.get(key(parent.id,month))?.sop==null||groupEdited)?childProducts([parent]):[];
     if(children.length){
       const q=displayedSop(children,month,true,draft);
       if(parent.missing_member_generations?.length)q.partial=true;
       quantities.push(q);
     }else{
-      const included=useReceipts&&!complete?group.filter(p=>!isModelPlan(p)):group;
+      const included=(useReceipts&&!complete)||groupEdited?group.filter(p=>!isModelPlan(p)):group;
       quantities.push(sumPlan(included,month,'sop',displayPlans));
     }
   }
@@ -1154,7 +1158,8 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
       labelContent=`<button class="model-name row-toggle" data-expand="${esc(id)}" aria-expanded="${isOpen}"><span>${esc(label)}</span></button>`;
     }
   }
-  const modelDraft=level==='model'&&gridDraft?gridRow(gridDraft.modelRows.get(id)):null;
+  const modelComplete=level==='model'&&planCatalogGroups.get(id)?.every(pid=>ps.some(item=>item.id===pid));
+  const modelDraft=modelComplete&&gridDraft?gridRow(gridDraft.modelRows.get(id)):null;
   const draftRow=one&&gridDraft?gridRow(p.id):modelDraft;
   const canCorrectHistory=draftRow&&!isLock&&gridDraft.historicalReceiptCorrection;
   const contributors=canCorrectHistory&&draftRow.virtual?allProducts().filter(product=>modelGroupKey(product)===id):[];
@@ -1225,11 +1230,15 @@ function committeeRows(ps,scope,id,visibleMonths,levels) {
     return `<tr class="committee-row${rowClass}" data-committee-level="${level}" ${scopeAttr}><th scope="row" class="sticky-metric">上期${committeeLevels[level]}</th>${cells}${range==='rolling'?'':annual(planYear)}</tr>`;
   }).join('');
 }
+function demandLookupKey(brand,model,month) {
+  const norm=v=>String(v||'').normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
+  return JSON.stringify([norm(brand),norm(model),month]);
+}
 function demandQuantity(ps,month) {
   const groups=new Map();for(const p of ps){const id=modelGroupKey(p);if(!groups.has(id))groups.set(id,[]);groups.get(id).push(p);}
   const valueFor=group=>{
-    const lookup=p=>renderIndexes?renderIndexes.demand.get(JSON.stringify([p.brand,p.model,month])):
-      (state.demand_plans||[]).find(r=>r.brand===p.brand&&r.model===p.model&&r.month===month);
+    const lookup=p=>renderIndexes?renderIndexes.demand.get(demandLookupKey(p.brand,p.model,month)):
+      (state.demand_plans||[]).find(r=>demandLookupKey(r.brand,r.model,r.month)===demandLookupKey(p.brand,p.model,month));
     const row=lookup(group[0]);
     if(row?.quantity!=null)return row.quantity;
     const children=childProducts(group),members=new Map();for(const child of children){const id=modelGroupKey(child);if(!members.has(id))members.set(id,[]);members.get(id).push(child);}
@@ -1285,7 +1294,7 @@ function planning() {
   // Keep the indexes local to one render so refreshed data and edits can't reuse stale values.
   renderIndexes={
     months:new Set(planMonths()),
-    demand:new Map((state.demand_plans||[]).map(r=>[JSON.stringify([r.brand,r.model,r.month]),r])),
+    demand:new Map((state.demand_plans||[]).map(r=>[demandLookupKey(r.brand,r.model,r.month),r])),
     modelSales:new Map(),
     generationSizes:new Map(),
   };
@@ -1906,6 +1915,7 @@ async function renderReconcilePage(showResults) {
         owner = value;
         writeBrowserPreference('sop-owner',owner);
       },
+      syncRevisions: syncViewRevisions,
     });
   }
   if (page === 'reconcile') await reconcilePage.load({showResults});
@@ -2022,9 +2032,21 @@ function sharedDataChanged(sync) {
   const before=state.view_revisions,after=sync.view_revisions;
   if(sync.now&&state.now&&sync.now.slice(0,10)!==state.now.slice(0,10))return true;
   if(!before||!after)return false;
+  if(page==='history'&&(sync.snapshot_backup?.last_export_at||'')!==(state.snapshot_backup?.last_export_at||''))return true;
   return before.sales!==after.sales ||
     (page==='history'&&before.snapshots!==after.snapshots) ||
     (page==='reconcile'&&(before.reconcile!==after.reconcile||before.snapshots!==after.snapshots));
+}
+async function syncViewRevisions() {
+  if(!state)return;
+  try{
+    const sync=await api('/api/status');
+    if(sync.view_revisions)state.view_revisions=sync.view_revisions;
+    if(sync.snapshot_backup)state.snapshot_backup=sync.snapshot_backup;
+    if(sync.weekly_maintenance)state.weekly_maintenance=sync.weekly_maintenance;
+    if(sync.data_revision!==undefined)state.data_revision=sync.data_revision;
+    if(sync.demand_revision!==undefined)state.demand_revision=sync.demand_revision;
+  }catch{/* The next periodic poll retries. */}
 }
 async function pollDataStatus({beforeRender=false}={}) {
   if(statusPoll?.page===page||!canPollDataStatus())return;
@@ -2093,7 +2115,7 @@ document.addEventListener('click',async e=>{
       if(page==='planning'&&previousPage!=='planning'&&!brandIncluded(brand,showWenjie,showShangjie))setOptionalBrandVisibility(brand,true);
       if(page==='option-split'){optionRequestId++;optionMix=null;optionMixError='';optionSearch='';}
       // These tabs combine shared plan/receipt indexes with a fresh tab-specific response.
-      if(previousPage!==page&&['option-split','matching'].includes(page)){
+      if(previousPage!==page&&['option-split','matching','history','planning'].includes(page)){
         await pollDataStatus({beforeRender:true});
         if(page!==el.dataset.page)return;
       }
@@ -2121,7 +2143,9 @@ document.addEventListener('click',async e=>{
       const detail=await api(`/api/committee-decisions/${encodeURIComponent(el.dataset.matchDecision||el.dataset.operationDecision)}`);
       if(page!==originPage||request!==activeRequest)return;
       closeDialog();
-      currentCommitteeDecision=detail;currentSnapshot=null;page='history';await renderPage();return;
+      currentCommitteeDecision=detail;currentSnapshot=null;page='history';
+      await pollDataStatus({beforeRender:true});
+      await renderPage();return;
     }
     if(el.dataset.action)await handleAction(el.dataset.action,el);
   }catch(err){toast(err.message,true);}

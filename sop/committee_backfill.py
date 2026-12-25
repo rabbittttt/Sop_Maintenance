@@ -84,6 +84,23 @@ def _source(store, event_id):
         SELECT e.after_json FROM latest JOIN events e ON latest.id=e.id
         WHERE e.action!='delete' ORDER BY e.product_id, e.month""", (last,))
     plans = [json.loads(row[0]) for row in rows]
+    plan_index = {(p["product_id"], p["month"]): p for p in plans}
+    # Apply earlier dated entries and corrections that were effective by the save day
+    # so backfilling uses the same corrected timeline as snapshots.
+    save_day = saved_at[:10]
+    for overlay in db.execute("""SELECT product_id, month, plan_json FROM dated_plan_inputs
+            WHERE recorded_at<=? AND effective_day<=? AND overlay_end>?
+            ORDER BY recorded_at, batch_id""", (saved_at, save_day, save_day)):
+        key = overlay["product_id"], overlay["month"]
+        if key in plan_index:
+            plan_index[key]["sop"] = json.loads(overlay["plan_json"])["sop"]
+    for overlay in db.execute("""SELECT product_id, month, sop, voided FROM current_input_edits
+            WHERE origin_at<=? AND effective_day<=? AND overlay_end>? AND source!=?
+            ORDER BY effective_day, origin_at, ordinal""",
+            (saved_at, save_day, save_day, op or f"event:{last}")):
+        key = overlay["product_id"], overlay["month"]
+        if key in plan_index and not overlay["voided"]:
+            plan_index[key]["sop"] = overlay["sop"]
     # Replaying an amended save must use the corrected quantities, never the
     # immutable input that was identified as erroneous.
     source = op or f"event:{last}"
@@ -102,7 +119,7 @@ def _source(store, event_id):
         raise ValidationError("该次保存的历史计划明细不完整。")
     month = saved_at[:7]
     months = committee.plan_months(month, horizon(month, settings.get("bridge_m6", True)), sales, plans)
-    meta = {"event": last, "owner": event["owner"], "recorded_at": saved_at,
+    meta = {"event": last, "owner": event["owner"], "recorded_at": saved_at, "operation_id": op,
             "base_revision": f"{last}:{catalog_id}:{rules_id}:{settings_id}:" + str(
                 db.execute("SELECT MAX(id) FROM plan_corrections WHERE source=?", (source,)).fetchone()[0] or 0), "months": months,
             "start_month": first_month, "end_month": last_month}

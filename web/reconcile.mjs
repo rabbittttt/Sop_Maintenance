@@ -110,6 +110,7 @@ function relatedIssues(issues, key, group, {formulas, evidence, labels}) {
 export function createReconcilePage({
   host, tools, api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
   isActive, getOwner, canWrite:serviceWritable, rememberOwner, isOwnerLocked = () => false,
+  syncRevisions = () => {},
 }) {
   let rounds = [], weekly = [], monthly = [], manual = [], currentMonth = '', currentDate = '', detail = null;
   let selectedReport = 'workspace', selectedBrand = '';
@@ -990,6 +991,7 @@ export function createReconcilePage({
       if (!serviceWritable()) throw new Error('服务处于维护状态，暂时无法保存批次。');
       if (!name.trim()) throw new Error('请填写批次名称。');
       created = await api(ROOT + '/manual', {name:name.trim(), owner, request_id:requestId});
+      await syncRevisions();
     }, {afterSave:() => selectReport('manual/' + created.id)});
   }
 
@@ -1007,6 +1009,7 @@ export function createReconcilePage({
     formDialog('确认月末对账定稿', fields, '确认定稿', async ({owner}) => {
       if (selectedReport !== report || !canFinalize()) throw new Error('当前月报无法定稿。');
       await api(url, {owner, revision, review_token});
+      await syncRevisions();
     }, {
       async afterSave() {
         if (selectedReport === report) await load();
@@ -1097,8 +1100,10 @@ export function createReconcilePage({
         }
         nextFormulas[key] = {label, terms:parts.map(part => part[1] + names.get(part[2].trim()))};
       }
-      const saved = await api(url, {owner:values.owner, revision, metrics, formulas:nextFormulas, alert_thresholds:nextThresholds});
+      const saved = await api(url, {owner:values.owner, revision, metrics, formulas:nextFormulas,
+        alert_thresholds:nextThresholds, use_as_default:selectedReport === 'workspace'});
       detail = saved;
+      await syncRevisions();
       render();
       toast('指标已保存');
     });
@@ -1150,6 +1155,7 @@ export function createReconcilePage({
   async function saveChanges(changes, owner) {
     detail = await api(roundPath() + '/records', {revision:detail.revision, owner, changes});
     selectedRecords.clear();
+    await syncRevisions();
     render();
     toast('记录已更新');
   }
@@ -1356,6 +1362,7 @@ export function createReconcilePage({
       getRound:() => api(path('workspace')),
       onImported(updated, operator) {
         rememberOwner(operator);
+        void syncRevisions();
         if (!isActive() || selectedReport !== report) return;
         const existing = new Set(current.sources.map(source => source.id));
         const newSources = updated.sources.filter(source => !existing.has(source.id));

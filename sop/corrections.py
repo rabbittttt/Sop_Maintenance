@@ -76,7 +76,9 @@ def _load(store, kind, entry, actor, admin):
     source, origin, decision = _original(db, kind, int(entry))
     if not _can_correct(origin, decision, actor, admin):
         raise CorrectionDenied("仅原维护人或管理员可以更正这笔记录。")
-    day = decision["effective_day"] if decision else origin["recorded_at"][:10]
+    day = decision["effective_day"] if decision else (
+        db.execute("SELECT MIN(effective_day) FROM standalone_plan_cells WHERE operation_id=?", (source,)).fetchone()[0]
+        or origin["recorded_at"][:10])
     inputs = _inputs(db, source)
     did = decision["id"] if decision else None
     revised = revision(db, did) if did else None
@@ -96,6 +98,11 @@ def _load(store, kind, entry, actor, admin):
         resolved = committee.model_mapping(original_groups, catalog)
         saved = {p["id"]:p for group in original_groups.values() for p in group}
         saved.update({p["id"]:p for p in frozen["products"]})
+        for row in db.execute("""SELECT product_id, product_json FROM standalone_plan_cells WHERE operation_id=?
+                                 UNION ALL SELECT product_id, product_json FROM corrected_inputs WHERE source=?""",
+                              (source, source)):
+            if row["product_id"] not in saved and row["product_json"]:
+                saved[row["product_id"]] = json.loads(row["product_json"])
         for pid in {pid for pid, _ in inputs}:
             old, current = saved.get(pid), products.get(pid)
             if old is None:
@@ -180,17 +187,36 @@ def _selected(body, preview):
     return selected
 
 
-def _update_frozen(frozen, amounts, inputs, groups, products, selected, void, owner, now):
+def _prior_inputs(db, source, day, origin_at, ordinal, months):
+    current = (day, origin_at, ordinal)
+    prior, following = {}, {}
+    history = db.execute("""SELECT * FROM plan_input_history WHERE month BETWEEN ? AND ? AND source!=?
+                            ORDER BY day,origin_at,ordinal""", (min(months), max(months), source))
+    for r in history:
+        key = r["product_id"], r["month"]
+        if (r["day"], r["origin_at"], r["ordinal"]) < current:
+            prior[key] = r["sop"]
+        else:
+            following.setdefault(key, r["day"])
+    return current, prior, following
+
+
+def _update_frozen(frozen, amounts, inputs, groups, products, selected, void, owner, now, prior=None):
     """Project the edited cells back into the original model/version hierarchy."""
+    prior = prior or {}
     plans = {(p["product_id"],p["month"]):p for p in frozen["plans"]}
     frozen_groups = committee._model_groups(frozen)
     linked = committee.contributors(frozen_groups, frozen_groups)
     changes, touched, anchors = {}, set(), {}
     removed = {(c["model_key"], c["month"]) for c in selected if void and "model_key" in c}
+    restored = {}
     for cell in selected:
         month = cell["month"]
         if "product_id" in cell:
-            changes[cell["product_id"], month] = cell["after"]
+            pid = cell["product_id"]
+            changes[pid, month] = cell["after"]
+            if void and (pid, month) in prior:
+                restored[pid, month] = prior[pid, month]
             continue
         key = cell["model_key"]
         if void:
@@ -201,7 +227,7 @@ def _update_frozen(frozen, amounts, inputs, groups, products, selected, void, ow
                 if pair in amounts and pair not in removed:
                     continue
                 pid = product["id"]
-                if (pid,month) in inputs:
+                if (pid,month) in inputs or (pid,month) in plans:
                     changes[pid,month] = None
             continue
         # A direct correction to a model total takes precedence over its versions.
@@ -232,11 +258,12 @@ def _update_frozen(frozen, amounts, inputs, groups, products, selected, void, ow
         for p in members:
             membership.setdefault(p["id"],set()).add(key)
     for (pid,month), value in changes.items():
-        if void:
+        if void and restored.get((pid, month)) is None:
             plans.pop((pid,month),None)
         else:
+            effective_value = restored.get((pid, month)) if void else value
             plans[pid,month] = {**plans.get((pid,month),{}),"product_id":pid,"month":month,
-                                "sop":value,"owner":owner,"updated_at":now,"actual_receipt":None}
+                                "sop":effective_value,"owner":owner,"updated_at":now,"actual_receipt":None}
         for key in membership.get(pid,()):
             touched.add((key,month))
     for pair in touched & amounts.keys():
@@ -256,28 +283,22 @@ def _update_frozen(frozen, amounts, inputs, groups, products, selected, void, ow
 
 
 
-def _apply_inputs(store, source, origin, day, did, changes, groups, products, void, owner, now, cid, reason, selected):
+def _apply_inputs(store, source, origin, day, did, changes, groups, products, void, owner, now, cid, reason, selected,
+                  *, frozen=None):
     """Compare with business time, never treat today's correction as a later save."""
     db = store.db
     reason = "历史计划更正 · " + reason
     months = [cell["month"] for cell in selected]
     ordinal = db.execute("SELECT MAX(id) FROM events WHERE operation_id=?", (source,)).fetchone()[0] or (
         origin["id"] if source.startswith("event:") else 0)
-    current = (day, origin["recorded_at"], ordinal)
-    prior, following = {}, {}
-    history = db.execute("""SELECT * FROM plan_input_history WHERE month BETWEEN ? AND ? AND source!=?
-                            ORDER BY day,origin_at,ordinal""", (min(months), max(months), source))
-    for r in history:
-        key = r["product_id"],r["month"]
-        if (r["day"],r["origin_at"],r["ordinal"]) < current:
-            prior[key] = r["sop"]
-        else:
-            following.setdefault(key,r["day"])
+    current, prior, following = _prior_inputs(db, source, day, origin["recorded_at"], ordinal, months)
     # An explicit confirmation can retain unchanged quantities without a plan event.
     confirmed = db.execute("""SELECT a.model_key,a.month,MIN(t.effective_day)
         FROM valid_committee_amounts a JOIN committee_dates t ON t.id=a.decision_id
         JOIN committee_decisions d ON d.id=t.id WHERE a.month BETWEEN ? AND ?
-        AND d.id!=? AND (t.effective_day>? OR (t.effective_day=? AND d.recorded_at>?))
+        AND d.id!=? AND COALESCE(d.operation_id,'') NOT LIKE 'history:%'
+        AND NOT EXISTS (SELECT 1 FROM committee_backfills WHERE decision_id=d.id)
+        AND (t.effective_day>? OR (t.effective_day=? AND d.recorded_at>?))
         GROUP BY a.model_key,a.month""", (min(months),max(months),did or 0,day,day,current[1]))
     for key,month,later in confirmed:
         for p in groups.get(key,()):
@@ -302,19 +323,21 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
     related = dated_plans._related(groups, historical)
     catalog = {p["id"]:p for p in store._catalog_items()}
     current_keys = {p["id"]:key for key, group in groups.items() for p in group}
+    resolved = committee.model_mapping(committee._model_groups(frozen), current_keys) if did and frozen else {}
     saved, created, identity_skipped = [], set(), 0
     for (pid,month), desired in changes.items():
         p = products[pid]
         model_key = committee._model_key(p)
-        if did and ((pid in catalog and (current_keys.get(pid)!=model_key or is_model_plan(catalog[pid])!=is_model_plan(p))) or
+        target_key = resolved.get(model_key, model_key) if did else model_key
+        if did and ((pid in catalog and (current_keys.get(pid)!=target_key or is_model_plan(catalog[pid])!=is_model_plan(p))) or
                     any(q["id"] != pid and is_model_plan(q) == is_model_plan(p)
                         and (is_model_plan(p) or q.get("version") == p.get("version"))
-                        for q in groups.get(model_key,()))):
+                        for q in groups.get(target_key,()))):
             # Updating a historical decision does not authorize writing through
             # a reused ID or creating a second total in the current catalog.
             identity_skipped += 1
             continue
-        related_ids = {pid, *related[pid], *(x["id"] for x in groups.get(model_key,()))}
+        related_ids = {pid, *related[pid], *(x["id"] for x in groups.get(target_key,()))}
         later = min((following[i,month] for i in related_ids if (i,month) in following),default=None)
         value = prior.get((pid,month)) if void else desired
         db.execute("""INSERT INTO corrected_inputs VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
@@ -322,7 +345,7 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
         if later or month<now[:7]:
             continue
         if pid not in catalog:
-            peers = groups.get(model_key,[])
+            peers = groups.get(target_key,[])
             if value is None or not is_model_plan(p) or not any(x.get("active",True) for x in peers):
                 continue
             labels = {"brand":p["brand"],"model":p["model"],"version":MODEL_PLAN_LABEL,
@@ -331,7 +354,7 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
                 (id,source_json,overrides_json,active,source_present,revision,created_at,updated_at,start_month)
                 VALUES (?,'{}',?,1,0,1,?,?,?)""", (pid,_json(labels),now,now,now[:7]))
             catalog[pid] = p
-            current_keys[pid] = model_key
+            current_keys[pid] = target_key
             created.add(pid)
         old = db.execute("SELECT * FROM plans WHERE product_id=? AND month=?", (pid,month)).fetchone()
         if (old and old["actual_receipt"] is not None) or (old["sop"] if old else None)==value:
@@ -352,13 +375,18 @@ def _apply(store, data, selected, action, actor, reason):
     preview_data,source,origin,did,frozen,amounts,inputs,groups,products = data
     void = action=="void"
     now = stamp(store.clock())
-    changes = _update_frozen(frozen,amounts,inputs,groups,products,selected,void,actor,now)
+    months = [cell["month"] for cell in selected]
+    ordinal = store.db.execute("SELECT MAX(id) FROM events WHERE operation_id=?", (source,)).fetchone()[0] or (
+        origin["id"] if source.startswith("event:") else 0)
+    _, prior, _ = (_prior_inputs(store.db, source, preview_data["day"], origin["recorded_at"], ordinal, months)
+                   if void and not source.startswith("history:") else (None, {}, None))
+    changes = _update_frozen(frozen,amounts,inputs,groups,products,selected,void,actor,now,prior=prior)
     cid = store.db.execute("""INSERT INTO plan_corrections
         (source,decision_id,owner,reason,recorded_at,action,changes,payload,amounts)
         VALUES (?,?,?,?,?,?,?,?,?)""",(source,did,actor,reason,now,action,_json(selected),
         _json(frozen) if did else None,_json(list(amounts.values())) if did else None)).lastrowid
     live, skipped = _apply_inputs(store,source,origin,preview_data["day"],did,changes,groups,products,
-                                  void,actor,now,cid,reason,selected)
+                                  void,actor,now,cid,reason,selected,frozen=frozen)
     return {"ok":True,"count":len(selected),"live_count":live,"correction_id":cid,"identity_skipped":skipped}
 
 
