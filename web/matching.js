@@ -164,8 +164,18 @@ function bindMatchReport(host,report) {
   redraw();
 }
 
-function matchWeekSources(row) {
-  return [...new Set(row.decision_ids.flat())].sort((a,b)=>a-b);
+function matchWeekDistance(day, zeroWeek) {
+  return (Date.parse(zeroWeek) - Date.parse(day)) / (7 * 86400000);
+}
+
+function isScoredMatchWeek(day, zeroWeek) {
+  const distance = matchWeekDistance(day, zeroWeek);
+  return distance >= 0 && distance <= 13;
+}
+
+function matchWeekSources(row, zeroWeeks) {
+  const ids = row.decision_ids.filter((_, i) => !zeroWeeks || isScoredMatchWeek(row.business_date, zeroWeeks[i]));
+  return [...new Set(ids.flat())].sort((a, b) => a - b);
 }
 
 function matchMeetings(ids,decisions) {
@@ -210,7 +220,7 @@ function matchWeekTable(report) {
   const body = weeks.map(week=>{
     const day = week.business_date;
     const cells = week.plans.map((value,i)=>{
-      const distance = (Date.parse(zero_weeks[i]) - Date.parse(day)) / (7*86400000);
+      const distance = matchWeekDistance(day, zero_weeks[i]);
       const scored = distance >= 0 && distance <= 13;
       const confirmed=week.confirmed_counts?.[i], total=report.model_counts?.[i];
       const partial=value!=null && confirmed<total;
@@ -218,7 +228,7 @@ function matchWeekTable(report) {
       const title = [months[i], scored ? 'W'+distance : '', coverage, matchDecisionText(week.decision_ids[i],decisions)].filter(Boolean).join(' · ');
       return `<td class="${scored ? 'match-window' : ''}${value == null ? ' match-empty' : partial ? ' match-partial' : ''}" title="${esc(title)}">${fmt(value)}</td>`;
     }).join('');
-    const sources = matchDecisionLinks(matchWeekSources(week),decisions);
+    const sources = matchDecisionLinks(matchWeekSources(week, zero_weeks), decisions);
     return `<tr><th scope="row" class="match-first match-second" title="截至 ${day} 24:00">${matchMonday(day)}</th>
       ${cells}<td class="match-sum">${fmt(matchQuantityTotal(week.plans))}</td><td class="match-sources">${sources}</td></tr>`;
   }).join('');
@@ -226,11 +236,11 @@ function matchWeekTable(report) {
 }
 
 function exportMatchingYear(report) {
-  const {months,rows,weeks} = report;
+  const {months,rows,weeks,zero_weeks} = report;
   exportCSV(`计划匹配率_${matchYear}.csv`,['品牌','产品',...months,'年度匹配率（按实际入库量加权）'],[
     ...rows.map(row=>[row.brand,matchRowLabel(row),...[...row.scores,matchAnnualScore(row)].map(v=>v == null ? '' : pct(v))]),
     [],['产品','WEEK',...months,'合计','计委结论'],
-    ...weeks.map(week=>[matchScopeLabel(),matchMonday(week.business_date),...week.plans,matchQuantityTotal(week.plans),matchDecisionText(matchWeekSources(week),report.decisions)]),
+    ...weeks.map(week=>[matchScopeLabel(),matchMonday(week.business_date),...week.plans,matchQuantityTotal(week.plans),matchDecisionText(matchWeekSources(week, zero_weeks), report.decisions)]),
     [],['品牌','车型',...months,'累计入库（辆）'],
     ...rows.map(row=>[row.brand,matchRowLabel(row),...row.actuals,matchQuantityTotal(row.actuals)])
   ]);
