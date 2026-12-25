@@ -290,4 +290,19 @@ assert.match(run("committeeSelectionControls({level:3,period:'2026-10',scope:'br
 assert.throws(()=>run("committeePayload({level:3,period:'2026-10',meeting_no:1,meeting_date:'2026-10-10',scope:'all',brands:[],model_keys:[],start_month:'2026-10',end_month:'2026-11',base_revision:'r1'})"),/三级计委/);
 assert.throws(()=>run("committeePayload({level:3,period:'2026-10',meeting_no:1,meeting_date:'2026-10-10',scope:'brands',brands:['智界','享界'],model_keys:[],start_month:'2026-10',end_month:'2026-11',base_revision:'r1'})"),/三级计委/);
 assert.equal(run("committeePayload({level:3,period:'2026-10',meeting_no:1,meeting_date:'2026-10-10',scope:'brands',brands:['智界'],model_keys:[],start_month:'2026-10',end_month:'2026-11',base_revision:'r1'}).brands[0]"),'智界');
+
+// Historical receipt-pending and history-plan visual markers preserve cell text.
+run(`state.receipt_actuals=[
+  {model_key:memberKey,month:'2026-09',quantity:0,status:'corrected',revision:12},
+  {model_key:parentKey,month:'2026-08',quantity:22,status:'pending',revision:14}
+];
+state.version_receipt_actuals=[{product_id:'a1',month:'2022-12',quantity:4,status:'settled',revision:2}];
+state.plans.push({product_id:parent.id,month:'2026-07',sop:35,revision:1});
+indexData()`);
+const histRow = run("planRow([parent],'汇总','model',parentKey,['2026-07','2026-08','2026-09'])");
+assert.match(histRow,/class="sop-cell number past-month history-plan" title="已过去月份，当前显示历史SOP计划（尚无入库实绩）">35<\/td>/);
+assert.match(histRow,/class="sop-cell number past-month receipt-pending" title="存在待确认入库量（未结算）：22"><span class="missing">—<\/span><\/td>/);
+const settledRow = run("planRow(allProducts().filter(p=>modelGroupKey(p)===memberKey),'R7','model',memberKey,['2026-09'])");
+assert.match(settledRow,/class="sop-cell number past-month receipt-actual" title="已结算实际入库量">0<\/td>/);
+assert.doesNotMatch(settledRow,/receipt-pending|history-plan/);
 console.log('PASS: unified summary hierarchy, editable summary overrides, child expansion/locks, safe inline saves, no double counting and saved-view compatibility.');

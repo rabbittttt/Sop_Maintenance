@@ -691,8 +691,8 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .plan-table thead th { z-index: 5; }
 .option-sheet .plan-table thead th.sticky-name,
 .option-sheet .plan-table thead th.sticky-metric { z-index: 9; }
-.annual-sheet .plan-table thead tr:first-child > th.selected-month { color: #123fa9; box-shadow: inset 0 -2px var(--primary); }
-.annual-sheet .plan-table thead tr:first-child > th.past-month { color: #475f7d; }
+.annual-sheet .plan-table thead tr:first-child > th.selected-month { background: #eef4ff; color: #123fa9; box-shadow: inset 0 -2px var(--primary); }
+.annual-sheet .plan-table thead tr:first-child > th.past-month { background: #e8eef5; color: #475569; }
 .annual-sheet .plan-table .month-tag {
   display: block; color: #475f7d; background: none; border: 0;
   margin: 1px 0 -2px; font-size: var(--type-note); font-weight: 500; line-height: 1.2;
@@ -779,17 +779,43 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
   color: #566477; font-size: var(--type-note); font-weight: 400;
 }
 
-/* Closed & Annual Total Columns */
+/* Historical, Closed & Annual Total Columns */
+.annual-sheet .plan-table tbody td.past-month { background: #f3f6fa; }
+.annual-sheet .plan-table tbody tr.total-row > td.past-month { background: #eaf0f7; }
+.annual-sheet .plan-table thead tr:first-child > th.past-month:has(+ th:not(.past-month):not(.annual-total)),
+.annual-sheet .plan-table tbody td.past-month:has(+ td:not(.past-month):not(.annual-total)) { border-right: 1.5px solid #c3cedd; }
 .annual-sheet .plan-table tbody .closed-month { background: #edf0f4; color: #526175; }
-.annual-sheet .plan-table thead tr:first-child > th.receipt-actual,
-.annual-sheet .plan-table tbody :is(.closed-month,.receipt-actual).past-month { background: #e8ecf1; }
+.annual-sheet .plan-table tbody .closed-month.past-month { background: #f3f6fa; }
 .annual-sheet .plan-table tbody .closed-month .missing { color: #526175; }
+.annual-sheet .plan-table tbody td.past-month.receipt-pending {
+  position: relative; color: #b45309;
+  text-decoration: underline dashed #d97706; text-decoration-thickness: 1.5px; text-underline-offset: 3px;
+}
+.annual-sheet .plan-table tbody .group-row.metric-plan-row td.past-month.receipt-pending,
+.annual-sheet .plan-table tbody .total-row.metric-plan-row td.past-month.receipt-pending,
+.annual-sheet .plan-table tbody td.past-month.receipt-pending .missing { color: #b45309; }
+.annual-sheet .plan-table tbody td.past-month.receipt-pending::after {
+  content: ''; position: absolute; top: 0; right: 0;
+  border-style: solid; border-width: 0 7px 7px 0;
+  border-color: transparent #d97706 transparent transparent; pointer-events: none;
+}
+.annual-sheet .plan-table tbody td.past-month.history-plan {
+  position: relative; color: #475569;
+  text-decoration: underline dotted #64748b; text-decoration-thickness: 1.5px; text-underline-offset: 3px;
+}
+.annual-sheet .plan-table tbody td.past-month.history-plan::after {
+  content: ''; position: absolute; top: 0; right: 0;
+  border-style: solid; border-width: 0 6px 6px 0;
+  border-color: transparent #64748b transparent transparent; pointer-events: none;
+}
+.annual-sheet .plan-table thead tr:first-child > th.annual-total { background: #f6efd9; color: #172334; }
 .annual-sheet .plan-table .annual-total {
   width: var(--plan-total-width); min-width: var(--plan-total-width); max-width: var(--plan-total-width);
-  border-left: 1.5px solid #96a5b8; border-right: 0;
+  border-left: 1.5px solid #d4c39a; border-right: 0;
 }
-.annual-sheet .plan-table .calendar-plan { border-right: 1.5px solid #96a5b8; }
-.annual-sheet .plan-table tbody .annual-total { color: var(--text); background: var(--surface-soft); }
+.annual-sheet .plan-table .calendar-plan { border-right: 1.5px solid #d4c39a; }
+.annual-sheet .plan-table tbody .annual-total { color: var(--text); background: #fdf9ee; }
+.annual-sheet .plan-table tbody tr.total-row > .annual-total { background: #f7f0da; }
 .annual-sheet .plan-table tbody .annual-total strong { font-size: inherit; font-weight: 700; }
 .annual-sheet .plan-table .annual-total small { display: block; color: #596473; font-size: var(--type-note); font-weight: 400; line-height: 1.15; margin-top: 1px; }
 
@@ -799,11 +825,13 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .plan-table tbody tr:focus-within > th,
 .annual-sheet .plan-table tbody tr:focus-within > td { background: var(--hover-row); }
 .annual-sheet .plan-table tbody tr:hover > .past-month,
-.annual-sheet .plan-table tbody tr:focus-within > .past-month { background: var(--hover-past); }
+.annual-sheet .plan-table tbody tr:focus-within > .past-month { background: #e7eef7; }
 .annual-sheet .plan-table tbody tr:hover > .closed-month,
 .annual-sheet .plan-table tbody tr:focus-within > .closed-month { background: var(--hover-closed); }
-.annual-sheet .plan-table tbody tr:hover > :is(.closed-month,.receipt-actual).past-month,
-.annual-sheet .plan-table tbody tr:focus-within > :is(.closed-month,.receipt-actual).past-month { background: #dde2ea; }
+.annual-sheet .plan-table tbody tr:hover > .closed-month.past-month,
+.annual-sheet .plan-table tbody tr:focus-within > .closed-month.past-month { background: #e7eef7; }
+.annual-sheet .plan-table tbody tr:hover > .annual-total,
+.annual-sheet .plan-table tbody tr:focus-within > .annual-total { background: #f5edd4; }
 .annual-sheet .plan-table tbody .past-month .edit-cell:hover { background: #dce6f7; border-color: #8fa9db; }
 .annual-sheet .plan-table tbody tr:last-child > th,
 .annual-sheet .plan-table tbody tr:last-child > td { border-bottom: 0; }

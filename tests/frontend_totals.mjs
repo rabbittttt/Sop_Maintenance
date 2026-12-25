@@ -27,7 +27,7 @@ assert.equal(get("sumSales([state.products[0]],'2026-08').value"), null);
 assert.equal(get("sumPlan(state.products,'2026-09','sop').value"), null);
 const row = get("planRow(state.products,'合计','total','',['2026-08'])");
 assert.match(row, /history-cell number[^]*?200/);
-assert.match(row, /sop-cell number past-month" title="已过去月份，计划量只读">50<\/td>/);
+assert.match(row, /sop-cell number past-month history-plan" title="已过去月份，当前显示历史SOP计划（尚无入库实绩）">50<\/td>/);
 assert.doesNotMatch(row, /<sup\b|†/);
 // All version locks precede all version plans, and historical quantities remain visible.
 vm.runInContext(`
@@ -48,10 +48,10 @@ assert.equal(detailRows.length, 6);
 assert.deepEqual(detailRows.map(r=>r.match(/data-plan-metric="([^"]+)"/)[1]),
   ['locks','locks','locks','sop','sop','sop']);
 assert.deepEqual(detailRows.map(r=>r.match(/data-version="([^"]+)"/)[1]), ['a','b','c','a','b','c']);
-for(const r of detailRows) assert.equal((r.match(/class="(?:history|sop)-cell number past-month"/g)||[]).length, 2);
+for(const r of detailRows) assert.equal((r.match(/class="(?:history|sop)-cell number past-month(?: history-plan)?"/g)||[]).length, 2);
 assert.ok(detailRows.every(r=>!r.includes('data-edit=')));
-assert.match(detailRows[3], /计划量只读">0<\/td>/);
-assert.match(detailRows[4], /计划量只读">50<\/td>/);
+assert.match(detailRows[3], /history-plan" title="已过去月份，当前显示历史SOP计划（尚无入库实绩）">0<\/td>/);
+assert.match(detailRows[4], /history-plan" title="已过去月份，当前显示历史SOP计划（尚无入库实绩）">50<\/td>/);
 assert.match(detailRows[5], /计划量只读"><span class="missing">—<\/span><\/td>/);
 vm.runInContext("state.products.push({id:'model-total',model:'M5',version:modelPlanLabel,plan_level:'model'});planIndex.set('model-total|2026-08',{sop:100})",context);
 assert.equal(get("sumPlan(state.products,'2026-08','sop').value"),100);
@@ -212,7 +212,7 @@ vm.runInContext("selectPlanYear('2026');planning()",context);
 const annualHeaders=[...app.innerHTML.match(/<thead>[^]*?<\/thead>/)[0].matchAll(/<th\b[^]*?<\/th>/g)].map(m=>m[0]);
 assert.equal(annualHeaders.filter(h=>h.includes('past-month')).length,9);
 const pastAndEditable=get("planVersionRows([state.products[0]],['2026-08','2026-10','2026-11'])");
-assert.equal((pastAndEditable.match(/class="(?:history|sop)-cell number past-month"/g)||[]).length,2);
+assert.equal((pastAndEditable.match(/class="(?:history|sop)-cell number past-month(?: history-plan)?"/g)||[]).length,2);
 assert.doesNotMatch(pastAndEditable,/data-edit="a" data-month="2026-08"/);
 assert.match(pastAndEditable,/data-edit="a" data-month="2026-10"/);
 assert.match(pastAndEditable,/data-edit="a" data-month="2026-11"/);
@@ -294,7 +294,7 @@ assert.deepEqual(get("sumPlan(state.products,'2026-10','sop')"),{value:50,known:
 assert.doesNotMatch(get("planMetricRow([state.products[1]],'Max','version','b',['2026-10'],'sop')"),/data-edit=/);
 vm.runInContext("planIndex.set('b|2026-09',{sop:29})",context);
 const inactivePastRow=get("planMetricRow([state.products[1]],'Max','version','b',['2026-09'],'sop')");
-assert.match(inactivePastRow,/计划量只读">29<\/td>/);
+assert.match(inactivePastRow,/history-plan" title="已过去月份，当前显示历史SOP计划（尚无入库实绩）">29<\/td>/);
 assert.doesNotMatch(inactivePastRow,/data-edit=/);
 // A source model with a single version has model totals, never invented version actuals.
 vm.runInContext("state.products=[{id:'a',generation:'g'}]",context);

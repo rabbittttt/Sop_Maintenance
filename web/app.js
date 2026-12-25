@@ -1002,6 +1002,50 @@ function sumPlan(ps,month,field,data=planIndex) {
 function confirmedReceipt(record){
   return record?.status==='settled'||record?.status==='corrected'?record.quantity??null:null;
 }
+function pendingReceipt(record){
+  return record?.status==='pending'&&record.quantity!=null?record.quantity:null;
+}
+function pendingReceiptSummary(ps,month,includeModelTotals=true){
+  if(month>=state.current_month)return {pending:false,total:null};
+  let count=0,total=0;
+  const add=value=>{if(value!=null){count++;total+=value;}};
+  if(!includeModelTotals){
+    for(const p of ps){
+      const rec=versionReceipts.get(key(p.id,month));
+      if(confirmedReceipt(rec)==null)add(pendingReceipt(rec));
+    }
+    return {pending:count>0,total:count>0?total:null};
+  }
+  const groups=new Map();
+  for(const p of ps){
+    const id=modelGroupKey(p);
+    if(!groups.has(id))groups.set(id,[]);
+    groups.get(id).push(p);
+  }
+  for(const [id,group] of groups){
+    const ids=new Set(group.map(p=>p.id)),catalog=planCatalogGroups.get(id);
+    const complete=catalog?.length&&catalog.every(pid=>ids.has(pid));
+    if(complete){
+      const rec=modelReceipts.get(key(id,month));
+      if(confirmedReceipt(rec)!=null)continue;
+      const value=pendingReceipt(rec);
+      if(value!=null){add(value);continue;}
+    }
+    const parent=complete&&group.find(p=>p.summary_generation&&isModelPlan(p)&&!p.read_only);
+    const children=parent&&planIndex.get(key(parent.id,month))?.sop==null?childProducts([parent]):[];
+    if(children.length){
+      const sub=pendingReceiptSummary(children,month,true);
+      if(sub.pending)add(sub.total);
+      continue;
+    }
+    const included=!complete?group.filter(p=>!isModelPlan(p)):group;
+    for(const p of included){
+      const rec=versionReceipts.get(key(p.id,month));
+      if(confirmedReceipt(rec)==null)add(pendingReceipt(rec));
+    }
+  }
+  return {pending:count>0,total:count>0?total:null};
+}
 function displayedSop(ps,month,includeModelTotals=true,draft=null){
   const useReceipts=month<state.current_month&&receiptMonths.has(month);
   if(!useReceipts&&!draft)return sumPlan(ps,month,'sop');
@@ -1128,10 +1172,16 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
       cell=`<td class="history-cell number${past}" title="${m>state.current_month?'尚未发生':modelOnly?'源表仅提供车型锁单数，未分配至版本':actual.value==null?one?'源表暂无该月版本锁单数':'源表暂无该月车型锁单数':one?'源表“版本／数量”行，版本原值':actual.model_reference?'源表“交车锁单／数量”行，车型原值':'当月来源锁单数'}">${quantity(actual,'—')}</td>`;
     } else {
       const q=displayedSop(ps,m,!one);
+      const pending=past?pendingReceiptSummary(ps,m,!one):{pending:false,total:null};
+      const hasPending=pending.pending;
+      const isHistoryPlan=Boolean(past&&q.value!=null&&!q.isReceipt&&!hasPending);
       const open=isPlanMonthOpen(m)&&(!one||productPlanAvailable(p,m));
       const closedLabel=one&&p.read_only?'—':one&&!productApplies(p,m)?'未适用':one&&p.active===false?'—':'未开放';
-      const title=q.isReceipt?'已结算实际入库量':past?'已过去月份，计划量只读':open?'':one&&p.read_only?'自动汇总的版本行只读，请展开单代际维护成员计划':one&&p.active===false?'版本已停用，已有计划保留':one&&!productApplies(p,m)?'此月不在版本适用月份内':'此月份不在已开放计划范围内';
-      cell=`<td class="sop-cell number${past}${q.isReceipt?' receipt-actual':''}${open?'':' closed-month'}"${title?` title="${title}"`:''}>${one&&!past&&open&&access.canWrite?`<button class="edit-cell" data-edit="${p.id}" data-month="${m}" aria-label="编辑${esc(p.version)} ${m} SOP计划${q.value==null?'（待维护）':''}" title="${q.value==null?'待维护':'编辑计划量'}">${quantity(q,'—')}</button>`:quantity(q,open?'—':closedLabel)}</td>`;
+      const title=hasPending
+        ?(q.isReceipt?`含待确认入库量（未结算）：${fmt(pending.total)}，未计入已结算实绩`:q.value!=null?`待确认入库量（未结算）：${fmt(pending.total)}；当前仍按历史SOP计划展示`:`存在待确认入库量（未结算）：${fmt(pending.total)}`)
+        :isHistoryPlan?'已过去月份，当前显示历史SOP计划（尚无入库实绩）'
+        :q.isReceipt?'已结算实际入库量':past?'已过去月份，计划量只读':open?'':one&&p.read_only?'自动汇总的版本行只读，请展开单代际维护成员计划':one&&p.active===false?'版本已停用，已有计划保留':one&&!productApplies(p,m)?'此月不在版本适用月份内':'此月份不在已开放计划范围内';
+      cell=`<td class="sop-cell number${past}${q.isReceipt?' receipt-actual':''}${hasPending?' receipt-pending':''}${isHistoryPlan?' history-plan':''}${open?'':' closed-month'}"${title?` title="${title}"`:''}>${one&&!past&&open&&access.canWrite?`<button class="edit-cell" data-edit="${p.id}" data-month="${m}" aria-label="编辑${esc(p.version)} ${m} SOP计划${q.value==null?'（待维护）':''}" title="${q.value==null?'待维护':'编辑计划量'}">${quantity(q,'—')}</button>`:quantity(q,open?'—':closedLabel)}</td>`;
     }
     if(draftRow&&!isLock){
       const editable=past
@@ -1139,7 +1189,12 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
           ? productPlanAvailable(draftRow.original,m)
           : confirmedReceipt(gridReceipt(draftRow,m))!=null || contributors.some(product=>productPlanAvailable(product,m)))
         : modelDraft?isPlanMonthOpen(m)&&(!draftRow.original||canEditProduct(draftRow.original,m)):canEditProduct(p,m);
-      if(editable)cell=`<td class="sop-cell number${past}${confirmedReceipt(gridReceipt(draftRow,m))!=null?' receipt-actual':''}">${gridCell(draftRow,m)}</td>`;
+      if(editable){
+        const draftReceipt=gridReceipt(draftRow,m);
+        const draftConfirmed=confirmedReceipt(draftReceipt)!=null;
+        const draftPending=past&&!draftConfirmed&&pendingReceipt(draftReceipt)!=null;
+        cell=`<td class="sop-cell number${past}${draftConfirmed?' receipt-actual':''}${draftPending?' receipt-pending':''}">${gridCell(draftRow,m)}</td>`;
+      }
     }
     return cell+(range==='rolling'&&m.endsWith('-12')?calendarPlanCell(ps,m.slice(0,4),field,!one):'');
   }).join('');

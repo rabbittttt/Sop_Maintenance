@@ -1644,6 +1644,27 @@ async function main() {
         assert.equal(await amount(modelSop,4),'—');   // Pending has no effect.
         assert.equal(await amount(modelSop,5),'20');  // The current month still shows SOP.
         assert.equal(await modelSop.locator('[data-plan-year="2026"]').innerText(),'20');
+        // Historical zone uses one uniform cool gray; pending receipts are marked distinctly; total uses warm ivory.
+        const pendingCell=modelSop.locator('.sop-cell').nth(4);
+        assert.ok(await pendingCell.evaluate(el=>el.classList.contains('receipt-pending')));
+        const colors=await modelSop.evaluate(row=>{
+          const lock=row.previousElementSibling.querySelector('.history-cell.past-month');
+          const settled=row.querySelectorAll('.sop-cell')[3];
+          const pending=row.querySelectorAll('.sop-cell')[4];
+          const total=row.querySelector('.annual-total');
+          return {
+            lock:getComputedStyle(lock).backgroundColor,
+            settled:getComputedStyle(settled).backgroundColor,
+            pending:getComputedStyle(pending).backgroundColor,
+            pendingColor:getComputedStyle(pending).color,
+            total:getComputedStyle(total).backgroundColor,
+          };
+        });
+        assert.equal(colors.lock,'rgb(243, 246, 250)');
+        assert.equal(colors.settled,'rgb(243, 246, 250)');
+        assert.equal(colors.pending,'rgb(243, 246, 250)');
+        assert.equal(colors.pendingColor,'rgb(180, 83, 9)');
+        assert.equal(colors.total,'rgb(253, 249, 238)');
         const brandSop=page.locator('tr.group-row[data-plan-metric="sop"]').first();
         assert.equal(await amount(brandSop,3),'0');
         await model.click();

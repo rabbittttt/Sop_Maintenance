@@ -77,7 +77,7 @@ assert.equal(run("sumPlan(products(),'2026-10','sop').value"),30,'Preview must n
 run("gridDraft=null;bulkPlan();bulkExpansion.versions=true;gridRender()");
 assert.match(nodes.get('#app').innerHTML,/data-grid-month="2026-10"/);
 assert.doesNotMatch(nodes.get('#app').innerHTML,/data-grid-month="2026-09"/);
-assert.match(nodes.get('#app').innerHTML,/计划量只读">15<\/td>/);
+assert.match(nodes.get('#app').innerHTML,/history-plan" title="已过去月份，当前显示历史SOP计划（尚无入库实绩）">15<\/td>/);
 assert.match(nodes.get('#app').innerHTML,/id="grid-historical-receipt-correction">按实际入库量修正/);
 assert.equal(run("gridPayload().historical_receipt_correction"),undefined);
 run("gridDraft.historicalReceiptCorrection=true;gridRender();gridRow('a').values['2026-09']=''");
