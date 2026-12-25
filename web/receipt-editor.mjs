@@ -125,13 +125,13 @@ async function template(kind,models,months,scope) {
   writeFile(book,`${metric}补录模板_${name}.xlsx`);
 }
 
-const meetingKey=(period,level,no)=>[period,level,Number(no)].join('|');
+const meetingKey=(period,level,no,brand='')=>Number(level)===3?[period,3,Number(no),brand||''].join('|'):[period,Number(level),Number(no)].join('|');
 
 function groupMeetings(items) {
   const meetings=new Map();
   for (const item of items) {
     if (item.correction_status==='已作废') continue;
-    const key=meetingKey(item.period,item.level,item.meeting_no??1);
+    const key=meetingKey(item.period,item.level,item.meeting_no??1,item.brand||'');
     if (!meetings.has(key)) meetings.set(key,{item,dates:new Set(),owners:new Map()});
     const group=meetings.get(key);
     group.owners.set(item.id,item.owner);
@@ -162,7 +162,7 @@ function meetingCells(rows,owners,canCorrectRecord,aliases={}) {
 }
 
 export function openReceiptEditor({host,actions,models,records,initial,month,yearMonths,shift,kind,owner,esc,opt,icon,
-    save,cancel,today,requestId,canWrite,canCorrectRecord,identified,api,committeeBatchTitle,committeeSelectionControls,scopeModels,modelAliases,initialScope}) {
+    save,cancel,today,requestId,canWrite,canCorrectRecord,identified,api,committeeBatchTitle,committeeBatchKey,committeeLevelLabel,committeeSelectionControls,scopeModels,modelAliases,initialScope}) {
   const year=month.slice(0,4);
   const baseline = new Map(records.map(r=>[cellKey(r.model_key,r.month),r]));
   const receiptModels=models;
@@ -257,8 +257,26 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     matchMeeting();
   }
 
+  const levelLabel=(lvl,brand='')=>committeeLevelLabel?committeeLevelLabel(lvl,brand):((Number(lvl)===3&&brand?brand:'')+(['','一级计委','二级计委','三级计委'][Number(lvl)]||'计委'));
+  const selectedBrand=()=>{
+    if (selection.scope==='brands') return selection.brands.length===1?selection.brands[0]:'';
+    if (selection.scope==='models') {
+      const byKey=new Map(scopeModels.map(p=>[p.key,p.brand]));
+      const found=new Set(selection.model_keys.map(k=>byKey.get(k)||'').filter(Boolean));
+      return found.size===1?[...found][0]:'';
+    }
+    return '';
+  };
+  function syncScopeOptions() {
+    const isLevel3=Number(level.value)===3;
+    const allOption=scope.querySelector('option[value="all"]');
+    if (allOption) {
+      allOption.hidden=isLevel3;
+      allOption.disabled=isLevel3;
+    }
+  }
   async function matchMeeting() {
-    const key=meetingKey(period.value,level.value,number.value);
+    const key=meetingKey(period.value,level.value,number.value,selectedBrand());
     const group=meetings?.get(key)??null;
     meeting.value=group?key:'';
     if (group===activeMeeting) {sync();return;}
@@ -316,6 +334,9 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     const metadataOnly=metadataChange();
     const committee=kind==='committee';
     let message=committee?failure:'';
+    if (committee && Number(level.value)===3 && !selectedBrand() && (selection.scope==='all' || edits.size || file.files.length)) {
+      message='三级计委只能选择单个品牌或同一品牌下的车型。';
+    }
     if (committee && activeMeeting?.dates.size && (activeMeeting.dates.size>1 ||
         (day.value && !activeMeeting.dates.has(day.value)))) {
       message=`同次计委的实际决议日期为 ${[...activeMeeting.dates].join('、')}，请核对。`;
@@ -352,7 +373,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     scope.disabled=!committee || keepRange;
     const options=choices.querySelector('fieldset');
     if (options) options.disabled=keepRange;
-    const noScope=committee && !models.length;
+    const noScope=committee && (!models.length || (Number(level.value)===3 && !selectedBrand()));
     range.disabled=keepRange || kind!=='receipt';
     level.disabled=kind!=='committee' || (keepRange && !!level.value);
     start.disabled=keepRange || !useStart();
@@ -483,18 +504,30 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     if (kind==='committee' && !meetings && !loading) readMeetings();
   };
   function renderChoices() {
-    choices.innerHTML=committeeSelectionControls(selection,scopeModels);
+    choices.innerHTML=committeeSelectionControls({...selection,level:Number(level.value)},scopeModels);
   }
   scope.onchange=()=>{
     selection.scope=scope.value;
+    if (Number(level.value)===3 && selection.scope==='models') {
+      const byKey=new Map(scopeModels.map(p=>[p.key,p.brand]));
+      const found=new Set(selection.model_keys.map(k=>byKey.get(k)||'').filter(Boolean));
+      if (found.size>1) selection.model_keys=[];
+    }
     renderChoices();
     renderGrid();
+    matchMeeting();
   };
   choices.onchange=()=>{
     const field=selection.scope==='brands'?'brands':'model_keys';
     selection[field]=[...choices.querySelectorAll('[data-committee-selection]:checked')].map(input=>input.value);
+    if (Number(level.value)===3 && selection.scope==='models') {
+      const inputs=[...choices.querySelectorAll('[data-committee-selection][data-committee-brand]')];
+      const lockedBrand=inputs.find(input=>input.checked)?.dataset.committeeBrand||'';
+      for (const input of inputs) input.disabled=!!lockedBrand && input.dataset.committeeBrand!==lockedBrand;
+    }
     choices.querySelector('#grid-committee-count').textContent=selection[field].length;
     renderGrid();
+    matchMeeting();
   };
   range.onchange=renderGrid;
   start.oninput=()=>{chosenStarts[kind]=start.value;renderGrid();};
@@ -518,7 +551,25 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     }
     if (draft.length) {showExisting();checkEdits();reason.value=draftReason;}
   }
-  level.onchange=()=>{changeRange(customEnd);matchMeeting();};
+  level.onchange=()=>{
+    const keep=busy || reading || !!edits.size || !!file.files.length;
+    if (Number(level.value)===3 && !keep) {
+      if (selection.scope==='all') {
+        selection.scope='brands';
+        scope.value='brands';
+      }
+      if (selection.brands.length>1) selection.brands=[];
+      if (selection.model_keys.length>1) {
+        const byKey=new Map(scopeModels.map(p=>[p.key,p.brand]));
+        const found=new Set(selection.model_keys.map(k=>byKey.get(k)||'').filter(Boolean));
+        if (found.size>1) selection.model_keys=[];
+      }
+    }
+    syncScopeOptions();
+    renderChoices();
+    changeRange(customEnd);
+    matchMeeting();
+  };
   end.oninput=()=>changeRange(end.value);
   resetEnd.onclick=()=>changeRange(null);
   function followPeriod() {
@@ -542,6 +593,13 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
     number.value=group?.item.meeting_no??1;
     suggestedPeriod=autoDay=day.value='';
     // Opening a meeting includes earlier and extended plan months as well as the default horizon.
+    if (group?.item.level===3 && group.item.brand) {
+      selection.scope='brands';
+      selection.brands=[group.item.brand];
+      scope.value='brands';
+    }
+    syncScopeOptions();
+    renderChoices();
     chosenStarts.committee=group?.start;
     const first=group?.start||period.value;
     const last=first && shift(first,entryMonthCount(first,Number(level.value))-1);
@@ -556,7 +614,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
   back.onclick=()=>{if(!busy)cancel();};
   el('template').onclick=async()=>{
     if (kind==='committee' && !level.reportValidity())return;
-    const scope=kind==='committee'?level.selectedOptions[0].textContent:useStart()?'M+6':'';
+    const scope=kind==='committee'?levelLabel(Number(level.value),selectedBrand()):useStart()?'M+6':'';
     try {await template(kind,models,months,scope);}
     catch(err){error.textContent=err.message;}
   };
@@ -640,6 +698,7 @@ export function openReceiptEditor({host,actions,models,records,initial,month,yea
   el('status').value=statusBefore;
   el('batch').value=batchBefore;
   for (const field of ['status','batch']) el(field).oninput=sync;
+  syncScopeOptions();
   renderChoices();
   renderGrid();
   if (kind==='committee') readMeetings();

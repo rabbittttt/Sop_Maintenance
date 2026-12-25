@@ -157,6 +157,43 @@ function readCommitteeVisibility() {
 let showCommitteeLevels=readCommitteeVisibility();
 const visibleCommitteeLevels=()=>[1,2,3].filter(level=>showCommitteeLevels[level-1]);
 const committeeLevels = ['普通保存','一级计委','二级计委','三级计委'];
+function committeeLevelLabel(level,brand=''){
+  const base=committeeLevels[Number(level)]||'计委';
+  return Number(level)===3&&brand?`${brand}${base}`:base;
+}
+function committeeBatchKey(item){
+  const parts=[item.period,Number(item.level),item.meeting_no??1];
+  if(Number(item.level)===3)parts.push(item.brand||'');
+  return parts.join('|');
+}
+function committeeSelectedBrand(draft,models=committeeScopeModels()){
+  if(!draft)return '';
+  if(draft.scope==='brands')return draft.brands?.length===1?draft.brands[0]:'';
+  if(draft.scope==='models'){
+    const byValue=new Map(models.map(item=>[item.value,item.brand]));
+    const brands=new Set((draft.model_keys||[]).map(value=>byValue.get(value)||'').filter(Boolean));
+    return brands.size===1?[...brands][0]:'';
+  }
+  return '';
+}
+function normalizeCommitteeDraft(draft,models=committeeScopeModels()){
+  if(!draft||Number(draft.level)!==3)return;
+  if(draft.scope==='all')draft.scope='brands';
+  if(draft.brands?.length>1)draft.brands=[];
+  if(draft.model_keys?.length>1){
+    const byValue=new Map(models.map(item=>[item.value,item.brand]));
+    const brands=new Set(draft.model_keys.map(value=>byValue.get(value)||'').filter(Boolean));
+    if(brands.size>1)draft.model_keys=[];
+  }
+}
+function syncCommitteeModelBrandLock(root,draft){
+  if(!root)return;
+  const inputs=[...root.querySelectorAll('[data-committee-selection][data-committee-brand]')];
+  if(!inputs.length)return;
+  const singleBrand=Number(draft?.level)===3&&draft?.scope==='models';
+  const lockedBrand=singleBrand?(inputs.find(input=>input.checked)?.dataset.committeeBrand||''):'';
+  for(const input of inputs)input.disabled=!!lockedBrand&&input.dataset.committeeBrand!==lockedBrand;
+}
 let bulkExpansion = {versions:null,generations:null}, rowExpansion = new Map();
 let selected = null, snapshotList = [], currentSnapshot = null;
 const expansionActions = {'expand-versions':'versions','expand-generations':'generations'};
@@ -522,11 +559,23 @@ function pruneCommitteeSelection(){
 }
 function committeeSelectionControls(draft=gridDraft.committee,models=null){
   if(!draft?.level&&!models)return '';
-  if(draft.scope==='all')return `<span class="committee-scope-total">已选 ${(models||committeeScopeModels()).length} 个车型</span>`;
+  const list=models||committeeScopeModels();
+  if(draft.scope==='all')return `<span class="committee-scope-total">已选 ${list.length} 个车型</span>`;
   if(!['brands','models'].includes(draft.scope))return '';
-  const options=committeeScopeOptions(draft.scope,models||committeeScopeModels()),selected=new Set(draft[draft.scope==='brands'?'brands':'model_keys']);
+  const options=committeeScopeOptions(draft.scope,list),selected=new Set(draft[draft.scope==='brands'?'brands':'model_keys']);
   const count=options.filter(item=>selected.has(item.value)).length;
-  return `<fieldset class="committee-options"${gridLocked()?' disabled':''}><legend>${draft.scope==='brands'?'品牌':'车型及年款'} · 已选 <span id="grid-committee-count">${count}</span></legend><div class="committee-options-list">${options.length?options.map(item=>`<label><input type="checkbox" data-committee-selection value="${esc(item.value)}"${selected.has(item.value)?' checked':''}>${esc(item.label)}</label>`).join(''):'<span>暂无可选范围</span>'}</div></fieldset>`;
+  const isLevel3=Number(draft.level)===3;
+  const isBrandRadio=isLevel3&&draft.scope==='brands';
+  const lockedBrand=isLevel3&&draft.scope==='models'?committeeSelectedBrand(draft,list):'';
+  const brandByValue=isLevel3&&draft.scope==='models'?new Map(list.map(item=>[item.value,item.brand])):null;
+  const legend=draft.scope==='brands'?(isLevel3?'品牌（单选）':'品牌'):(isLevel3?'车型及年款（限同品牌）':'车型及年款');
+  return `<fieldset class="committee-options"${gridLocked()?' disabled':''}><legend>${legend} · 已选 <span id="grid-committee-count">${count}</span></legend><div class="committee-options-list">${options.length?options.map(item=>{
+    const itemBrand=brandByValue?.get(item.value)||'';
+    const disabled=lockedBrand&&itemBrand!==lockedBrand?' disabled':'';
+    const brandAttr=isLevel3&&draft.scope==='models'?` data-committee-brand="${esc(itemBrand)}"`:'';
+    const type=isBrandRadio?'radio" name="committee-brand-choice':'checkbox';
+    return `<label><input type="${type}" data-committee-selection${brandAttr} value="${esc(item.value)}"${selected.has(item.value)?' checked':''}${disabled}>${esc(item.label)}</label>`;
+  }).join(''):'<span>暂无可选范围</span>'}</div></fieldset>`;
 }
 function committeeFields(draft=gridDraft.committee,source=null){
   if(!draft)return '';
@@ -536,7 +585,8 @@ function committeeFields(draft=gridDraft.committee,source=null){
   const availableMonths=source?.months||state.committee.plan_months;
   const startOptions=availableMonths.map(month=>opt(month,shortMonth(month),draft.start_month)).join('');
   const endOptions=availableMonths.filter(month=>month>=draft.start_month).map(month=>opt(month,shortMonth(month),draft.end_month)).join('');
-  return `${levelField}<label class="field inline-field">决策期次<input type="month" id="grid-committee-period" value="${esc(draft.period)}" max="${esc(state.committee.current_period)}"${disabled}></label><label class="field inline-field">会议次数<input type="number" id="grid-meeting-no" min="1" step="1" required value="${esc(draft.meeting_no)}"${disabled}></label><label class="field inline-field">实际决议日期<input type="date" id="grid-meeting-date" value="${esc(draft.meeting_date)}" max="${esc(state.now?.slice(0,10)||'')}" required${disabled}></label><label class="field inline-field">决策范围<select id="grid-committee-scope"${disabled}>${[['','选择范围'],['all','全部'],['brands','按品牌'],['models','按车型']].map(([value,label])=>opt(value,label,draft.scope)).join('')}</select></label>
+  const scopes=[['','选择范围'],...(Number(draft.level)===3?[]:[['all','全部']]),['brands','按品牌'],['models','按车型']];
+  return `${levelField}<label class="field inline-field">决策期次<input type="month" id="grid-committee-period" value="${esc(draft.period)}" max="${esc(state.committee.current_period)}"${disabled}></label><label class="field inline-field">会议次数<input type="number" id="grid-meeting-no" min="1" step="1" required value="${esc(draft.meeting_no)}"${disabled}></label><label class="field inline-field">实际决议日期<input type="date" id="grid-meeting-date" value="${esc(draft.meeting_date)}" max="${esc(state.now?.slice(0,10)||'')}" required${disabled}></label><label class="field inline-field">决策范围<select id="grid-committee-scope"${disabled}>${scopes.map(([value,label])=>opt(value,label,draft.scope)).join('')}</select></label>
     <div class="toolbar" role="group" aria-label="计划月份范围"><label class="field inline-field">计划起月<select id="grid-committee-start" required${disabled}><option value="">选择月份</option>${startOptions}</select></label>
     <label class="field inline-field">计划止月<select id="grid-committee-end" required${gridLocked()||!draft.start_month?' disabled':''}><option value="">选择月份</option>${endOptions}</select></label></div>`;
 }
@@ -550,6 +600,10 @@ function committeePayload(draft=gridDraft.committee,source=null){
   if(!['all','brands','models'].includes(scope)){
     $('#grid-committee-scope')?.focus();
     throw new Error('请选择决策范围');
+  }
+  if(level===3&&scope==='all'){
+    $('#grid-committee-scope')?.focus();
+    throw new Error('三级计委只能选择单个品牌或同一品牌下的车型');
   }
   const availableMonths=source?.months||state.committee.plan_months;
   if(!availableMonths.includes(start_month)){
@@ -579,7 +633,22 @@ function committeePayload(draft=gridDraft.committee,source=null){
     $('[data-committee-selection]')?.focus();
     throw new Error(scope==='brands'?'请选择本次确认的品牌':'请选择本次确认的车型及年款');
   }
-  return {...request,[field]:[...new Set(draft[field].map(value=>choices.get(value)))]};
+  const selected=[...new Set(draft[field].map(value=>choices.get(value)))];
+  if(level===3){
+    if(scope==='brands'&&selected.length!==1){
+      $('[data-committee-selection]')?.focus();
+      throw new Error('三级计委只能选择一个品牌');
+    }
+    if(scope==='models'){
+      const brandByValue=new Map(models.map(item=>[item.value,item.brand]));
+      const selectedBrands=new Set(draft.model_keys.map(value=>brandByValue.get(value)||'').filter(Boolean));
+      if(selectedBrands.size!==1){
+        $('[data-committee-selection]')?.focus();
+        throw new Error('三级计委只能选择同一品牌下的车型');
+      }
+    }
+  }
+  return {...request,[field]:selected};
 }
 function gridDraftStats(){
   if(!gridDraft)return {editedCells:0,editedLabels:0,total:0};
@@ -661,7 +730,7 @@ async function saveGrid(){
       if(!result.saved_count)summary.push('当前计划量未变');
     }
     if(result.created_count)summary.push(`新增${result.created_count}行`);
-    if(result.committee)summary.push(committeeLevels[result.committee.level]+'已留存');
+    if(result.committee)summary.push(committeeLevelLabel(result.committee.level,result.committee.brand)+'已留存');
     toast(summary.join(' · ')||'已保存');
   }catch(error){
     if(!gridDraft){
@@ -1722,7 +1791,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   const initialKind=(month || matchMetric==='actuals')?'receipt':'committee';
   month ||= defaultReceiptMonth();
   const request=++activeRequest;
-  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=receipt-settlement-2');
+  const {openReceiptEditor}=await import('./receipt-editor.mjs?v=level3-brand-1');
   if(request!==activeRequest||page!=='matching'||!access.canWrite)return;
   const catalog=new Map();
   for(const p of allProducts()){
@@ -1749,7 +1818,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   entryEditing=true;
   openReceiptEditor({host:$('#receipt-entry'),actions:$('#primary-actions'),models,initial:targets.length===1?targets[0]:null,
     records:state.receipt_actuals||[],month,yearMonths,shift,today:state.now.slice(0,10),
-    kind:initialKind,icon:planToolIcon,api,committeeBatchTitle,committeeSelectionControls,canCorrectRecord,
+    kind:initialKind,icon:planToolIcon,api,committeeBatchTitle,committeeBatchKey,committeeLevelLabel,committeeSelectionControls,canCorrectRecord,
     scopeModels,modelAliases:state.committee?.model_aliases,initialScope:model?'models':brand?'brands':'all',
     owner:access.user||owner,identified:hasTrustedOperator(),esc,opt,requestId:gridUUID,canWrite:()=>access.canWrite,
     cancel:()=>{exit();matchingPage();},
@@ -1772,7 +1841,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
 let reconcilePage;
 async function renderReconcilePage(showResults) {
   if (!reconcilePage) {
-    const {createReconcilePage} = await import('./reconcile.mjs?v=model-results-1');
+    const {createReconcilePage} = await import('./reconcile.mjs?v=level3-brand-1');
     reconcilePage ||= createReconcilePage({
       host: $('#app'), tools: $('#page-tools'), api, serviceFetch, openDialog, closeDialog, toast, esc, fmt, dateText,
       isActive: () => page === 'reconcile', getOwner: () => access.user || owner, canWrite: () => access.canWrite,
@@ -2020,6 +2089,7 @@ document.addEventListener('change',async e=>{
         decision.meeting_no=1;
         decision.start_month='';
         decision.end_month='';
+        normalizeCommitteeDraft(decision);
       }
       if(control.id==='grid-committee-period')decision.period=control.value;
       if(control.id==='grid-meeting-no')decision.meeting_no=control.value===''?'':Number(control.value);
@@ -2040,6 +2110,7 @@ document.addEventListener('change',async e=>{
     if(decision&&!gridLocked()&&control.hasAttribute?.('data-committee-selection')){
       const field=decision.scope==='brands'?'brands':'model_keys';
       decision[field]=$$('[data-committee-selection]:checked').map(input=>input.value);
+      syncCommitteeModelBrandLock(document,decision);
       $('#grid-committee-count').textContent=String(decision[field].length);
       gridDraft.request=null;
       return;

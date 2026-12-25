@@ -3,7 +3,7 @@ from collections import defaultdict
 import json
 
 from .correction_ledger import revised_values
-from .committee import _model_groups, model_mapping
+from .committee import _model_groups, decision_brand, model_mapping
 from .plan_scope import effective_products, is_model_plan, plan_value
 from .reconcile_engine import MAX_SAFE_INTEGER
 from .store import month_add
@@ -74,11 +74,11 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
     # meeting date is independent of the editable label for the committee period.
     decisions = db.execute("""
         WITH dated AS (
-            SELECT d.id,d.level,d.recorded_at,COALESCE(h.meeting_date,substr(d.recorded_at,1,10)) AS day
+            SELECT d.id,d.level,d.scope,d.brands,d.model_keys,d.recorded_at,COALESCE(h.meeting_date,substr(d.recorded_at,1,10)) AS day
             FROM committee_decisions d LEFT JOIN committee_meeting_dates h ON h.id=(
                 SELECT MAX(id) FROM committee_meeting_dates WHERE decision_id=d.id AND recorded_at<=?)
             WHERE d.recorded_at<=?
-        ) SELECT id,level,day FROM dated WHERE day BETWEEN ? AND ? AND (level=1 OR day>=?)
+        ) SELECT id,level,scope,brands,model_keys,day FROM dated WHERE day BETWEEN ? AND ? AND (level=1 OR day>=?)
           ORDER BY day DESC, recorded_at DESC, id DESC
         """, (captured_at, captured_at, slots["two_months_prior_l1"] + "-01", day, month + "-01"))
     selected = set()
@@ -116,5 +116,7 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
             g = waiting[target, period]
             current = g["current_sop_plan"]
             g["plan_change"][slot].update(decision_id=decision["id"], meeting_date=decision["day"],
-                                          level=decision["level"], plan=plan,
+                                          level=decision["level"],
+                                          brand=decision_brand(decision["level"], decision["scope"], decision["brands"], decision["model_keys"]),
+                                          plan=plan,
                                           delta=current - plan if current is not None and plan is not None else None)

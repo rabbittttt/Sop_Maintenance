@@ -88,6 +88,28 @@ class AdjustmentTest(unittest.TestCase):
         self.assertEqual(row["counts"], dict(up=2, down=1, returned=0, reversal=1, unchanged=0))
         self.assertEqual([s["gain"] for s in report["summary"]], [1000, -500, 1000])
 
+    def test_level3_brands_stay_separate_in_adjustments_report(self):
+        self.now = self.now.replace(day=25)
+        self.data["products"].append({"id": "P", "brand": "B", "model": "P", "generation": "B P 2026款", "version": "V"})
+        self.source.write_text(json.dumps(self.data), encoding="utf-8")
+        self.store.state()
+        self.decide(5, 1, level=3, M=10000)
+        state = self.store.state()
+        view = state["generation_view"]
+        self.store.save_grid_batch({"owner": "test", "request_id": str(uuid4()),
+            "generation_mode": view["mode"], "generation_rule_signature": view["rule_signature"],
+            "changes": [self.edit("P", 2000)],
+            "committee": {"level": 3, "meeting_no": 1, "period": "2026-10", "meeting_date": "2026-10-06",
+                          "scope": "models", "model_keys": ["B|P 2026款"], "start_month": self.target,
+                          "end_month": self.target, "base_revision": state["committee"]["base_revision"]}})
+        rows = {row["model_key"]: row for row in self.report()["series"]}
+        step_a = rows["A|M 2026款"]["steps"][0]
+        step_b = rows["B|P 2026款"]["steps"][0]
+        self.assertEqual((step_a["brand"], step_a["label"]), ("A", "2026-10 · A三级计委 · 第 1 次"))
+        self.assertEqual((step_b["brand"], step_b["label"]), ("B", "2026-10 · B三级计委 · 第 1 次"))
+        self.assertEqual(rows["A|M 2026款"]["issues"], [])
+        self.assertEqual(rows["B|P 2026款"]["issues"], [])
+
     def test_previous_month_final_and_extra_meeting_are_kept(self):
         self.now = self.now.replace(day=25)
         self.decide(28, 1, level=1, period="2026-09", M=9000)

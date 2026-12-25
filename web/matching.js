@@ -166,7 +166,7 @@ function matchMeetings(ids,decisions) {
   const groups=new Map();
   for (const id of new Set(ids)) {
     const item=decisions?.[id];
-    const key=item?.period && item.level ? [item.period,item.level,item.meeting_no??1].join('|') : '#'+id;
+    const key=item?.period && item.level ? committeeBatchKey(item) : '#'+id;
     if (!groups.has(key)) groups.set(key,[]);
     groups.get(key).push(id);
   }
@@ -181,7 +181,7 @@ function matchDecisionLabel(id,decisions,records) {
   if (!item) return {label:'计委结论',detail:`计委结论 #${id}`};
   const day=item.meeting_date || item.recorded_at?.slice(0,10);
   const date=day ? day.replaceAll('-','/')+(item.meeting_date?'':' 录入') : '决议日待补';
-  const name=committeeLevels[item.level] || '计委';
+  const name=committeeLevelLabel(item.level,item.brand);
   const label=`${date} · ${name} 第${item.meeting_no??1}次`;
   const detail=[label,item.period && item.period+' 期',!item.meeting_date && day && '决议日待补',records.map(n=>'#'+n).join('、')].filter(Boolean).join(' · ');
   return {label,detail};

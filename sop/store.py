@@ -1625,7 +1625,7 @@ class SOPStore:
         return anchor
 
     def _matching_products(self, months, brand, model, product_id=""):
-        from .committee import _model_key, model_aliases
+        from .committee import _model_key, batch_key, decision_brand, model_aliases
         from .receipt_actuals import actuals, applies
 
         sales = self.read_sales()
@@ -1650,11 +1650,11 @@ class SOPStore:
         amounts = actuals(self, sales, months[0] if len(months) == 1 else None)
         # A model entered after its lifecycle began can still have earlier confirmed history.
         batches = defaultdict(list)
-        for period, level, number, key, month in self.db.execute("""
-            SELECT d.period,d.level,d.meeting_no,a.model_key,a.month
+        for period, level, number, scope, brands, model_keys, key, month in self.db.execute("""
+            SELECT d.period,d.level,d.meeting_no,d.scope,d.brands,d.model_keys,a.model_key,a.month
             FROM valid_committee_amounts a JOIN committee_decisions d ON d.id=a.decision_id
             WHERE d.operation_id LIKE 'history:%' AND a.month BETWEEN ? AND ?""", (months[0], months[-1])):
-            batches[period, level, number].append((key, month))
+            batches[batch_key(period, level, number, decision_brand(level, scope, brands, model_keys))].append((key, month))
         backfilled = set()
         for cells in batches.values():
             aliases = model_aliases((k for k, _ in cells), catalog.values())

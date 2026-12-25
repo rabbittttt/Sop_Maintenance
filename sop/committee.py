@@ -88,6 +88,47 @@ def plan_months(current_month, plan_end, sales, plans):
     return month_range(first_month[:4] + "-01", plan_end)
 
 
+def model_key_brand(key):
+    if not isinstance(key, str):
+        return ""
+    if key.startswith("["):
+        try:
+            parts = json.loads(key)
+        except ValueError:
+            return ""
+        return parts[2] if isinstance(parts, list) and len(parts) == 4 and parts[0] == "member" and isinstance(parts[2], str) else ""
+    brand, sep, _ = key.partition("|")
+    return brand if sep else ""
+
+
+def decision_brand(level, scope, brands, model_keys):
+    if level != 3:
+        return ""
+    if isinstance(brands, str):
+        brands = json.loads(brands)
+    if isinstance(model_keys, str):
+        model_keys = json.loads(model_keys)
+    if scope == "brands":
+        return brands[0] if len(brands) == 1 else ""
+    if scope == "models":
+        found = {model_key_brand(key) for key in model_keys} - {""}
+        return next(iter(found)) if len(found) == 1 else ""
+    return ""
+
+
+def level_label(level, brand=""):
+    base = ("一级", "二级", "三级")[level - 1] + "计委"
+    return f"{brand}{base}" if level == 3 and brand else base
+
+
+def batch_key(period, level, meeting_no, brand=""):
+    return (period, level, meeting_no, brand) if level == 3 else (period, level, meeting_no)
+
+
+def batch_key_str(period, level, meeting_no, brand=""):
+    return "|".join(map(str, batch_key(period, level, meeting_no, brand)))
+
+
 def validate_meeting_date(value, latest_day):
     try:
         day = date.fromisoformat(value)
@@ -133,6 +174,15 @@ def validate_request(value, store, sales, current_month, plan_end, *, historical
     brands, model_keys = selections("brands", "决策品牌"), selections("model_keys", "决策车型")
     if bool(brands) != (scope == "brands") or bool(model_keys) != (scope == "models"):
         raise ValidationError("所选品牌或车型与计委决策范围不一致。")
+    if level == 3:
+        if scope == "all":
+            raise ValidationError("三级计委只能选择单个品牌或同一品牌下的车型。")
+        if scope == "brands" and len(brands) != 1:
+            raise ValidationError("三级计委只能选择一个品牌。")
+        if scope == "models":
+            model_brands = {model_key_brand(key) for key in model_keys} - {""}
+            if len(model_brands) != 1:
+                raise ValidationError("三级计委只能选择同一品牌下的车型。")
     base = value.get("base_revision")
     if not isinstance(base, str) or not base or len(base) > 100:
         raise ValidationError("计委决策缺少计划基准，请刷新后重试。")
@@ -144,7 +194,7 @@ def validate_request(value, store, sales, current_month, plan_end, *, historical
         raise ValidationError(f"计委决策月份须在开放计划范围 {months[0]} 至 {months[-1]} 内。")
     meeting_date = validate_meeting_date(value["meeting_date"], store.clock().astimezone(TZ).date().isoformat()) if "meeting_date" in value else None
     return {"level": level, "period": period, "meeting_no": meeting_no, "meeting_date": meeting_date, "scope": scope, "brands": brands, "model_keys": model_keys,
-            "start_month": start_month, "end_month": end_month}
+            "brand": decision_brand(level, scope, brands, model_keys), "start_month": start_month, "end_month": end_month}
 
 
 def _model_key(product):
@@ -251,6 +301,12 @@ def capture(store, request, before, sales, owner, recorded_at, *, operation_id, 
     # A historical import may include since-retired models and a sparse set of months.
     selected = (_selected_groups(request, _model_groups(before), groups) if explicit_months is None
                 else {key: groups[key] for key in explicit_months})
+    brand = ""
+    if request["level"] == 3:
+        resolved_brands = {products[0]["brand"] for products in selected.values()}
+        if len(resolved_brands) != 1:
+            raise ValidationError("三级计委只能选择同一品牌下的车型。")
+        brand = next(iter(resolved_brands))
     contributing = contributors(groups, selected)
     frozen_products = {p["id"]: p for products in contributing.values() for p in products}
 
@@ -264,7 +320,7 @@ def capture(store, request, before, sales, owner, recorded_at, *, operation_id, 
     months = month_range(start_month, end_month) if explicit_months is None else None
     plan_index = {(row["product_id"], row["month"]): row for row in plans}
     model_keys = list(selected)
-    metadata = {**request, "model_keys": model_keys, "model_count": len(model_keys),
+    metadata = {**request, "brand": brand, "model_keys": model_keys, "model_count": len(model_keys),
                 "owner": owner, "recorded_at": recorded_at}
     payload = {"products": list(frozen_products.values()), "plans": plans}
     cursor = store.db.execute("""INSERT INTO committee_decisions
@@ -328,8 +384,9 @@ def matching_history(store, products_by_month, cutoffs, catalog=None):
 
     latest = {month: {} for month in products_by_month}
     history = iter(store.db.execute("""
-        SELECT d.id, d.period, d.level, d.meeting_no, d.recorded_at, t.meeting_date,
-               t.effective_day, a.month, a.model_key, a.sop FROM valid_committee_amounts a
+        SELECT d.id, d.period, d.level, d.meeting_no, d.scope, d.brands, d.model_keys,
+               d.recorded_at, t.meeting_date, t.effective_day, a.month, a.model_key, a.sop
+        FROM valid_committee_amounts a
         JOIN committee_decisions d ON d.id=a.decision_id
         JOIN committee_dates t ON t.id=d.id
         WHERE a.month BETWEEN ? AND ? AND t.effective_day < ?
@@ -352,8 +409,10 @@ def matching_history(store, products_by_month, cutoffs, catalog=None):
             if key in keys.get(month, ()):
                 latest[month][key] = (row["sop"], row["id"])
                 if row["id"] not in meetings:
-                    meetings[row["id"]] = {field: row[field] for field in
-                                           ("level", "period", "meeting_no", "meeting_date", "recorded_at")}
+                    meetings[row["id"]] = {
+                        **{field: row[field] for field in ("level", "period", "meeting_no", "meeting_date", "recorded_at")},
+                        "brand": decision_brand(row["level"], row["scope"], row["brands"], row["model_keys"]),
+                    }
             row = next(history, None)
         weeks[cutoff] = {month: values.copy() for month, values in latest.items()}
     # Keep only meetings used by the report, excluding decisions superseded within a week.
@@ -379,8 +438,9 @@ def state(store, current_period, base_revision, months, catalog):
     # Meetings can skip months and cover only part of a plan. Rank the applicable
     # decisions independently, including explicit blanks as replacements.
     rows = store.db.execute("""
-        SELECT period, level, meeting_no, model_key, brand, model, month, sop FROM (
-          SELECT d.period, d.level, d.meeting_no, d.recorded_at, d.id, t.effective_day,
+        SELECT period, level, meeting_no, scope, brands, model_keys, model_key, brand, model, month, sop FROM (
+          SELECT d.period, d.level, d.meeting_no, d.scope, d.brands, d.model_keys,
+            d.recorded_at, d.id, t.effective_day,
             a.model_key, a.brand, a.model, a.month, a.sop,
             ROW_NUMBER() OVER (
               PARTITION BY d.level, a.model_key, a.month
@@ -397,17 +457,19 @@ def state(store, current_period, base_revision, months, catalog):
         # Different meetings can use different spellings of the very same
         # model. Within a meeting two distinct keys must remain distinct.
         batches = {}
-        for period, level, number, key in store.db.execute("""
-                SELECT DISTINCT d.period, d.level, d.meeting_no, a.model_key
+        for period, level, number, scope, brands, model_keys, key in store.db.execute("""
+                SELECT DISTINCT d.period, d.level, d.meeting_no, d.scope, d.brands, d.model_keys, a.model_key
                 FROM committee_decisions d JOIN valid_committee_amounts a ON a.decision_id=d.id"""):
-            batches.setdefault((period, level, number), set()).add(key)
+            batch = batch_key(period, level, number, decision_brand(level, scope, brands, model_keys))
+            batches.setdefault(batch, set()).add(key)
         for batch, keys in batches.items():
             mapping = model_aliases(keys, current)
             if mapping:
                 aliases[batch] = mapping
     unique = {}
     for row in latest:
-        batch = row["period"], row["level"], row["meeting_no"]
+        batch = batch_key(row["period"], row["level"], row["meeting_no"],
+                          decision_brand(row["level"], row["scope"], row["brands"], row["model_keys"]))
         key = aliases.get(batch, {}).get(row["model_key"], row["model_key"])
         cell = row["level"], key, row["month"]
         if cell not in unique:
@@ -416,7 +478,7 @@ def state(store, current_period, base_revision, months, catalog):
                 item["current_model_key"] = key
             unique[cell] = item
     amounts = [unique[cell] for cell in sorted(unique)]
-    batch_aliases = {"|".join(map(str, batch)): mapping for batch, mapping in aliases.items()}
+    batch_aliases = {batch_key_str(*batch): mapping for batch, mapping in aliases.items()}
     return {"current_period": current_period, "model_aliases": batch_aliases,
             "base_revision": base_revision, "plan_months": months, "amounts": amounts}
 
@@ -425,6 +487,7 @@ def _metadata(row):
     result = dict(row)
     result["brands"] = json.loads(result["brands"])
     result["model_keys"] = json.loads(result["model_keys"])
+    result["brand"] = decision_brand(result["level"], result["scope"], result["brands"], result["model_keys"])
     return result
 
 
@@ -490,11 +553,18 @@ def get_decision(store, decision_id):
         active = {(p["id"], a["month"]) for a in amounts for p in members.get(a["model_key"], ())}
         payload["plans"] = [p for p in payload["plans"] if (p["product_id"], p["month"]) in active]
     batch = (metadata["period"], metadata["level"], metadata["meeting_no"])
+    batch_ids = [
+        item["id"] for item in store.db.execute("""
+            SELECT id, level, scope, brands, model_keys FROM committee_decisions
+            WHERE period=? AND level=? AND meeting_no=?""", batch)
+        if decision_brand(item["level"], item["scope"], item["brands"], item["model_keys"]) == metadata["brand"]
+    ]
+    batch_ids_json = json.dumps(batch_ids)
     batch_amounts = [dict(item) for item in store.db.execute("""
         SELECT a.model_key, a.month, a.sop, a.decision_id, d.operation_id LIKE 'history:%' AS is_backfill
         FROM committee_decisions d JOIN valid_committee_amounts a ON a.decision_id=d.id
-        WHERE d.period=? AND d.level=? AND d.meeting_no=?
-        ORDER BY a.model_key, a.month, d.id""", batch)]
+        WHERE d.id IN (SELECT value FROM json_each(?))
+        ORDER BY a.model_key, a.month, d.id""", (batch_ids_json,))]
     pending = {}
     for item in batch_amounts:
         mark_supplemented_blanks(pending, (item["model_key"], item["month"]), item,
@@ -508,9 +578,9 @@ def get_decision(store, decision_id):
                                 json_extract(p.value,'$.brand') AS brand, json_extract(p.value,'$.model') AS model
                 FROM committee_decisions d LEFT JOIN revised_decisions r ON r.decision_id=d.id
                 JOIN json_each(COALESCE(r.payload,d.payload), '$.products') p
-                WHERE d.period=? AND d.level=? AND d.meeting_no=?
+                WHERE d.id IN (SELECT value FROM json_each(?))
                 AND json_extract(p.value,'$.summary_generation') IS NOT NULL
-                AND NOT COALESCE(json_extract(p.value,'$.read_only'),0)""", batch):
+                AND NOT COALESCE(json_extract(p.value,'$.read_only'),0)""", (batch_ids_json,)):
             summary_models[product["generation"]] = f"{product['brand']}|{product['model']}"
     revision = f"{decision_id}:{metadata['date_revision']}:{revised['id'] if revised else 0}"
     return {"decision": metadata, "amounts": amounts, "batch_amounts": batch_amounts, **payload,

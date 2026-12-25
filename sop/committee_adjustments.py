@@ -4,7 +4,7 @@ from datetime import date
 from functools import lru_cache
 import json
 
-from .committee import _model_groups, mark_supplemented_blanks
+from .committee import _model_groups, decision_brand, level_label, mark_supplemented_blanks
 from .plan_scope import effective_products, plan_total
 from .receipt_actuals import actuals, confirmed_quantity
 from .reconcile_baseline import _restore_legacy_receipts
@@ -58,7 +58,7 @@ class _FrozenPlans:
 def _ledger(store, cutoff):
     # Both a decision and its date correction must have existed at the read cutoff.
     decisions = store.db.execute("""
-        SELECT d.id,d.period,d.level,d.meeting_no,d.recorded_at,d.payload,
+        SELECT d.id,d.period,d.level,d.meeting_no,d.scope,d.brands,d.model_keys,d.recorded_at,d.payload,
                h.meeting_date,h.recorded_at AS dated_at,d.operation_id LIKE 'history:%' AS is_backfill
         FROM committee_decisions d LEFT JOIN committee_meeting_dates h ON h.id=(
             SELECT MAX(id) FROM committee_meeting_dates WHERE decision_id=d.id AND recorded_at<=?)
@@ -81,7 +81,8 @@ def _collect(store, ledger):
     dates = defaultdict(set)
     pending = {}
     for decision, amounts in ledger:
-        batch = (decision["period"], decision["level"], decision["meeting_no"])
+        brand = decision_brand(decision["level"], decision["scope"], decision["brands"], decision["model_keys"])
+        batch = (decision["period"], decision["level"], decision["meeting_no"], brand)
         day = decision["meeting_date"]
         if day:
             dates[batch].add(day)
@@ -112,8 +113,8 @@ def _collect(store, ledger):
 
 
 def _meeting(batch, records, days, month):
-    period, level, number = batch
-    label = f"{period} · {'一二三'[level-1]}级计委 · 第 {number} 次"
+    period, level, number, brand = batch
+    label = f"{period} · {level_label(level, brand)} · 第 {number} 次"
     reasons = sorted({r["issue"] for r in records if r["issue"]})
     values = {r["plan"] for r in records}
     if len(values) > 1:
@@ -127,7 +128,7 @@ def _meeting(batch, records, days, month):
         reasons.append("决议晚于目标月")
     late = day and any(max(r["recorded_at"], r["dated_at"] or "")[:10] > day for r in records)
     return {"label": label, "day": day, "records": records, "period": period, "level": level, "meeting_no": number,
-            "plan": next(iter(values)) if len(values) == 1 else None,
+            "brand": brand, "plan": next(iter(values)) if len(values) == 1 else None,
             "issue": "、".join(reasons), "flags": ["补录"] if late else []}
 
 

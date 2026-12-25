@@ -5,6 +5,7 @@ import re
 from collections import defaultdict
 from functools import lru_cache
 
+from .committee import decision_brand, level_label
 from .order_identity import aggregate_members, latest_subjects
 from .source_rules import normalize_generation, product_display_model
 from .store import ValidationError, receipt_status, version_name_key
@@ -217,17 +218,18 @@ def _refresh_catalog_details(store, snapshot):
 
 
 def _committee(db, entry):
-    row = db.execute("SELECT period, level, meeting_no, owner, model_count, scope, brands, operation_id FROM committee_decisions WHERE id=?",
+    row = db.execute("SELECT period, level, meeting_no, owner, model_count, scope, brands, model_keys, operation_id FROM committee_decisions WHERE id=?",
                      (entry,)).fetchone()
     start, end = db.execute("SELECT MIN(month), MAX(month) FROM committee_amounts WHERE decision_id=?", (entry,)).fetchone()
-    level = ("一级", "二级", "三级")[row["level"] - 1]
+    brand = decision_brand(row["level"], row["scope"], row["brands"], row["model_keys"])
+    subject = level_label(row["level"], brand)
     scope = f"{row['model_count']} 个车型" + (f" · {start} 至 {end}" if start and end else "")
     if row["scope"] == "brands":
         scope = "、".join(json.loads(row["brands"])) + " · " + scope
     elif row["scope"] == "models":
         models = db.execute("""SELECT DISTINCT brand, model FROM committee_amounts
                             WHERE decision_id=? ORDER BY brand, model LIMIT 3""", (entry,))
-        labels = "、".join(f"{brand} {model}" for brand, model in models)
+        labels = "、".join(f"{brand_name} {model}" for brand_name, model in models)
         scope = labels + ("等" if row["model_count"] > 3 else "") + " · " + scope
     source = db.execute("""SELECT e.recorded_at, e.owner FROM committee_backfills b
                            JOIN events e ON e.id=b.event_id WHERE b.decision_id=?""", (entry,)).fetchone()
@@ -237,7 +239,7 @@ def _committee(db, entry):
         action = "补录计委决策"
         day = db.execute("SELECT meeting_date FROM committee_dates WHERE id=?", (entry,)).fetchone()[0]
         reason = f"决议日期 {day}"
-    return row["owner"], action, level + "计委", row["period"], f"第 {row['meeting_no']} 次 · {scope}", reason
+    return row["owner"], action, subject, row["period"], f"第 {row['meeting_no']} 次 · {scope}", reason
 
 
 def _reconcile(db, batch, revision):
@@ -351,17 +353,23 @@ def _operation(db, key, entity_filter, catalog_at, catalog_details):
             item["correction_status"] = "已更正" if plan_cells else "已作废"
         if plan_cells:
             item["correction_event"] = plan_event
-        tagged = db.execute("""SELECT d.id, d.level, d.period, d.meeting_no FROM committee_decisions d
+        tagged = db.execute("""SELECT d.id, d.level, d.period, d.meeting_no, d.scope, d.brands, d.model_keys FROM committee_decisions d
             WHERE d.operation_id=? OR d.id=(SELECT decision_id FROM committee_backfills WHERE event_id=?)""",
             (operation_id, plan_event)).fetchone()
         if tagged:
-            item["decision"] = dict(tagged)
+            item["decision"] = {
+                "id": tagged["id"], "level": tagged["level"], "period": tagged["period"], "meeting_no": tagged["meeting_no"],
+                "brand": decision_brand(tagged["level"], tagged["scope"], tagged["brands"], tagged["model_keys"]),
+            }
         elif item.get("correction_status") != "已作废":
             item["plan_event"] = plan_event
     if kind=="committee" and not item.get("decision"):
-        tagged = db.execute("SELECT id,level,period,meeting_no FROM committee_decisions WHERE id=?", (entry,)).fetchone()
+        tagged = db.execute("SELECT id,level,period,meeting_no,scope,brands,model_keys FROM committee_decisions WHERE id=?", (entry,)).fetchone()
         if tagged:
-            item["decision"] = dict(tagged)
+            item["decision"] = {
+                "id": tagged["id"], "level": tagged["level"], "period": tagged["period"], "meeting_no": tagged["meeting_no"],
+                "brand": decision_brand(tagged["level"], tagged["scope"], tagged["brands"], tagged["model_keys"]),
+            }
     if item.get("decision") and not item.get("correction_event"):
         revised = db.execute("SELECT json_array_length(amounts) FROM revised_decisions WHERE decision_id=?",
                              (item["decision"]["id"],)).fetchone()

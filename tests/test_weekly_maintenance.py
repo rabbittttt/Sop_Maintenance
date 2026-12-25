@@ -78,7 +78,7 @@ class WeeklyMaintenanceTest(unittest.TestCase):
         body = {"request_id": str(uuid.uuid4()), "kind": "committee",
                 "base_revision": state["committee"]["base_revision"],
                 "generation_signature": state["generation_view"]["signature"],
-                "committee": {"period": "2026-09", "meeting_date": "2026-09-05", "meeting_no": 1, "level": 3},
+                "committee": {"period": "2026-09", "meeting_date": "2026-09-05", "meeting_no": 1, "level": 2},
                 "changes": [{"model_key": key, "month": "2026-10", "quantity": value}
                             for key, value in [(self.f.s9, 0), (self.f.older_r7, 30)]]}
         decision = history_entry.save(self.store, body, "补录人")["decision_id"]

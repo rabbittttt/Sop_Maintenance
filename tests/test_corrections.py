@@ -113,7 +113,7 @@ class CorrectionsTest(unittest.TestCase):
         f = self.f
         req = {"request_id":str(uuid.uuid4()),"kind":"committee","base_revision":state["committee"]["base_revision"],
                "generation_signature":state["generation_view"]["signature"],
-               "committee":{"period":"2026-12","meeting_date":"2026-12-10","meeting_no":1,"level":3},
+               "committee":{"period":"2026-12","meeting_date":"2026-12-10","meeting_no":1,"level":2},
                "changes":[{"model_key":key,"month":f.target,"quantity":220} for key in [f.older_r7,f.s9]]}
         did = history_entry.save(self.s,req,"录入人")["decision_id"]
         match = lambda c:c["model_key"]==f.older_r7
@@ -123,10 +123,10 @@ class CorrectionsTest(unittest.TestCase):
         total = next(p for p in plans if p["sop"]==260)
         self.assertEqual(f.daily_plan("2026-12-13",total["product_id"]),260)
         self.assertEqual((f.saved_plan("r7-pro"),f.saved_plan("r7-max")),(80,20))
-        self.assertEqual(f.amounts()[(3,f.older_r7,f.target)],260)
+        self.assertEqual(f.amounts()[(2,f.older_r7,f.target)],260)
         self.fix("committee",did,None,match)
         self.assertNotIn(260,[r["sop"] for r in self.s.view_plans()])
-        self.assertEqual(f.amounts(),{(3,f.s9,f.target):220})
+        self.assertEqual(f.amounts(),{(2,f.s9,f.target):220})
 
     def create_pair(self, month=None):
         labels = ["T6 2027款", "T6 精英版 2027款"]

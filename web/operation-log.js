@@ -128,7 +128,7 @@ async function operationLogPage({background=false}={}) {
 
 function operationDecision(item) {
   const decision = item.decision;
-  if (decision) return `<button class="text-button operation-tag" data-operation-decision="${decision.id}">${committeeLevels[decision.level]} · ${esc(decision.period)} 第${decision.meeting_no}次</button>`;
+  if (decision) return `<button class="text-button operation-tag" data-operation-decision="${decision.id}">${esc(committeeLevelLabel(decision.level,decision.brand))} · ${esc(decision.period)} 第${decision.meeting_no}次</button>`;
   if (!item.plan_event || !access.canWrite) return '';
   return `<button type="button" class="text-button operation-tag" data-action="committee-backfill" data-event="${item.plan_event}">补标计委</button>`;
 }
@@ -178,8 +178,18 @@ async function openOperationTag(eventId) {
   preview();
   form.onchange = e => {
     error.textContent='';
+    if (e.target===control('committee-level')) {
+      draft.level=Number(e.target.value);
+      normalizeCommitteeDraft(draft,source.models);
+      const scopeControl=control('committee-scope');
+      const scopes=[['','选择范围'],...(draft.level===3?[]:[['all','全部']]),['brands','按品牌'],['models','按车型']];
+      scopeControl.innerHTML=scopes.map(([value,label])=>opt(value,label,draft.scope)).join('');
+      scopeControl.value=draft.scope;
+      scope();
+    }
     if (e.target===control('committee-scope')) { draft.scope=e.target.value; scope(); }
     collect();
+    if (e.target.hasAttribute?.('data-committee-selection')) syncCommitteeModelBrandLock(form,draft);
     if (e.target===control('committee-start')) {
       if(draft.end_month<draft.start_month) draft.end_month='';
       const end=control('committee-end');
@@ -205,7 +215,7 @@ async function openOperationTag(eventId) {
       return;
     }
     if(form.isConnected&&$('#edit-dialog').open)closeDialog();
-    toast('已补标'+committeeLevels[draft.level]);
+    toast('已补标'+committeeLevelLabel(draft.level,committeeSelectedBrand(draft,source.models)));
     await operationLogPage();
     try {await load(false);} catch(err){toast(err.message,true);}
   };

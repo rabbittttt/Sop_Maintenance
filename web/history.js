@@ -61,7 +61,7 @@ function committeeHistoryMonths({start_month,end_month}){
   return ` · 计划月份 ${start_month===end_month?start_month:`${start_month}—${end_month}`}`;
 }
 function committeeBatchTitle(item){
-  return `${item.period} · ${committeeLevels[item.level]} · 第 ${item.meeting_no??1} 次`;
+  return `${item.period} · ${committeeLevelLabel(item.level,item.brand)} · 第 ${item.meeting_no??1} 次`;
 }
 let committeeHistoryById=new Map();
 let pendingCommitteeEntry=null;
@@ -152,7 +152,7 @@ function adjustmentGrade(step){
 function adjustmentStepTable(steps,receipt,exceptions=false){
   if(!steps.length)return '<div class="empty-state compact">暂无可排序记录</div>';
   const headers=steps.map(step=>{
-    const meeting=step.level?`${adjustmentLevel(step.level)} · 第 ${fmt(step.meeting_no)} 次`:esc(step.label);
+    const meeting=step.level?`${esc(committeeLevelLabel(step.level,step.brand))} · 第 ${fmt(step.meeting_no)} 次`:esc(step.label);
     const period=step.period&&step.period!==step.day?.slice(0,7)?`<small>期次 ${esc(step.period)}</small>`:'';
     return `${esc(step.day||'日期缺失')}<small>${meeting}</small>${period}`;
   });
@@ -188,13 +188,13 @@ function adjustmentMeetings(rows){
     const cells=new Map();
     for(const step of row.steps){
       if(!step.level)continue; // A pre-meeting snapshot is specific to this series.
-      const key=JSON.stringify([step.day,step.period,step.level,step.meeting_no]);
+      const key=JSON.stringify([step.day,step.period,step.level,step.meeting_no,step.brand||'']);
       columns.set(key,step);
       cells.set(key,step);
     }
     return cells;
   });
-  const ordered=[...columns].sort(([,a],[,b])=>a.day.localeCompare(b.day)||b.level-a.level||a.meeting_no-b.meeting_no);
+  const ordered=[...columns].sort(([,a],[,b])=>a.day.localeCompare(b.day)||b.level-a.level||a.meeting_no-b.meeting_no||compareBrands(a.brand||'',b.brand||''));
   return {ordered,index};
 }
 function adjustmentMatrix(rows){
@@ -207,7 +207,7 @@ function adjustmentMatrix(rows){
     if(!months.has(month))starts.add(key);
     months.set(month,(months.get(month)||0)+1);
     const number=step.meeting_no>1?` · ${fmt(step.meeting_no)}`:'';
-    return `<th scope="col" class="${starts.has(key)?'adjustment-group':''}" title="${esc(step.label)}">${adjustmentLevel(step.level)}${number}<small>${esc(step.day.slice(5).replace('-','/'))}</small></th>`;
+    return `<th scope="col" class="${starts.has(key)?'adjustment-group':''}" title="${esc(step.label)}">${esc(committeeLevelLabel(step.level,step.brand))}${number}<small>${esc(step.day.slice(5).replace('-','/'))}</small></th>`;
   }).join('');
   const groups=[...months].map(([month,n])=>`<th scope="colgroup" colspan="${n}">${esc(month.slice(0,4))}年${Number(month.slice(5))}月</th>`).join('');
   const metrics=[['plan','计划量',fmt],['delta','调整量',adjustmentSigned],['gain','净改善',adjustmentResult]];
@@ -587,7 +587,7 @@ function committeeCalendar(decision,records,rows){
 }
 function committeeSheets({models,months,columns},{products=[],plans=[],decision,summary_models={}},combined){
   if(!models.size)return '';
-  const batchKey=[decision.period,decision.level,decision.meeting_no||1].join('|');
+  const batchKey=committeeBatchKey(decision);
   const receipts=committeeReceipts(columns,models,summary_models,state.committee?.model_aliases?.[batchKey]);
   const items=[...models].map(([id,cells])=>({...committeeModelInfo(id),cells,modelKey:id}));
   for(const groups of receipts.contributions.values()){

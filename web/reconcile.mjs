@@ -1305,7 +1305,8 @@ export function createReconcilePage({
           if (!item) return '<li><span>' + esc(label) + '</span><strong class="rec-delta-flat">—</strong></li>';
           const difference = item.delta > 0 ? '+' + fmt(item.delta) : fmt(item.delta);
           const tone = item.delta > 0 ? 'rec-delta-up' : item.delta < 0 ? 'rec-delta-down' : 'rec-delta-flat';
-          const level = {1:'一级计委', 2:'二级计委', 3:'三级计委'}[item.level] || item.level;
+          const baseLevel = {1:'一级计委', 2:'二级计委', 3:'三级计委'}[item.level] || item.level;
+          const level = item.level === 3 && item.brand ? item.brand + baseLevel : baseLevel;
           const context = [item.meeting_date ? '会议日 ' + item.meeting_date : item.month, level].filter(Boolean).join(' · ');
           return '<li><span>' + esc(label) + '<small>' + esc(context) + '</small></span><strong class="' + tone + '">' + esc(difference) +
             '</strong><small>本次 ' + esc(fmt(group.current_sop_plan)) + ' − 结论 ' + esc(fmt(item.plan)) + '</small></li>';

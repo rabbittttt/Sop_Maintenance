@@ -121,14 +121,19 @@ def _decision(store, body, sales, owner, now, request_id, admin):
 
 def _resolve_edits(store, req, sales, cells, edits):
     """Validate the merged meeting and map each edit back to a single frozen model."""
-    previous = store.db.execute("""SELECT t.meeting_date,a.model_key,a.month,a.sop,d.id
-        FROM committee_decisions d JOIN committee_dates t ON t.id=d.id
-        JOIN valid_committee_amounts a ON a.decision_id=d.id
-        WHERE d.period=? AND d.level=? AND d.meeting_no=?""",
-        (req["period"], req["level"], req["meeting_no"])).fetchall()
+    previous = [
+        row for row in store.db.execute("""SELECT t.meeting_date,a.model_key,a.month,a.sop,d.id,
+            d.scope,d.brands,d.model_keys
+            FROM committee_decisions d JOIN committee_dates t ON t.id=d.id
+            JOIN valid_committee_amounts a ON a.decision_id=d.id
+            WHERE d.period=? AND d.level=? AND d.meeting_no=?""",
+            (req["period"], req["level"], req["meeting_no"]))
+        if committee.decision_brand(req["level"], row["scope"], row["brands"], row["model_keys"]) == req["brand"]
+    ]
     aliases = committee.model_aliases((row["model_key"] for row in previous), committee._model_groups(sales))
     sources = {}
-    for day, key, month, sop, did in previous:
+    for row in previous:
+        day, key, month, sop, did = row["meeting_date"], row["model_key"], row["month"], row["sop"], row["id"]
         if day and day != req["meeting_date"]:
             raise ValidationError("同次计委已有其他决议日期，请核对期次和会议次数。")
         current = aliases.get(key, key)

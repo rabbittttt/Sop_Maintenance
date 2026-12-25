@@ -1005,6 +1005,10 @@ async function checkHistoryEntry(page,state) {
   const expectedMonths=Array.from({length:16},(_,i)=>new Date(Date.UTC(2025,8+i,1)).toISOString().slice(0,7));
   assert.deepEqual(await columns(),expectedMonths.map(m=>m.replace('-','.')));
   await level.selectOption('3');
+  assert.equal(await scope.locator('option[value="all"]').evaluate(el=>el.disabled),true);
+  assert.equal(await choices.locator('input[type="checkbox"]').count(),0);
+  assert.ok(await choices.locator('input[type="radio"]').count()>=2);
+  await choices.locator('input[value="智界"]').check();
   await page.setViewportSize({width:390,height:812});
   assert.deepEqual(await columns(),expectedMonths.slice(0,7).map(m=>m.replace('-','.')));
   assert.equal(await end.inputValue(),'2026-03');
@@ -1022,6 +1026,7 @@ async function checkHistoryEntry(page,state) {
   await page.setViewportSize({width:1440,height:900});
   await end.fill('2027-01');
   await level.selectOption('2');
+  await choices.locator('input[value="享界"]').check();
   assert.equal(await end.inputValue(),'2027-01');
   const [template]=await Promise.all([page.waitForEvent('download'),page.locator('#receipt-template').click()]);
   assert.equal(template.suggestedFilename(),'计委决策量补录模板_二级计委_2025-09至2027-01.xlsx');

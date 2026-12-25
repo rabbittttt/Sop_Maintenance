@@ -20,6 +20,7 @@ Object.defineProperty(app, 'innerHTML', {set() {
 const context = vm.createContext({
   page:'operation-log', document:{hidden:false}, pageHeading:()=>'',
   access:{canWrite:true,user:'张三'}, committeeLevels:['普通保存','一级计委','二级计委','三级计委'],
+  committeeLevelLabel:(level,brand='')=>Number(level)===3&&brand?`${brand}三级计委`:(['普通保存','一级计委','二级计委','三级计委'][Number(level)]||'计委'),
   opt:(id, label)=>`<option value="${id}">${label}</option>`,
   URLSearchParams, dateText:v=>v, esc:v=>String(v ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;'),
   $:selector=>elements.get(selector) ?? (selector === '#operation-log-filter' ? null : node(selector)),
@@ -34,8 +35,10 @@ assert.match(renderTable([ordinary]), /data-action="committee-backfill" data-eve
 assert.doesNotMatch(renderTable([fixture]), /补标计委/);
 context.access.canWrite=false;
 assert.doesNotMatch(renderTable([ordinary]), /补标计委/);
-const tagged = {...fixture, decision:{id:6,level:3,period:'2026-10',meeting_no:2}};
-assert.match(renderTable([tagged]), /data-operation-decision="6">三级计委 · 2026-10 第2次/);
+const tagged = {...fixture, decision:{id:6,level:3,period:'2026-10',meeting_no:2,brand:'智界'}};
+assert.match(renderTable([tagged]), /data-operation-decision="6">智界三级计委 · 2026-10 第2次/);
+const legacyTagged = {...fixture, decision:{id:7,level:3,period:'2026-10',meeting_no:2,brand:''}};
+assert.match(renderTable([legacyTagged]), /data-operation-decision="7">三级计委 · 2026-10 第2次/);
 context.access.canWrite=true;
 assert.doesNotMatch(renderTable([tagged]), /补标计委|correct-record|修改 \/ 作废/);
 assert.match(renderTable([{...fixture,correction_status:'已作废'}]), /<small>已作废<\/small>/);

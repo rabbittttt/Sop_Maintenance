@@ -277,4 +277,17 @@ assert.equal(run("tableViews.active"),'legacy');
 assert.equal(run("rowHidden('brand','智界')"),true);
 assert.equal(run("sumPlan(products(),'2026-10','sop').value"),110);
 assert(!toasts.some(t=>/请先切换代际/.test(t.text)));
+
+// Level-3 committee labels, batch keys, and single-brand validation.
+assert.equal(run("committeeLevelLabel(3,'智界')"),'智界三级计委');
+assert.equal(run("committeeLevelLabel(3,'')"),'三级计委');
+assert.equal(run("committeeLevelLabel(2,'智界')"),'二级计委');
+assert.equal(run("committeeBatchKey({period:'2026-10',level:3,meeting_no:1,brand:'智界'})"),'2026-10|3|1|智界');
+assert.equal(run("committeeBatchKey({period:'2026-10',level:2,meeting_no:1,brand:'智界'})"),'2026-10|2|1');
+run("state.now='2026-10-15T12:00:00+08:00';state.committee={current_period:'2026-10',plan_months:['2026-10','2026-11'],amounts:[]}");
+assert.doesNotMatch(run("committeeFields({level:3,period:'2026-10',meeting_no:1,meeting_date:'2026-10-10',scope:'brands',brands:[],model_keys:[],start_month:'2026-10',end_month:'2026-11',base_revision:'r1'})"),/value="all"/);
+assert.match(run("committeeSelectionControls({level:3,period:'2026-10',scope:'brands',brands:['智界'],model_keys:[]})"),/type="radio"[^>]*value="智界" checked/);
+assert.throws(()=>run("committeePayload({level:3,period:'2026-10',meeting_no:1,meeting_date:'2026-10-10',scope:'all',brands:[],model_keys:[],start_month:'2026-10',end_month:'2026-11',base_revision:'r1'})"),/三级计委/);
+assert.throws(()=>run("committeePayload({level:3,period:'2026-10',meeting_no:1,meeting_date:'2026-10-10',scope:'brands',brands:['智界','享界'],model_keys:[],start_month:'2026-10',end_month:'2026-11',base_revision:'r1'})"),/三级计委/);
+assert.equal(run("committeePayload({level:3,period:'2026-10',meeting_no:1,meeting_date:'2026-10-10',scope:'brands',brands:['智界'],model_keys:[],start_month:'2026-10',end_month:'2026-11',base_revision:'r1'}).brands[0]"),'智界');
 console.log('PASS: unified summary hierarchy, editable summary overrides, child expansion/locks, safe inline saves, no double counting and saved-view compatibility.');

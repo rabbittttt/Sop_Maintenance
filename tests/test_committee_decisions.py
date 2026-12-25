@@ -282,22 +282,27 @@ class CommitteeDecisionsTest(unittest.TestCase):
                 request["committee"]["meeting_no"] = meeting_no
             return self.store.save_grid_batch(request)["committee"]
 
-        first = record(level=3)
+        first = record(level=3, scope="brands", brands=["智界"])
         # Simulate an existing database before meeting numbers were introduced.
         self.store.db.execute("DROP INDEX committee_batch")
         self.store.db.execute("ALTER TABLE committee_decisions DROP COLUMN meeting_no")
         create_schema(self.store.db)
         another = record(1, level=3, scope="models", models=[self.older_r7],
                          changes=[self.edit("r7-pro", 95)])
-        second = record(2, level=3)
+        second = record(2, level=3, scope="brands", brands=["智界"])
+        other_brand = record(1, level=3, scope="brands", brands=["享界"])
         record(1, level=2)
-        record(1, level=3, period=self.current)
+        record(1, level=3, period=self.current, scope="brands", brands=["智界"])
         batch = self.store.get_committee_decision(first["id"])
         self.assertEqual(batch["decision"]["meeting_no"], 1)
+        self.assertEqual(batch["decision"]["brand"], "智界")
         self.assertEqual({r["decision_id"] for r in batch["batch_amounts"]}, {first["id"], another["id"]})
         self.assertEqual([r["sop"] for r in batch["batch_amounts"]
                           if r["model_key"] == self.older_r7 and r["month"] == self.target], [100, 115])
         self.assertEqual(self.store.get_committee_decision(second["id"])["decision"]["meeting_no"], 2)
+        other_batch = self.store.get_committee_decision(other_brand["id"])
+        self.assertEqual(other_batch["decision"]["brand"], "享界")
+        self.assertEqual({r["decision_id"] for r in other_batch["batch_amounts"]}, {other_brand["id"]})
         for invalid in (0, -1, 1.5, True, "2"):
             with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
                 record(invalid)
@@ -311,7 +316,7 @@ class CommitteeDecisionsTest(unittest.TestCase):
         latest = self.dated("2026-10-20", [], level=1)["committee"]
         same_day = self.dated("2026-10-20", [], level=2)["committee"]
         self.now = self.now.replace(hour=13)
-        backfill = self.dated("2026-10-03", [], level=3)["committee"]
+        backfill = self.dated("2026-10-03", [], level=3, scope="brands", brands=["智界"])["committee"]
         undated = self.store.save_grid_batch(self.confirm(period=self.current))["committee"]
 
         def ids():
@@ -500,7 +505,7 @@ class CommitteeDecisionsTest(unittest.TestCase):
         scope = dict(brand="智界", model="R7 2026款")
         for report in (self.store.matching(month, **scope), self.store.annual_matching("2026", **scope)):
             self.assertEqual(report["decisions"][str(decision["id"])], {
-                "level": 2, "period": decision["period"], "meeting_no": 1,
+                "level": 2, "period": decision["period"], "meeting_no": 1, "brand": "",
                 "meeting_date": "2026-10-04", "recorded_at": decision["recorded_at"]})
         self.assertEqual(save_meeting_date(self.store, patch), detail)
         with self.assertRaises(ConflictError):
@@ -634,6 +639,61 @@ class CommitteeDecisionsTest(unittest.TestCase):
             self.store.save_grid_batch(self.body(entries=[entry], historical_receipt_correction="2027-01"))
         self.assertEqual(self.store.matching(self.target, model="R7 2026款")["actual"], 45)
 
+    def test_level3_requires_single_brand_and_separates_batches_and_legacy(self):
+        from sop.committee import save_meeting_date
+        from sop.operations import list_operations
+
+        for invalid in (
+            dict(scope="all"),
+            dict(scope="brands", brands=["智界", "享界"]),
+            dict(scope="models", models=[self.older_r7, self.s9]),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValidationError, "三级计委"):
+                self.store.save_grid_batch(self.confirm(level=3, **invalid))
+
+        zhijie = self.dated("2026-10-08", [], level=3, scope="brands", brands=["智界"])["committee"]
+        xiangjie = self.dated("2026-10-09", [], level=3, scope="models", models=[self.s9])["committee"]
+        self.assertEqual((zhijie["brand"], xiangjie["brand"]), ("智界", "享界"))
+        zhijie_detail = self.store.get_committee_decision(zhijie["id"])
+        xiangjie_detail = self.store.get_committee_decision(xiangjie["id"])
+        self.assertEqual({r["decision_id"] for r in zhijie_detail["batch_amounts"]}, {zhijie["id"]})
+        self.assertEqual({r["decision_id"] for r in xiangjie_detail["batch_amounts"]}, {xiangjie["id"]})
+
+        # Legacy unbranded multi-brand level-3 record stays readable and isolated.
+        legacy_id = self.store.db.execute("""INSERT INTO committee_decisions
+            (period, level, meeting_no, scope, brands, model_keys, model_count, owner, recorded_at, payload, operation_id)
+            VALUES (?, 3, 1, 'all', '[]', '[]', 0, '旧记录人', ?, ?, ?)""",
+            ("2026-10", "2026-10-07T10:00:00+08:00", json.dumps({"products": [], "plans": []}), str(uuid.uuid4()))).lastrowid
+        legacy = self.store.get_committee_decision(legacy_id)
+        self.assertEqual(legacy["decision"]["brand"], "")
+        self.assertEqual(legacy["batch_amounts"], [])
+        self.assertEqual({r["decision_id"] for r in self.store.get_committee_decision(zhijie["id"])["batch_amounts"]}, {zhijie["id"]})
+
+        # Verify model_aliases uses the 4-part key for level 3 (separate meeting with no duplicate spelling).
+        spaced_key = "智界|R7  2026款"
+        spaced_req = self.confirm(level=3, period="2026-10", scope="models", models=[self.s7])
+        spaced_req["committee"]["meeting_no"] = 2
+        spaced_did = self.store.save_grid_batch(spaced_req)["committee"]["id"]
+        self.store.db.execute("""INSERT INTO committee_amounts
+            (decision_id, model_key, brand, model, month, sop) VALUES (?, ?, '智界', 'R7  2026款', ?, 123)""",
+            (spaced_did, spaced_key, self.target))
+        aliases = self.store.state()["committee"]["model_aliases"]
+        self.assertIn("2026-10|3|2|智界", aliases)
+        self.assertEqual(aliases["2026-10|3|2|智界"][spaced_key], self.older_r7)
+        self.assertNotIn("2026-10|3|2", aliases)
+
+        # Verify operations feed & matching metadata distinguish level-3 brand.
+        ops = {item["decision"]["id"]: item for item in list_operations(self.store, "committee")["items"] if item.get("decision")}
+        self.assertEqual((ops[zhijie["id"]]["subject"], ops[zhijie["id"]]["decision"]["brand"]), ("智界三级计委", "智界"))
+        self.assertEqual((ops[xiangjie["id"]]["subject"], ops[xiangjie["id"]]["decision"]["brand"]), ("享界三级计委", "享界"))
+        self.assertEqual((ops[legacy_id]["subject"], ops[legacy_id]["decision"]["brand"]), ("三级计委", ""))
+
+        self.now = datetime(2027, 1, 1, tzinfo=TZ)
+        matching = self.store.matching(self.target, brand="智界")
+        self.assertEqual(matching["decisions"][str(zhijie["id"])]["brand"], "智界")
+        save_meeting_date(self.store, {"id": zhijie["id"], "date_revision": zhijie["date_revision"],
+                                       "meeting_date": "2026-10-08", "owner": "核对人"})
+
     def test_latest_scope_only_replaces_its_models_across_periods_at_the_same_level(self):
         state = self.store.state()["committee"]
         self.assertEqual(state["current_period"], self.current)
@@ -647,9 +707,12 @@ class CommitteeDecisionsTest(unittest.TestCase):
         self.assertEqual((event["subject"], event["owner"]), ("一级计委", "计委记录人"))
         self.assertIn("智界 · 3 个车型", event["detail"])
         self.store.save_grid_batch(self.confirm(level=2, changes=[self.edit("r7-pro", 180)]))
-        third = self.store.save_grid_batch(self.confirm(level=3, scope="models", models=[self.older_r7, self.s9],
+        third = self.store.save_grid_batch(self.confirm(level=3, scope="models", models=[self.older_r7],
             changes=[self.edit("r7-new", 60)]))
+        third_xiang = self.store.save_grid_batch(self.confirm(level=3, scope="models", models=[self.s9]))
         self.assertEqual(third["saved_count"], 1)
+        self.assertEqual(third["committee"]["brand"], "智界")
+        self.assertEqual(third_xiang["committee"]["brand"], "享界")
         self.assertEqual(self.saved_plan("r7-new"), 60)
         self.store.save_grid_batch(self.confirm(scope="models", models=[self.newer_r7], changes=[self.edit("r7-new", 50)]))
         self.assertEqual(self.amounts()[(1, self.older_r7, self.target)], 100)
@@ -670,7 +733,7 @@ class CommitteeDecisionsTest(unittest.TestCase):
                 self.assertEqual(amounts[(level, model, month)], value)
         self.assertEqual(amounts[(1, self.s9, self.target)], 75)
         self.assertNotIn((3, self.newer_r7, self.target), amounts)
-        self.assertEqual(len(self.history()), 6)
+        self.assertEqual(len(self.history()), 7)
         detail = self.store.get_committee_decision(first["committee"]["id"])
         self.assertEqual(detail["decision"], first["committee"])
         self.assertEqual(detail["decision"]["owner"], "计委记录人")

@@ -104,7 +104,7 @@ class HistoricalEntriesTest(unittest.TestCase):
     def test_sparse_committee_import_only_fills_explicit_cells(self):
         changes = [dict(model_key=self.model, month="2026-10", quantity=0),
                    dict(model_key=self.f.parent_model, month="2026-12", quantity=220)]
-        body = self.body(changes=changes)
+        body = self.body(committee=dict(self.body()["committee"], level=2), changes=changes)
         before = self.store.state()["plans"]
         result = self.submit(body)
         self.assertEqual(result, self.submit(body))
@@ -117,7 +117,7 @@ class HistoricalEntriesTest(unittest.TestCase):
         self.assertEqual({(a["model_key"],a["month"],a["sop"]) for a in detail["amounts"]},
                          {(self.model,"2026-10",0),(self.f.parent_model,"2026-12",220)})
         with self.assertRaisesRegex(ValidationError, "同次计委"):
-            self.submit(self.body(changes=changes))
+            self.submit(self.body(committee=dict(self.body()["committee"], level=2), changes=changes))
         self.submit(self.body(changes=[dict(model_key=self.model, month="2026-12", quantity=75)]))
         self.assertEqual(len(self.store.committee_decisions()["items"]), 2)
 
@@ -253,7 +253,7 @@ class HistoricalEntriesTest(unittest.TestCase):
         for i, selection in enumerate([dict(scope="all"), dict(scope="brands", brands=["智界"]),
                                        dict(scope="models", model_keys=[self.model, self.f.s7])], 1):
             with self.subTest(scope=selection["scope"]):
-                meeting = dict(self.body()["committee"], meeting_no=i, **selection)
+                meeting = dict(self.body()["committee"], level=2, meeting_no=i, **selection)
                 saved = self.submit(self.body(committee=meeting))
                 detail = self.store.get_committee_decision(saved["decision_id"])
                 decision = detail["decision"]
@@ -266,10 +266,29 @@ class HistoricalEntriesTest(unittest.TestCase):
         for selection in [dict(scope="brands", brands=["享界"]), dict(scope="models", model_keys=[self.f.s7]),
                           dict(scope="brands", brands=["智界", "不存在"]), dict(scope="models", model_keys=[]),
                           dict(scope="models", model_keys=[self.model, "不存在"]), dict(scope=""),
-                          dict(scope="all", brands=["智界"]), dict(brands=["智界"])]:
+                          dict(scope="all", brands=["智界"]), dict(brands=["智界"]),
+                          dict(scope="all"), dict(scope="brands", brands=["智界", "享界"]),
+                          dict(scope="models", model_keys=[self.model, self.f.s9])]:
             with self.subTest(selection=selection), self.assertRaises(ValidationError):
                 self.submit(self.body(committee={**self.body()["committee"], **selection}))
         self.assertFalse(self.store.committee_decisions()["items"])
+
+    def test_level3_different_brands_share_meeting_no_without_date_conflict(self):
+        first = self.submit(self.body(
+            committee=dict(period="2026-09", meeting_date="2026-09-05", meeting_no=1, level=3, scope="brands", brands=["智界"]),
+            changes=[dict(model_key=self.model, month="2026-10", quantity=110)]))
+        second = self.submit(self.body(
+            committee=dict(period="2026-09", meeting_date="2026-09-06", meeting_no=1, level=3, scope="brands", brands=["享界"]),
+            changes=[dict(model_key=self.f.s9, month="2026-10", quantity=75)]))
+        self.assertEqual(self.store.get_committee_decision(first["decision_id"])["decision"]["brand"], "智界")
+        self.assertEqual(self.store.get_committee_decision(second["decision_id"])["decision"]["brand"], "享界")
+        # Correcting one brand on its own meeting date must not collide with another brand's date.
+        edit = self.body(
+            committee=dict(period="2026-09", meeting_date="2026-09-06", meeting_no=1, level=3, scope="brands", brands=["享界"]),
+            changes=[dict(model_key=self.f.s9, month="2026-10", decision_id=second["decision_id"], previous=75, quantity=80)],
+            reason="更正享界数量")
+        save(self.store, edit, "tester")
+        self.assertEqual(self.f.amounts()[(3, self.f.s9, "2026-10")], 80)
 
     def test_backfill_bounds_follow_selected_start_and_committee_level(self):
         def cell(month):
