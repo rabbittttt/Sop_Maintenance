@@ -76,12 +76,12 @@ function matchingFixture(params) {
     decision_ids:months.map((_,j)=>j<2?[7]:[])}));
   const model_counts=months.map(()=>rows.filter(r=>r.kind==='model').length);
   weeks[0].confirmed_counts=[1,model_counts[1],...Array(10).fill(0)];
-  weeks[1].decision_ids[1]=[7,8];
+  weeks[1].decision_ids[0]=[7,8];
   decisions[9]={...decisions[7]};
   decisions[10]={...decisions[7]};
   decisions[11]={...decisions[7],meeting_no:3};
-  weeks[2].decision_ids[0]=[7,9,10];
-  weeks[2].decision_ids[1]=[10,11];
+  weeks[1].decision_ids[1]=[7,11];
+  weeks[2].decision_ids[0]=[7,9,10,11];
   return {year,months,rows,zero_weeks,weeks,decisions,model_counts};
 }
 
@@ -183,7 +183,7 @@ async function checkCommitteeComparison(page,state) {
     assert.deepEqual(await grid.locator('.total-row.metric-plan-row .annual-total').allTextContents(),['98','12,345']);
     assert.deepEqual(await grid.locator('.total-row').filter({hasText:'实际入库量'}).locator('.annual-total').allTextContents(),['—','0']);
     assert.deepEqual(await grid.locator('.total-row').filter({hasText:'预测销量'}).locator('.annual-total').allTextContents(),['50','—']);
-    assert.equal(await grid.locator('[data-edit],input').count(),0);
+    assert.equal(await grid.locator('[data-edit],input:not(.table-pan)').count(),0);
     const notes=grid.getByText('<原始说明>');
     assert.ok(await notes.isHidden());
     await page.getByRole('button',{name:'维护信息'}).click();
@@ -400,14 +400,14 @@ async function checkCommitteeSupplement(page,state){
     await page.locator('[data-committee-decision="11"]').click();
     await page.getByText('暂无已填写的计委量').waitFor();
     await page.locator('.top-nav [data-page="matching"]').click();
-    await page.locator('.match-scores').waitFor();
+    await page.locator('main .empty-state, .match-scores').first().waitFor();
     const edit=page.locator('#page-tools [data-action="edit-receipts"]');
     if(!await edit.isVisible()&&await page.locator('#tools-btn').isVisible())await page.locator('#tools-btn').click();
     await edit.click();
     await page.locator('#receipt-meeting').selectOption({index:1});
     await page.locator('#receipt-grid tr').filter({hasText:'M6U'}).locator('input[data-col="14"]').fill('500');
     await page.locator('#receipt-save').click();
-    await page.locator('.match-scores').waitFor();
+    await page.locator('main .empty-state, .match-scores').first().waitFor();
     await page.locator('.top-nav [data-page="history"]').click();
     await page.locator('[data-committee-decision="12"].active').waitFor();
     const table=page.locator('[aria-label="计委车型总量"]');
@@ -754,8 +754,9 @@ async function checkModuleControls(page) {
   const matchScope=new URL((await initial).url()).searchParams;
   assert.equal(matchScope.get('brand'),'智界');
   assert.equal(matchScope.get('model'),'R7 2026款');
-  assert.equal(matchScope.get('year'),'2026');
+  assert.equal(matchScope.get('year'),'2027');
   assert.equal(matchScope.has('month'),false);
+  await header.getByRole('button',{name:'上一年'}).click();
   await page.locator('.match-scores').waitFor();
   await page.locator('[data-match-metric="weeks"]').click();
   assert.equal(await page.locator('.match-scope').innerText(),'R7 2026款');
@@ -823,6 +824,8 @@ async function checkAnnualMatching(page) {
     return fs.readFile(await file.path(),'utf8');
   };
   await page.locator('[data-page="matching"]').click();
+  await page.getByText('2027年',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'上一年'}).click();
   for(const width of [1440,390]) {
     await page.setViewportSize({width,height:width===1440?1000:812});
     const scores=page.locator('.match-scores'), weeks=page.locator('.match-weeks');
@@ -969,6 +972,8 @@ async function checkHistoryEntry(page,state) {
   await page.setViewportSize({width:1440,height:900});
   await page.reload();
   await page.locator('[data-page="matching"]').click();
+  await page.getByText('2027年',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'上一年'}).click();
   await page.locator('[data-match-metric="actuals"]').click();
   await page.locator('.match-model[data-brand="智界"] [data-month="2026-02"]').click();
   const input=page.locator('#receipt-grid input:focus');
@@ -1304,6 +1309,8 @@ async function checkLegacyMatching(page,state) {
   await page.locator('#brand-filter').selectOption(brand);
   const tab=page.locator('[data-page="matching"]');
   await tab.click();
+  await page.getByText('2027年',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'上一年'}).click();
   const january=page.locator('.match-scores [data-month="2026-01"]');
   await january.first().waitFor();
   assert.deepEqual(await january.allTextContents(),['95.0%','95.0%','95.0%']);
@@ -1342,7 +1349,7 @@ async function checkLegacyMatching(page,state) {
   denied=true;
   await tab.click();
   assert.match(await page.locator('main [role="alert"]').innerText(),/无权读取匹配率/);
-  assert.equal(reads,2,'Only legacy month validation may trigger the committee fallback');
+  assert.equal(reads,3,'Only legacy month validation may trigger the committee fallback');
 }
 
 async function checkStickyHeaders(page, state) {
