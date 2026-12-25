@@ -582,7 +582,8 @@ class SOPStore:
         if not previous or previous["signature"] != rules["signature"]:
             self.db.execute("INSERT INTO generation_rules_versions(signature,recorded_at,payload) VALUES (?,?,?)",
                             (rules["signature"], stamp(self.clock()), json.dumps(rules["groups"], ensure_ascii=False)))
-        self._ensure_summary_parents(rules)
+        parent_rules = self._planning_rules(self._catalog_items(), rules) if "subjects" in rules else rules
+        self._ensure_summary_parents(parent_rules)
         return rules
 
     def generation_view(self):
@@ -800,6 +801,9 @@ class SOPStore:
         alias_targets = set(aliases.values())
         self._remap_sales(data, aliases)
         self._validate_model_aliases(data, aliases)
+        rules = self._published_order_rules() if "order_subjects" in data.get("meta", {}) else None
+        active_subjects = (set(self._planning_rules(self._catalog_items(), rules)["subjects"])
+                           if rules is not None else None)
         changed = False
         current = stamp(self.clock())
         self.db.execute("BEGIN IMMEDIATE")
@@ -809,6 +813,10 @@ class SOPStore:
                 present = int(pid in source_products)
                 before = existing.get(pid)
                 if before is None:
+                    if (active_subjects is not None and pid in source_products and pid not in auto_bindings
+                            and source.get("generation") not in active_subjects
+                            and not self._source_has_history(pid)):
+                        continue
                     self.db.execute("INSERT INTO product_catalog(id,source_json,overrides_json,active,source_present,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
                                     (pid, encoded, "{}", 1, present, 1, current, current))
                     changed = True
@@ -1123,6 +1131,12 @@ class SOPStore:
                         self.db.execute("UPDATE product_catalog SET overrides_json=?,active=?,start_month=?,end_month=?,revision=revision+1,updated_at=? WHERE id=?", (encoded, int(active), start_month, end_month, current, pid))
                         changed = True
                     if bindings:
+                        for binding in bindings:
+                            if binding in incoming:
+                                encoded_binding = json.dumps(incoming[binding], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                                self.db.execute(
+                                    "INSERT OR IGNORE INTO product_catalog(id,source_json,overrides_json,active,source_present,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                                    (binding, encoded_binding, "{}", 1, 1, 1, current, current))
                         self.db.executemany("INSERT INTO source_aliases VALUES (?,?,?,?)",
                                             [(binding, pid, current, owner) for binding in bindings])
                         primary = pid if pid in incoming else bindings[-1]

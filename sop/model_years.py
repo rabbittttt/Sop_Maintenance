@@ -45,7 +45,7 @@ def planning_rules(db, month, catalog, rules):
     for p in catalog:
         identity = model_key(p["brand"], product_display_model(p))
         products[p["id"]] = (identity, is_model_plan(p))
-        if not p["source_backed"] and not p.get("summary_generation"):
+        if (not p["source_backed"] or p["id"].startswith("manual_")) and not p.get("summary_generation"):
             manual.add(identity)
         generation = p.get("generation") or p.get("summary_generation")
         if generation in subjects:

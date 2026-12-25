@@ -117,7 +117,86 @@ class ProductCatalogTest(unittest.TestCase):
         incoming[0]["active"] = False
         record(retained + incoming + [{**incoming[1], "id": "new-version", "version": "新版本", "name": "新版本"}])
         self.assertEqual(list_operations(self.store, "catalog")["items"][0]["detail"],
-                         "新增 1 项（新版本）；变更 1 项（智界 R7 版本0）")
+                         "新增 1 项（智界 R7 2026款 新版本）；变更 1 项（智界 R7 2026款 版本0）")
+
+    def test_stale_year_backfill_hidden_for_system_refresh_but_kept_for_real_changes(self):
+        def record(products, owner):
+            self.store.db.execute(
+                "INSERT INTO catalog_versions(recorded_at,owner,reason,payload) VALUES (?,?,?,?)",
+                (self.current.isoformat(timespec="microseconds"), owner, "测试记录", json.dumps(products, ensure_ascii=False)),
+            )
+
+        base = [
+            {"id": "r7-2026-max", "subject_id": "gen-r7-2026", "brand": "智界", "model": "R7",
+             "generation": "智界 R7 2026款", "version": "后驱 Max", "name": "智界 R7 后驱 Max",
+             "source_backed": True, "source_present": True},
+            {"id": "f2n-2026-sum", "brand": "问界", "model": "F2N 2026款", "version": "车型总量（不分版本）",
+             "summary_generation": "问界 F2N 2026款", "plan_level": "model",
+             "name": "问界 F2N 2026款 车型总量（不分版本）", "source_backed": False, "source_present": False},
+        ]
+        stale_r7 = [
+            {"id": f"r7-2025-{idx}", "subject_id": "gen-r7-2025", "brand": "智界", "model": "R7",
+             "generation": "智界 R7 2025款", "version": label, "name": f"智界 R7 {label}",
+             "source_backed": True, "source_present": True}
+            for idx, label in enumerate(("增程 Max", "增程 Pro", "增程 Ultra"))
+        ]
+        stale_summary = {
+            "id": "f2n-2025-sum", "brand": "问界", "model": "F2N 2025款", "version": "车型总量（不分版本）",
+            "summary_generation": "问界 F2N 2025款", "plan_level": "model",
+            "name": "问界 F2N 2025款 车型总量（不分版本）", "source_backed": False, "source_present": False,
+        }
+        record(base, "来源刷新")
+        before_count = len(list_operations(self.store, "catalog")["items"])
+
+        # Pure stale-year backfill by 来源刷新 should be hidden.
+        self.current += timedelta(seconds=1)
+        record(base + stale_r7, "来源刷新")
+        self.assertEqual(len(list_operations(self.store, "catalog")["items"]), before_count)
+
+        # Pure stale-year summary parent backfill by 汇总规则 should be hidden.
+        self.current += timedelta(seconds=1)
+        record(base + stale_r7 + [stale_summary], "汇总规则")
+        self.assertEqual(len(list_operations(self.store, "catalog")["items"]), before_count)
+
+        # Mixed refresh reports only the genuine 2026款 addition with its model year.
+        self.current += timedelta(seconds=1)
+        extra_stale = {
+            "id": "r7-2025-ultra2", "subject_id": "gen-r7-2025-b", "brand": "智界", "model": "R7 增程",
+            "generation": "智界 R7 增程 2025款", "version": "Ultra+", "name": "智界 R7 增程 Ultra+",
+            "source_backed": True, "source_present": True,
+        }
+        new_2026 = {
+            "id": "r7-2026-ultra", "subject_id": "gen-r7-2026", "brand": "智界", "model": "R7",
+            "generation": "智界 R7 2026款", "version": "四驱 Ultra", "name": "智界 R7 四驱 Ultra",
+            "source_backed": True, "source_present": True,
+        }
+        current_items = base + stale_r7 + [stale_summary, extra_stale, new_2026]
+        record(current_items, "来源刷新")
+        items = list_operations(self.store, "catalog")["items"]
+        self.assertEqual(len(items), before_count + 1)
+        self.assertEqual(items[0]["detail"], "新增 1 项（智界 R7 2026款 四驱 Ultra）")
+
+        # Manual addition of an older-year product must NOT be filtered out.
+        self.current += timedelta(seconds=1)
+        manual_2025 = {
+            "id": "manual-r7-2025", "brand": "智界", "model": "R7 2025款", "version": "手动版",
+            "name": "智界 R7 2025款 手动版", "source_backed": False, "source_present": False,
+        }
+        current_items = current_items + [manual_2025]
+        record(current_items, "计划代表")
+        items = list_operations(self.store, "catalog")["items"]
+        self.assertEqual(items[0]["detail"], "新增 1 项（智界 R7 2025款 手动版）")
+
+        # Subsequent 来源刷新 adding a version to a generation already present in `before` is still reported.
+        self.current += timedelta(seconds=1)
+        more_2025 = {
+            "id": "r7-2025-air", "subject_id": "gen-r7-2025", "brand": "智界", "model": "R7",
+            "generation": "智界 R7 2025款", "version": "Air", "name": "智界 R7 Air",
+            "source_backed": True, "source_present": True,
+        }
+        record(current_items + [more_2025], "来源刷新")
+        items = list_operations(self.store, "catalog")["items"]
+        self.assertEqual(items[0]["detail"], "新增 1 项（智界 R7 2025款 Air）")
 
     def test_unchanged_catalog_is_excluded_before_grouping_and_paging(self):
         from unittest.mock import patch

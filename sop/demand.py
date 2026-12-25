@@ -9,7 +9,7 @@ import uuid
 from .brand import brand_order_key
 from .model_table import parse_model_table
 from .plan_scope import MODEL_PLAN_LABEL
-from .source_rules import normalize_generation, product_display_model
+from .source_rules import generation_display_model, normalize_generation, product_display_model
 from .store import TZ, ValidationError, catalog_name_key, horizon, month_range, stamp, text_field, validate_month
 
 
@@ -76,13 +76,22 @@ def _prepare(store, token, entries, current):
             raise ValidationError("要货计划导出标识无法识别，请在当前看板重新导出后核对。")
         baseline = json.loads(saved['payload'])
     end = horizon(current[:7], store.settings()["bridge_m6"])
-    names = {model_key(p["brand"], product_display_model(p)): p for p in store._catalog_items()}
+    names = {}
+    rules = store._published_order_rules()
+    if rules and "subjects" in rules:
+        for gen, info in rules["subjects"].items():
+            brand, model = info["brand"], generation_display_model(gen)
+            names.setdefault(model_key(brand, model), {"brand": brand, "model": model})
+    for p in store._catalog_items():
+        names[model_key(p["brand"], product_display_model(p))] = {
+            "brand": p["brand"], "model": product_display_model(p),
+        }
     prepared, new_models, seen = [], {}, set()
     for entry in entries:
         key = model_key(entry["brand"], entry["model"])
         matched = names.get(key)
         brand = matched["brand"] if matched else normalize_generation(entry["brand"])
-        model = product_display_model(matched) if matched else normalize_generation(entry["model"])
+        model = matched["model"] if matched else normalize_generation(entry["model"])
         for plan in entry["plans"]:
             month = validate_month(plan["month"])
             if month > end:

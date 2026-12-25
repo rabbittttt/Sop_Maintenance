@@ -1,9 +1,12 @@
 """Read the existing business ledgers as one chronological activity feed."""
 
 import json
+import re
 from collections import defaultdict
 from functools import lru_cache
 
+from .order_identity import aggregate_members, latest_subjects
+from .source_rules import normalize_generation, product_display_model
 from .store import ValidationError, receipt_status, version_name_key
 
 PAGE_SIZE = 50
@@ -118,7 +121,32 @@ def _event(row, catalog_at):
     return row["owner"], action, subject, row["month"], "；".join(changes), row["reason"]
 
 
-def _catalog_changes(before, after):
+def _catalog_label(product):
+    brand = str(product.get("brand") or "").strip()
+    model = product_display_model(product)
+    version = str(product.get("version") or "").strip()
+    if brand and model and version:
+        return f"{brand} {model} {version}"
+    return product.get("name") or product["id"]
+
+
+def _snapshot_generations(products):
+    generations = set()
+    for product in products.values():
+        for field in ("generation", "source_generation", "summary_generation"):
+            value = str(product.get(field) or "").strip()
+            if value:
+                generations.add(value)
+        if not product.get("source_backed"):
+            display_model = product_display_model(product)
+            if re.search(r"20\d{2}款", display_model):
+                name = f"{product.get('brand', '')} {display_model}".strip()
+                if name:
+                    generations.add(name)
+    return generations
+
+
+def _catalog_changes(before, after, owner=None):
     # Older refreshes could retain the missing ID and add its replacement alongside it.
     def by_name(products):
         names = defaultdict(list)
@@ -134,6 +162,15 @@ def _catalog_changes(before, after):
         if len(ids) == len(old) == 1 and ids[0] not in before:
             replacements[ids[0]] = old[0]
 
+    before_gens, latest_gens = set(), set()
+    if owner in ("来源刷新", "汇总规则"):
+        before_raw = _snapshot_generations(before)
+        all_gens = before_raw | _snapshot_generations(after)
+        before_gens = {normalize_generation(g) for g in before_raw}
+        subjects = {name: {"is_aggregate": bool(aggregate_members(name)) or "&" in name
+                           or name.endswith(("总计", "汇总", "合计"))} for name in all_gens}
+        latest_gens = {normalize_generation(name) for name in latest_subjects(subjects)}
+
     def business_fields(product):
         return (version_name_key(product), product.get("active", True), product.get("start_month") or "1900-01",
                 product.get("end_month"), product.get("plan_level") or "version", product.get("summary_generation"))
@@ -145,6 +182,14 @@ def _catalog_changes(before, after):
             continue
         prior = before.get(replacements.get(pid, pid))
         if prior is None:
+            if owner == "来源刷新" and product.get("source_backed") and product.get("subject_id"):
+                gen = normalize_generation(product.get("generation") or product.get("source_generation"))
+                if gen and gen not in before_gens and gen not in latest_gens:
+                    continue
+            elif owner == "汇总规则" and product.get("summary_generation"):
+                gen = normalize_generation(product["summary_generation"])
+                if gen and gen not in before_gens and gen not in latest_gens:
+                    continue
             added.append(product)
         elif business_fields(product) != business_fields(prior):
             changed.append(product)
@@ -152,12 +197,12 @@ def _catalog_changes(before, after):
     return added, changed, removed
 
 
-def _catalog_detail(before, after):
-    added, changed, removed = _catalog_changes(before, after)
+def _catalog_detail(before, after, owner=None):
+    added, changed, removed = _catalog_changes(before, after, owner=owner)
     parts = []
     for label, items in (("新增", added), ("变更", changed), ("移出", removed)):
         if items:
-            names = "、".join(p.get("name") or p["id"] for p in items[:3])
+            names = "、".join(_catalog_label(p) for p in items[:3])
             parts.append(f"{label} {len(items)} 项（{names}{'等' if len(items) > 3 else ''}）")
     return "；".join(parts)
 
@@ -166,8 +211,8 @@ def _refresh_catalog_details(store, snapshot):
     # Catalog snapshots are immutable. Compare each pair once, including hidden refreshes.
     details = store.catalog_operation_details
     prior = next(reversed(details), None)
-    for (entry,) in store.db.execute("SELECT id FROM catalog_versions WHERE id > ? ORDER BY id", (prior or 0,)):
-        details[entry] = _catalog_detail(snapshot(prior), snapshot(entry))
+    for entry, owner in store.db.execute("SELECT id, owner FROM catalog_versions WHERE id > ? ORDER BY id", (prior or 0,)):
+        details[entry] = _catalog_detail(snapshot(prior), snapshot(entry), owner=owner)
         prior = entry
 
 

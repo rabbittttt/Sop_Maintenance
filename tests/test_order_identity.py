@@ -187,3 +187,76 @@ class OrderIdentityTest(unittest.TestCase):
         self.assertIsNone(sheet_generation("问界交车锁单by月"))
         self.assertIsNone(sheet_generation("鸿蒙智行by月"))
         self.assertEqual(sheet_generation("尊界 V680&V800by周"), ("尊界 V680&V800", "week"))
+
+    def test_refresh_scopes_catalog_to_latest_years_and_supports_binding_old_year(self):
+        from sop.operations import list_operations
+
+        def publish_multi(r7_2026_versions, include_2027=False):
+            book = openpyxl.Workbook()
+            book.remove(book.active)
+            specs = [
+                ("智界 R7 2025款by月", 120, {"增程 Max": 40, "增程 Pro": 50, "增程 Ultra": 30}),
+                ("智界 R7 2026款by月", 200, r7_2026_versions),
+                ("问界 F2N 2025款by月", 80, {"Max": 80}),
+                ("问界 M9 2025款by月", 50, {"Max": 50}),
+                ("问界 M9 Ultimate 2025款by月", 30, {"Ultra": 30}),
+                ("问界 F2N 2026款by月", 150, {"Max": 150}),
+                ("问界 M9 2026款by月", 90, {"Max": 90}),
+                ("问界 M9 Ultimate 2026款by月", 60, {"Ultra": 60}),
+            ]
+            if include_2027:
+                specs.append(("智界 R7 2027款by月", 300, {"后驱 Pro": 300}))
+            for title, total, versions in specs:
+                sheet = book.create_sheet(title)
+                sheet.append(["指标", "统计类型", "分类", "26-10"])
+                sheet.append(["交车锁单", "数量", "数量", total])
+                for label, qty in versions.items():
+                    sheet.append(["版本", "数量", label, qty])
+            book.save(self.root / VERSION_METRICS[0]["source_file"])
+            book.close()
+            return refresh(self.root, self.path, as_of="2026-12-10", version_lock_basis="source_version_quantity")
+
+        publish_multi({"后驱 Max": 200})
+        store = self.transition_store()
+        catalog_ids = {r[0] for r in store.db.execute("SELECT id FROM product_catalog")}
+        for old_label in ("增程 Max", "增程 Pro", "增程 Ultra"):
+            self.assertNotIn(version_id("智界 R7 2025款", old_label), catalog_ids)
+        self.assertNotIn(subject_id("问界 F2N 2025款"), catalog_ids)
+        self.assertIn(version_id("智界 R7 2026款", "后驱 Max"), catalog_ids)
+        self.assertIn(subject_id("问界 F2N 2026款"), catalog_ids)
+
+        ops = list_operations(store, "catalog")["items"]
+        self.assertTrue(ops)
+        for item in ops:
+            self.assertNotIn("2025款", item["detail"])
+            self.assertIn("2026款", item["detail"])
+
+        # Re-running record_sales() must not record any spurious catalog version.
+        versions_count = store.db.execute("SELECT count(*) FROM catalog_versions").fetchone()[0]
+        store.record_sales()
+        self.assertEqual(store.db.execute("SELECT count(*) FROM catalog_versions").fetchone()[0], versions_count)
+
+        # lock_models still exposes outgoing 2025款 for manual selection.
+        state = store.state()
+        self.assertIn("R7 2025款", {m["model"] for m in state["lock_models"]})
+
+        # Single-step manual create + bind to a 2025款 source version works cleanly.
+        old_vid = version_id("智界 R7 2025款", "增程 Max")
+        created = store.save_products({"owner": "计划代表", "changes": [
+            {"brand": "智界", "model": "R7 2025款", "version": "增程 Max", "bind_source_id": old_vid}
+        ]})["items"][0]
+        self.assertIn("智界 R7 2025款", created["source_generations"])
+        self.assertEqual(store.source_aliases(), {old_vid: created["id"]})
+        bound_sales = [r for r in store.state()["sales"] if r["product_id"] == created["id"]]
+        self.assertEqual([r["value"] for r in bound_sales], [40])
+
+        # Genuine new version on 2026款 and launch of 2027款 are both synced and logged with model years.
+        publish_multi({"后驱 Max": 200, "四驱 Ultra": 50})
+        store.record_sales()
+        latest_op = list_operations(store, "catalog")["items"][0]
+        self.assertEqual(latest_op["detail"], "新增 1 项（智界 R7 2026款 四驱 Ultra）")
+
+        publish_multi({"后驱 Max": 200, "四驱 Ultra": 50}, include_2027=True)
+        store.record_sales()
+        latest_op = list_operations(store, "catalog")["items"][0]
+        self.assertEqual(latest_op["detail"], "新增 1 项（智界 R7 2027款 后驱 Pro）")
