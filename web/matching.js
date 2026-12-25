@@ -1,11 +1,18 @@
 /* Annual matching uses the same model scopes and Sunday cutoffs as the monthly detail. */
+const DEFAULT_MATCH_YEAR = '2027';
 let matchYear = '';
 let matchMetric = 'scores';
 
+function defaultMatchYear() {
+  const currentYear = state.current_month?.slice(0, 4) || '';
+  return currentYear > DEFAULT_MATCH_YEAR ? currentYear : DEFAULT_MATCH_YEAR;
+}
+
 function defaultReceiptMonth() {
+  const year = matchYear || defaultMatchYear();
   const last = shift(state.current_month,-1);
-  if (last.slice(0,4) === matchYear) return last;
-  return matchYear + (matchYear < last.slice(0,4) ? '-12' : '-01');
+  if (last.slice(0,4) === year) return last;
+  return year + (year < last.slice(0,4) ? '-12' : '-01');
 }
 
 function matchAnnualScore(row) {
@@ -252,7 +259,7 @@ async function readMatchingYear(scope, request) {
 
 async function matchingPage() {
   syncProductScope();
-  matchYear ||= state.current_month.slice(0,4);
+  matchYear ||= defaultMatchYear();
   const request = ++activeRequest;
   const host = $('#app');
   const tools = $('#page-tools');
