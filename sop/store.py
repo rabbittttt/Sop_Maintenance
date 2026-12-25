@@ -602,6 +602,14 @@ class SOPStore:
         month = self.clock().astimezone(TZ).strftime("%Y-%m")
         return model_years.planning_rules(self.db, month, catalog, rules)
 
+    def _projected_products(self):
+        """Catalog products as projected for reconciliation targets (display model, hierarchy)."""
+        try:
+            sales = self._catalog_sales(self._read_source_sales())
+        except (ValidationError, MergeRuleError, FileNotFoundError):
+            return self._catalog_items()
+        return [*sales["products"], *sales.get("generation_members", {}).get("products", [])]
+
     def _catalog_sales(self, data, include_excluded=False):
         rules = self._generation_rules()
         catalog = self._catalog_items()
@@ -993,6 +1001,7 @@ class SOPStore:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 before_catalog = self._catalog_items()
+                before_projected = self._projected_products()
                 self._check_model_groups(body, can_manage_models)
                 model_baseline = self._model_catalog_baseline(can_manage_models, body["changes"])
                 prepared, seen, conflicts = [], set(), []
@@ -1170,7 +1179,7 @@ class SOPStore:
                     from .reconcile_baseline import remap_renamed_targets
                     op_id = uuid.uuid4().hex
                     rename_models(self, before_catalog, after_catalog, owner, current, op_id)
-                    remap_renamed_targets(self.db, before_catalog, after_catalog, owner, current)
+                    remap_renamed_targets(self.db, before_projected, self._projected_products(), owner, current)
                     self._record_catalog(owner, reason, operation_id=op_id)
                 saved = [p for p in self._catalog_items() if p["id"] in saved_ids]
                 self.db.execute("COMMIT")
@@ -1357,6 +1366,7 @@ class SOPStore:
         """Merge explicit label edits by trusted product ID within the caller's transaction."""
         updated, seen, conflicts = set(), set(), []
         before_catalog = self._catalog_items()
+        before_projected = self._projected_products()
         aliases = self.source_aliases()
         allowed = {"id", "baseline", "brand", "model", "version"}
         for change in changes:
@@ -1422,7 +1432,7 @@ class SOPStore:
             from .reconcile_baseline import remap_renamed_targets
             op_id = uuid.uuid4().hex
             rename_models(self, before_catalog, after_catalog, "车型维护", current_stamp, op_id)
-            remap_renamed_targets(self.db, before_catalog, after_catalog, "车型维护", current_stamp)
+            remap_renamed_targets(self.db, before_projected, self._projected_products(), "车型维护", current_stamp)
         return updated
 
     def import_workbook_plans(self, body, *, before_commit=None, can_manage_models=True):

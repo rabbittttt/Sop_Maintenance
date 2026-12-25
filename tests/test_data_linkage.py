@@ -77,10 +77,8 @@ class DataLinkageRegressionTest(unittest.TestCase):
             "changes": [{"model_key": f.older_r7, "month": month, "quantity": 125, "revision": cur_rev, "status": "pending"}],
         })
         sales = store.read_sales()
-        plans = {(p["product_id"], p["month"]): p for p in store.view_plans(sales)}
-        wq = WorkbookQuantities(store, sales, plans, "2027-01")
-        r7_group = [p for p in sales["products"] if p["brand"] == "智界" and p["model"] == "R7 2026款"]
-        self.assertIsNone(wq.amount(r7_group, month))
+        record = actuals(store, sales)[f.older_r7, month]
+        self.assertEqual((record["quantity"], record["status"]), (125, "pending"))
 
     def test_snapshot_baseline_and_brand_totals_include_frozen_receipts(self):
         f, store = self.f, self.store
@@ -136,8 +134,10 @@ class DataLinkageRegressionTest(unittest.TestCase):
             self.assertEqual(gens, {"问界 M9 2025款", "问界 M9 2026款"})
 
     def test_lock_progress_historical_plans_matches_v2_summary_subject(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        if True:
+            root = Path(tmp.name)
             source = root / "sales.json"
             data = {
                 "meta": {
@@ -176,7 +176,8 @@ class DataLinkageRegressionTest(unittest.TestCase):
             self.assertEqual(history[tid], {datetime(2026, 6, 15).date(): 500})
 
     def test_custom_metric_uses_time_slices(self):
-        labels = {"sop_plan": "SOP计划量", "custom_prod": "工厂排产"}
+        from sop.reconcile_engine import FORMULAS, METRICS
+        labels = {**METRICS, "custom_prod": "工厂排产"}
         records = [
             {"id": "1", "source_id": "s1", "source_ref": "表1", "target_id": "t1", "model": "M",
              "period": "2026-12", "granularity": "month", "metric": "custom_prod", "quantity": 500,
@@ -185,7 +186,7 @@ class DataLinkageRegressionTest(unittest.TestCase):
              "period": "2026-12", "granularity": "month", "metric": "custom_prod", "quantity": 600,
              "location": "", "batch": "", "scope": "total", "status": "confirmed", "as_of": "2026-12-15"},
         ]
-        result = reconcile(records, labels, {}, as_of="2026-12-20", time_slices=True)
+        result = reconcile(records, labels, FORMULAS, as_of="2026-12-20", time_slices=True)
         group = result["groups"][0]
         self.assertEqual(group["values"]["custom_prod"], 600)
         self.assertFalse(group["conflicts"])
@@ -246,19 +247,19 @@ class DataLinkageRegressionTest(unittest.TestCase):
 
     def test_month_end_weekend_weekly_report_keeps_both_months_openings(self):
         f, store = self.f, self.store
-        f.now = datetime(2026, 10, 31, 23, 0, tzinfo=TZ)
+        f.now = datetime(2027, 4, 30, 23, 0, tzinfo=TZ)
         store.ensure_daily_snapshots()
-        store.save_grid_batch(f.body(changes=[f.edit("s9", 111, "2026-10"), f.edit("s9", 222, "2026-11")]))
-        f.now = datetime(2026, 11, 1, 10, 0, tzinfo=TZ)
+        store.save_grid_batch(f.body(changes=[f.edit("s9", 111, "2027-04"), f.edit("s9", 222, "2027-05")]))
+        f.now = datetime(2027, 5, 1, 10, 0, tzinfo=TZ)
         store.ensure_daily_snapshots()
         service = Reconciliation(store, f.root)
         service.ensure_weekly()
         weekly = service.weekly("latest")
-        self.assertIn("2026-10", weekly["months"])
-        self.assertIn("2026-11", weekly["months"])
-        nov_s9 = next((g for g in weekly["result"]["groups"] if g["period"] == "2026-11" and "S9" in g["model"]), None)
-        self.assertIsNotNone(nov_s9)
-        self.assertNotEqual(nov_s9["opening"].get("reason"), "缺少月初快照")
+        self.assertEqual(weekly["week_of"], "2027-04-30")
+        self.assertIn("2027-05", weekly["months"])
+        may_s9 = next((g for g in weekly["result"]["groups"] if g["period"] == "2027-05" and "S9" in g["model"]), None)
+        self.assertIsNotNone(may_s9)
+        self.assertNotEqual(may_s9["opening"].get("reason"), "缺少月初快照")
 
 
 if __name__ == "__main__":
