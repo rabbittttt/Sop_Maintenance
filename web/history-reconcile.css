@@ -165,7 +165,7 @@ dialog:has(#snapshot-comparison) { width: min(900px, calc(100vw - 32px)); }
 .adjustment-filters .field:first-child { flex: none; }
 #adjustment-month { font-weight: 600; font-variant-numeric: tabular-nums; }
 .adjustment-grid {
-  --model-col: 182px; --metric-col: 80px; --meeting-col: 94px; --receipt-col: 108px; --month-band: 34px;
+  --model-col: 182px; --metric-col: 80px; --meeting-col: 112px; --receipt-col: 108px; --month-band: 34px;
   isolation: isolate; max-height: max(320px, calc(100dvh - 226px));
   scroll-padding: 86px 0 0 calc(var(--model-col) + var(--metric-col));
 }
@@ -217,6 +217,13 @@ dialog:has(#snapshot-comparison) { width: min(900px, calc(100vw - 32px)); }
 .adjustment-better { color: var(--teal); }
 .adjustment-worse { color: var(--red); }
 .adjustment-note, .adjustment-counts { color: var(--muted); font-size: var(--type-note); }
+.adjustment-brand-group + .adjustment-brand-group { border-top: 1px solid var(--border-strong); }
+.adjustment-brand-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  padding: 8px 14px; background: var(--surface-soft); border-bottom: 1px solid var(--border);
+}
+.adjustment-brand-head h3 { margin: 0; font-size: var(--type-body); font-weight: 600; color: var(--text); }
+.adjustment-brand-group .adjustment-grid { max-height: max(260px, min(56dvh, calc(100dvh - 260px))); }
 
 .adjustment-scroll { max-height: 68dvh; }
 .adjustment-scroll .detail-table { border-collapse: separate; border-spacing: 0; }
@@ -235,6 +242,7 @@ dialog:has(.adjustment-detail) { width: min(1140px, calc(100vw - 24px)); }
 .adjustment-issues { margin: 0; font-size: var(--type-table); padding: 12px 0; color: var(--amber); }
 @media (max-width: 760px) {
   .adjustment-report .panel-head { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); padding: 8px; }
+  .adjustment-brand-head { padding: 8px 10px; }
   .adjustment-filters { display: contents; }
   .adjustment-filters select { flex: 1; width: 0; max-width: none; padding-inline: 6px; }
   .adjustment-actions { justify-content: flex-end; gap: 8px; white-space: nowrap; }

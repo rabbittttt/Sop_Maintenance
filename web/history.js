@@ -182,12 +182,13 @@ function adjustmentSeriesDetail(row){
     ${adjustmentStepTable(row.steps,row.receipt)}
     ${excluded.length?`<h4 class="adjustment-issues">异常与缺失记录（${excluded.length}）</h4>${adjustmentStepTable(excluded,null,true)}`:''}`;
 }
-function adjustmentMeetings(rows){
+function adjustmentMeetings(rows,brand=''){
   const columns=new Map();
   const index=rows.map(row=>{
     const cells=new Map();
     for(const step of row.steps){
       if(!step.level)continue; // A pre-meeting snapshot is specific to this series.
+      if(brand&&step.brand&&step.brand!==brand)continue;
       const key=JSON.stringify([step.day,step.period,step.level,step.meeting_no,step.brand||'']);
       columns.set(key,step);
       cells.set(key,step);
@@ -197,9 +198,9 @@ function adjustmentMeetings(rows){
   const ordered=[...columns].sort(([,a],[,b])=>a.day.localeCompare(b.day)||b.level-a.level||a.meeting_no-b.meeting_no||compareBrands(a.brand||'',b.brand||''));
   return {ordered,index};
 }
-function adjustmentMatrix(rows){
+function adjustmentMatrix(rows,brand='',rowIndices=null,meetingsData=null){
   if(!rows.length)return '<div class="empty-state compact">暂无符合条件的车型记录</div>';
-  const {ordered,index}=adjustmentMeetings(rows);
+  const {ordered,index}=meetingsData||adjustmentMeetings(rows,brand);
   const months=new Map();
   const starts=new Set();
   const meetings=ordered.map(([key,step])=>{
@@ -213,11 +214,12 @@ function adjustmentMatrix(rows){
   const metrics=[['plan','计划量',fmt],['delta','调整量',adjustmentSigned],['gain','净改善',adjustmentResult]];
   const missing='<span class="adjustment-missing">—</span>';
   const body=rows.map((row,i)=>{
+    const rowIndex=rowIndices?rowIndices[i]:i;
     const name=committeeModelName(row.model_key);
     const issue=row.issues.length?`<small class="adjustment-alert">异常 ${row.issues.length}</small>`:'';
     const scope=row.scope==='summary'?'<small>汇总代际</small>':'';
     const model=`<th scope="rowgroup" rowspan="3" class="adjustment-model">
-      <button type="button" data-adjustment-row="${i}" aria-haspopup="dialog">${esc(name)}${scope}${issue}</button></th>`;
+      <button type="button" data-adjustment-row="${rowIndex}" aria-haspopup="dialog">${esc(name)}${scope}${issue}</button></th>`;
     const receipt=`<td rowspan="3" class="adjustment-receipt" title="${esc(row.status)}">${row.receipt==null?missing:fmt(row.receipt)}</td>`;
     const lines=metrics.map(([field,title,format],line)=>{
       const cells=ordered.map(([key])=>{
@@ -230,7 +232,7 @@ function adjustmentMatrix(rows){
     return `<tbody>${lines}</tbody>`;
   }).join('');
   const span=ordered.length?2:1;
-  return `<div class="table-scroll adjustment-grid" tabindex="0" aria-label="车型计委对比">
+  return `<div class="table-scroll adjustment-grid" tabindex="0" aria-label="${esc(brand?`${brand}车型计委对比`:'车型计委对比')}">
     <table class="adjustment-matrix" style="--meetings:${ordered.length}">
       <colgroup><col class="adjustment-model"><col class="adjustment-metric"></colgroup>
       ${[...months.values()].map(n=>`<colgroup span="${n}"></colgroup>`).join('')}
@@ -240,6 +242,31 @@ function adjustmentMatrix(rows){
         <th rowspan="${span}" scope="col" class="adjustment-receipt">实际入库</th></tr>
         ${meetings?`<tr>${meetings}</tr>`:''}</thead>${body}
     </table></div>`;
+}
+function adjustmentBrandSections(rows,brandOf){
+  if(!rows.length)return '<div class="empty-state compact">暂无符合条件的车型记录</div>';
+  const groups=[];
+  const byBrand=new Map();
+  rows.forEach((row,index)=>{
+    const brand=brandOf(row);
+    let group=byBrand.get(brand);
+    if(!group){
+      group={brand,rows:[],indices:[]};
+      byBrand.set(brand,group);
+      groups.push(group);
+    }
+    group.rows.push(row);
+    group.indices.push(index);
+  });
+  if(groups.length===1)return adjustmentMatrix(groups[0].rows,groups[0].brand,groups[0].indices);
+  return groups.map(({brand,rows:groupRows,indices})=>{
+    const meetingsData=adjustmentMeetings(groupRows,brand);
+    const count=meetingsData.ordered.length;
+    return `<section class="adjustment-brand-group" data-adjustment-brand="${esc(brand)}">
+      <div class="adjustment-brand-head"><h3>${esc(brand)}</h3><span class="adjustment-note">${fmt(groupRows.length)} 个车型 · ${count?`${fmt(count)} 场计委`:'暂无可排序计委'}</span></div>
+      ${adjustmentMatrix(groupRows,brand,indices,meetingsData)}
+    </section>`;
+  }).join('');
 }
 function renderAdjustments(host,{series,summary},view){
   const months=[...new Set(series.map(row=>row.month))].sort().reverse();
@@ -261,11 +288,11 @@ function renderAdjustments(host,{series,summary},view){
   const results=$('#adjustment-series',host);
   const monthSelect=$('#adjustment-month',host),brandSelect=$('#adjustment-brand',host),modelSelect=$('#adjustment-model',host);
   const names=new Map(series.map(row=>[row.model_key,committeeModelName(row.model_key)]));
-  const brandOf=row=>names.get(row.model_key).split(' · ')[0];
+  const brandOf=row=>committeeModelInfo(row.model_key).brand;
   let current=[],filtered=[];
   const showSeries=()=>{
     filtered=current.filter(row=>(!view.brand||brandOf(row)===view.brand)&&(!view.model||row.model_key===view.model));
-    results.innerHTML=adjustmentMatrix(filtered);
+    results.innerHTML=adjustmentBrandSections(filtered,brandOf);
   };
   const showBrand=()=>{
     const models=[...new Set(current.filter(row=>!view.brand||brandOf(row)===view.brand).map(row=>row.model_key))];
