@@ -94,7 +94,6 @@ def delete_model(store, group, owner, *, operation_id):
     store._order_rules_cache = None
     store._sales_cache = None
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reconcile_records'").fetchone():
-        from hashlib import sha256
         from .reconcile_baseline import _target_id_for_products
         surviving_ids = {p["id"] for p in catalog.values()}
         deleted_targets = set(all_ids)

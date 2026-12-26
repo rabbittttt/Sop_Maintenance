@@ -79,6 +79,10 @@ class DataLinkageRegressionTest(unittest.TestCase):
         sales = store.read_sales()
         record = actuals(store, sales)[f.older_r7, month]
         self.assertEqual((record["quantity"], record["status"]), (125, "pending"))
+        plans = {(p["product_id"], p["month"]): p for p in store.view_plans(sales)}
+        wq = WorkbookQuantities(store, sales, plans, "2027-01")
+        r7_group = [p for p in sales["products"] if p["brand"] == "智界" and p["model"] == "R7 2026款"]
+        self.assertIsNone(wq.amount(r7_group, month))
 
     def test_snapshot_baseline_and_brand_totals_include_frozen_receipts(self):
         f, store = self.f, self.store
@@ -196,6 +200,7 @@ class DataLinkageRegressionTest(unittest.TestCase):
         key_old = demand.model_key("享界", "S9 2026款")
         store.db.execute("INSERT INTO demand_plans VALUES (?,?,?,?,?,?,?,?)",
                          (key_old, "享界", "S9 2026款", f.target, 180, 1, "导入人", "2026-11-09 12:00:00"))
+        f.now = datetime(2026, 11, 9, 12, 5, tzinfo=TZ)
         did = f.dated("2026-11-09", [], scope="models", models=[f.s9], end_month=f.target)["committee"]["id"]
         service = Reconciliation(store, f.root)
         service.detail("workspace")
@@ -230,7 +235,12 @@ class DataLinkageRegressionTest(unittest.TestCase):
             "changes": [{"index": 0, "sop": 99}],
         }, "管理员", admin=True)
         self.assertEqual(res["identity_skipped"], 0)
-        self.assertEqual(f.saved_plan("s9"), 99)
+        self.assertEqual(res["live_count"], 1)
+        sales = store.read_sales()
+        s9_total_ids = {p["id"] for p in sales["products"]
+                        if p["brand"] == "享界" and p["model"] == "S9 Pro 2026款" and p.get("plan_level") == "model"}
+        total_plan = [p["sop"] for p in store.view_plans(sales) if p["product_id"] in s9_total_ids and p["month"] == f.target]
+        self.assertEqual(total_plan, [99])
 
     def test_observation_history_invalidates_on_weekly_overwrite(self):
         f, store = self.f, self.store

@@ -61,6 +61,9 @@ class WorkbookQuantities:
     def _is_receipt_override(row):
         return row.get("actual_receipt") is not None or row.get("reason") == "按实际入库量修正"
 
+    def _has_superseded_receipt(self, products, month):
+        return any(self._is_receipt_override(self.plans.get((p["id"], month), {})) for p in products)
+
     def amount(self, products, month, *, detail=False):
         product = products[0]
         row = self.plans.get((product["id"], month), {})
@@ -68,7 +71,7 @@ class WorkbookQuantities:
             if month < self.current and self._pending(products, month, detail=detail):
                 if detail:
                     return None if self._is_receipt_override(row) else row.get("sop")
-                if self._is_receipt_override(row):
+                if self._has_superseded_receipt(products, month):
                     return None
             return row.get("sop") if detail else plan_total(products, month, self.plans)
         actual = self.receipt(products, month, detail=detail)
@@ -79,6 +82,8 @@ class WorkbookQuantities:
                 return None
             return row.get("sop")
         pending = self._pending(products, month, detail=False)
+        if pending and self._has_superseded_receipt(products, month):
+            return None
         known = []
         if not self.complete(products):
             products = [p for p in products if not is_model_plan(p)]

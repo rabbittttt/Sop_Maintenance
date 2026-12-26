@@ -348,8 +348,9 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
             peers = groups.get(target_key,[])
             if value is None or not is_model_plan(p) or not any(x.get("active",True) for x in peers):
                 continue
-            labels = {"brand":p["brand"],"model":p["model"],"version":MODEL_PLAN_LABEL,
-                      "plan_level":"model","lifecycle_set":True}
+            target_peer = next((x for x in peers if x.get("active", True)), peers[0])
+            labels = {"brand": target_peer["brand"], "model": target_peer["model"], "version": MODEL_PLAN_LABEL,
+                      "plan_level": "model", "lifecycle_set": True}
             db.execute("""INSERT INTO product_catalog
                 (id,source_json,overrides_json,active,source_present,revision,created_at,updated_at,start_month)
                 VALUES (?,'{}',?,1,0,1,?,?,?)""", (pid,_json(labels),now,now,now[:7]))
