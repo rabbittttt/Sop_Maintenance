@@ -224,6 +224,7 @@ function importPlans() {
       const result=await submitPlanImport(prepared,choice,confirmationToken,receiptToken,skipHistory);
       if(active())closeDialog();
       const message=result.skipped_months?.length?`已跳过历史月份，已导入 ${result.imported} 项当月及以后计划`:result.imported||result.created||result.catalog_updated?`已导入 ${result.imported||0} 项计划${result.created?`，新增 ${result.created} 行`:''}${result.catalog_updated?`，更新 ${result.catalog_updated} 个版本`:''}`:'计划已核对，没有需要导入的新修改';
+      gridDraft=null;
       try{await load();toast(result.warning?`${message}；${result.warning}`:message,!!result.warning);}catch{toast(`${message}；页面刷新失败，请点击刷新查看${result.warning?`。${result.warning}`:''}`,true);}
     }catch(err){
       if($('#import-plan-form')!==form){toast(err.message,true);return;}

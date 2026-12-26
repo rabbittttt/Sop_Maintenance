@@ -7,7 +7,7 @@ from functools import lru_cache
 
 from . import correction_ledger
 from .order_identity import YEAR
-from .plan_scope import effective_products, plan_total
+from .plan_scope import effective_products, is_model_plan, plan_total
 from .store import ConflictError, TZ, ValidationError, month_add, month_range, stamp, text_field, validate_month
 
 
@@ -439,7 +439,7 @@ def state(store, current_period, base_revision, months, catalog):
     # Meetings can skip months and cover only part of a plan. Rank the applicable
     # decisions independently, including explicit blanks as replacements.
     rows = store.db.execute("""
-        SELECT period, level, meeting_no, scope, brands, model_keys, model_key, brand, model, month, sop FROM (
+        SELECT id, period, level, meeting_no, scope, brands, model_keys, model_key, brand, model, month, sop FROM (
           SELECT d.period, d.level, d.meeting_no, d.scope, d.brands, d.model_keys,
             d.recorded_at, d.id, t.effective_day,
             a.model_key, a.brand, a.model, a.month, a.sop,
@@ -486,6 +486,7 @@ def state(store, current_period, base_revision, months, catalog):
             if mapping:
                 aliases[batch] = mapping
     unique = {}
+    winners = defaultdict(list)
     for row in latest:
         batch = batch_key(row["period"], row["level"], row["meeting_no"],
                           decision_brand(row["level"], row["scope"], row["brands"], row["model_keys"]))
@@ -496,6 +497,26 @@ def state(store, current_period, base_revision, months, catalog):
             if key != row["model_key"]:
                 item["current_model_key"] = key
             unique[cell] = item
+            if item["sop"] is not None:
+                winners[row["id"]].append((row["model_key"], key, row["month"], item))
+    # Use the very same winning decision for versions. A model-only decision
+    # must not be filled in from an older meeting or today's version mix.
+    for did, raw in store.db.execute("""
+            SELECT d.id,COALESCE(r.payload,d.payload) FROM committee_decisions d
+            LEFT JOIN revised_decisions r ON r.decision_id=d.id
+            WHERE d.id IN (SELECT value FROM json_each(?))""", (json.dumps(list(winners)),)):
+        payload = json.loads(raw)
+        groups = _model_groups(payload)
+        plans = {(p["product_id"], p["month"]): p for p in payload.get("plans", [])}
+        for old, key, month, item in winners[did]:
+            versions = {}
+            for product in effective_products(groups.get(old, []), month, plans):
+                pid = product["id"]
+                value = plans.get((pid, month), {}).get("sop")
+                if value is not None and not is_model_plan(product) and catalog_by_id.get(pid) == key:
+                    versions[pid] = value
+            if versions:
+                item["versions"] = versions
     amounts = [unique[cell] for cell in sorted(unique)]
     batch_aliases = {batch_key_str(*batch): mapping for batch, mapping in aliases.items()}
     return {"current_period": current_period, "model_aliases": batch_aliases,

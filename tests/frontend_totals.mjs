@@ -157,8 +157,8 @@ assert.doesNotMatch(closed,/data-edit="a" data-month="2028-02"/);
 assert.match(closed,/closed-month[^]*?未开放/);
 
 // The default page uses M+6; edits and export follow that exact visible period.
-const app={innerHTML:''}, tools={innerHTML:''};
-context.document={querySelector:s=>s==='#app'?app:s==='#page-tools'?tools:null};
+const app={innerHTML:''}, tools={innerHTML:''}, periodControl={innerHTML:''};
+context.document={querySelector:s=>s==='#app'?app:s==='#page-tools'?tools:s==='#plan-period'?periodControl:null};
 vm.runInContext(`
   showWenjie=true;state.products.forEach(p=>p.brand='问界');state.meta={};
   state.months=Array.from({length:22},(_,i)=>shift('2026-03',i));
@@ -204,7 +204,7 @@ rendered=app.innerHTML;
 const headers=[...rendered.match(/<thead>[^]*?<\/thead>/)[0].matchAll(/<th\b[^]*?<\/th>/g)];
 assert.equal(headers.length,15);
 assert.doesNotMatch(rendered,/<h1>|annual-heading/);
-assert.match(tools.innerHTML,/value="2028" selected>2028年/);
+assert.match(periodControl.innerHTML,/value="2028" selected>2028全年/);
 assert.match(rendered,/2028总计/);
 assert.doesNotMatch(rendered,/class="stats"|历史锁单参考|品牌维护进度/);
 assert.equal(get('target'),'2028-01');
@@ -371,4 +371,42 @@ await vm.runInContext("saveCatalog([{brand:'A',model:'New',version:'Max'}],'test
 assert.equal(get('saves'),1);
 assert.equal(get('closedAfterSave'),1);
 assert.match(get('saveMessages[0]'),/目录已保存.*无需重复提交/);
+// Verify the 6 SOP-plan control & display behaviors.
+const controlsApp={innerHTML:''},controlsTools={innerHTML:''},controlsPeriod={innerHTML:''},controlsPrimary={innerHTML:''},controlsOptions={innerHTML:''};
+const controlsContext=vm.createContext({
+  localStorage:{getItem:()=>null,setItem:()=>{}},
+  document:{querySelectorAll:()=>[],querySelector:s=>({'#app':controlsApp,'#page-tools':controlsTools,'#plan-period':controlsPeriod,'#primary-actions':controlsPrimary,'#plan-options':controlsOptions})[s]||null},
+});
+vm.runInContext(source.split("document.addEventListener('click'")[0],controlsContext);
+vm.runInContext(`
+  state={current_month:'2026-10',plan_end:'2027-12',plans:[{product_id:'a',month:'2026-10',sop:100},{product_id:'b',month:'2026-10',sop:50}],
+    history_months:['2026-09'],meta:{quality:[]},sales:[],model_sales:[],
+    products:[
+      {id:'a',brand:'智界',model:'R7 2026款',version:'Pro',generation:'智界 R7 2026款',active:true},
+      {id:'b',brand:'智界',model:'R7 2026款',version:'Max',generation:'智界 R7 2026款',active:true}
+    ],
+    committee:{current_period:'2026-09',base_revision:'1',plan_months:['2026-10'],amounts:[
+      {level:1,model_key:'智界|R7 2026款',brand:'智界',model:'R7 2026款',month:'2026-10',sop:150,versions:{a:100,b:50}},
+      {level:2,model_key:'智界|R7 2026款',brand:'智界',model:'R7 2026款',month:'2026-10',sop:160,versions:{a:110,b:50}}
+    ]}
+  };
+  range='rolling';planYear='';brand='';model='';query='';gridDraft=null;
+  rowExpansion.set('智界|R7 2026款',true);
+  brandCommitteeLevels=[true,false,false];
+  showCommitteeLevels=[false,true,false];
+  indexData();planning();
+`,controlsContext);
+assert.doesNotMatch(controlsPrimary.innerHTML,/data-action="import-plan"|data-action="plan-template"/);
+assert.doesNotMatch(controlsTools.innerHTML,/data-action="import-plan"|data-action="plan-template"/);
+assert.match(controlsPeriod.innerHTML,/id="range-filter"[^]*?value="rolling"[^>]*>M\+6[^]*?value="2026"\s*>2026全年[^]*?value="2027"\s*>2027全年/);
+assert.doesNotMatch(controlsTools.innerHTML,/id="range-filter"|id="year-filter"/);
+assert.match(controlsApp.innerHTML,/data-committee-level="1" data-committee-brand="智界"/);
+assert.doesNotMatch(controlsApp.innerHTML,/data-committee-level="2" data-committee-brand="智界"/);
+assert.doesNotMatch(controlsApp.innerHTML,/data-committee-level="1" data-committee-model="智界\|R7 2026款"/);
+assert.match(controlsApp.innerHTML,/data-committee-level="2" data-committee-model="智界\|R7 2026款"/);
+assert.match(controlsApp.innerHTML,/data-committee-level="2" data-committee-version="a"[^]*?110/);
+assert.match(controlsApp.innerHTML,/data-committee-level="2" data-committee-version="b"[^]*?50/);
+vm.runInContext(`gridDraft={rows:new Map(),modelRows:new Map(),owner:'测试',reason:'维护',mode:'detail',signature:'',saving:false,uncertain:false,request:null,error:'',historicalReceiptCorrection:false,committee:null};planning();`,controlsContext);
+assert.match(controlsPrimary.innerHTML,/data-action="plan-template"[^]*?模板/);
+assert.match(controlsPrimary.innerHTML,/data-action="import-plan"[^]*?导入/);
 console.log('PASS: dynamic catalog, product lifetimes, model locks, annual/rolling totals, aliases, export, and row alignment.');

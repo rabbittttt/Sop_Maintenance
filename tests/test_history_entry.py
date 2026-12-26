@@ -101,6 +101,35 @@ class HistoricalEntriesTest(unittest.TestCase):
         self.assertEqual(row["steps"][1]["basis"], "含补录")
         self.assertEqual(list_operations(self.store,"committee")["items"][0]["action"], "补录计委决策")
 
+    def test_committee_versions_come_only_from_the_winning_material(self):
+        self.store.save_grid_batch(self.f.confirm(level=3, scope="brands", brands=["智界"]))
+        def item():
+            return next(row for row in self.store.state()["committee"]["amounts"]
+                        if row["model_key"] == self.model and row["month"] == self.f.target)
+        self.assertEqual(item()["versions"], {"r7-max":20, "r7-pro":80})
+        self.submit(self.body(committee=dict(period="2026-11", meeting_date="2026-11-09", meeting_no=2,
+                                             level=3, scope="brands", brands=["智界"]),
+                              changes=[dict(model_key=self.model, month=self.f.target, quantity=0)]))
+        self.assertEqual(item()["sop"], 0)
+        self.assertNotIn("versions", item())
+
+    def test_older_brand_supplement_and_correction_do_not_publish_over_newer_plan(self):
+        self.f.now = self.f.now.replace(day=26)
+        before = self.store.state()["plans"]
+        def enter(day, number, value, **edit):
+            return self.submit(self.body(
+                committee=dict(period="2026-11", meeting_date=day, meeting_no=number,
+                               level=3, scope="brands", brands=["智界"]),
+                changes=[dict(model_key=self.model, month=self.f.target, quantity=value, **edit)],
+                reason="核对原件"))
+        enter("2026-11-20", 2, 155)
+        earlier = enter("2026-11-12", 1, 120)["decision_id"]
+        self.assertEqual(self.f.amounts()[3, self.model, self.f.target], 155)
+        enter("2026-11-12", 1, 130, previous=120, decision_id=earlier)
+        self.assertEqual(self.store.get_committee_decision(earlier)["amounts"][0]["sop"], 130)
+        self.assertEqual(self.f.amounts()[3, self.model, self.f.target], 155)
+        self.assertEqual(self.store.state()["plans"], before)
+
     def test_sparse_committee_import_only_fills_explicit_cells(self):
         changes = [dict(model_key=self.model, month="2026-10", quantity=0),
                    dict(model_key=self.f.parent_model, month="2026-12", quantity=220)]

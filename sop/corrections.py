@@ -296,10 +296,10 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
     confirmed = db.execute("""SELECT a.model_key,a.month,MIN(t.effective_day)
         FROM valid_committee_amounts a JOIN committee_dates t ON t.id=a.decision_id
         JOIN committee_decisions d ON d.id=t.id WHERE a.month BETWEEN ? AND ?
-        AND d.id!=? AND COALESCE(d.operation_id,'') NOT LIKE 'history:%'
+        AND d.id!=? AND (COALESCE(d.operation_id,'') NOT LIKE 'history:%' OR ? LIKE 'history:%')
         AND NOT EXISTS (SELECT 1 FROM committee_backfills WHERE decision_id=d.id)
         AND (t.effective_day>? OR (t.effective_day=? AND d.recorded_at>?))
-        GROUP BY a.model_key,a.month""", (min(months),max(months),did or 0,day,day,current[1]))
+        GROUP BY a.model_key,a.month""", (min(months),max(months),did or 0,source,day,day,current[1]))
     for key,month,later in confirmed:
         for p in groups.get(key,()):
             pair = p["id"],month
@@ -371,7 +371,7 @@ def _apply_inputs(store, source, origin, day, did, changes, groups, products, vo
     return len(saved), identity_skipped
 
 
-def _apply(store, data, selected, action, actor, reason):
+def _apply(store, data, selected, action, actor, reason, *, from_entry=False):
     """Write one revision inside the caller's transaction."""
     preview_data,source,origin,did,frozen,amounts,inputs,groups,products = data
     void = action=="void"
@@ -386,12 +386,17 @@ def _apply(store, data, selected, action, actor, reason):
         (source,decision_id,owner,reason,recorded_at,action,changes,payload,amounts)
         VALUES (?,?,?,?,?,?,?,?,?)""",(source,did,actor,reason,now,action,_json(selected),
         _json(frozen) if did else None,_json(list(amounts.values())) if did else None)).lastrowid
+    # Matching supplements freeze committee amounts only. Editing one here must
+    # not create a live model override that the original entry never wrote.
+    if from_entry and source.startswith("history:") and not store.db.execute(
+            "SELECT 1 FROM corrected_inputs WHERE source=? LIMIT 1", (source,)).fetchone():
+        return {"ok":True,"count":len(selected),"live_count":0,"correction_id":cid,"identity_skipped":0}
     live, skipped = _apply_inputs(store,source,origin,preview_data["day"],did,changes,groups,products,
                                   void,actor,now,cid,reason,selected,frozen=frozen)
     return {"ok":True,"count":len(selected),"live_count":live,"correction_id":cid,"identity_skipped":skipped}
 
 
-def edit_committee_cells(store, decision_id, edits, actor, admin, reason, *, void=False):
+def edit_committee_cells(store, decision_id, edits, actor, admin, reason, *, void=False, from_entry=False):
     """Resolve frozen model/month pairs after the entry batch has checked its revision."""
     data = _load(store, "committee", decision_id, actor, admin)
     preview_data = data[0]
@@ -405,7 +410,7 @@ def edit_committee_cells(store, decision_id, edits, actor, admin, reason, *, voi
             selected.append({**cell, "after": None if void else quantity(value, False)})
     if not selected or len(selected) != len(edits):
         raise ValidationError("未找到需更正的原计委车型和月份。")
-    return _apply(store, data, selected, "void" if void else "edit", actor, reason)
+    return _apply(store, data, selected, "void" if void else "edit", actor, reason, from_entry=from_entry)
 
 
 def _save_batch(store, body, actor, admin, reason):

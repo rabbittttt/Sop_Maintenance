@@ -711,7 +711,7 @@ async function checkModuleControls(page) {
   const model=scope.locator('#scope-model-search');
   const capture=async (name,selector)=>{
     const tools=header.locator('#page-tools');
-    await tools.locator(selector).first().waitFor();
+    await header.locator(selector).first().waitFor();
     assert.equal(await page.locator('#app '+selector).count(),0);
     const gap=await page.evaluate(()=>{
       const content=document.querySelector('#app > :not(.visually-hidden)');
@@ -720,13 +720,18 @@ async function checkModuleControls(page) {
     assert.ok(gap>=0 && gap<=18,name+' starts directly below the navigation');
     await page.screenshot({path:path.join(out,'controls-'+name+'.png')});
     await page.setViewportSize({width:375,height:812});
+    if(name==='planning'){
+      assert.ok(await header.locator('#plan-period #range-filter').isVisible());
+      await header.locator(selector).selectOption('2026');
+      await header.locator(selector).selectOption('rolling');
+    }
     await header.locator('#tools-btn').click();
-    await tools.locator(selector).first().waitFor();
+    await header.locator(selector).first().waitFor();
     assert.ok(await tools.evaluate(el=>el.scrollWidth<=el.clientWidth),name+' controls fit the popover');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' should fit a phone viewport');
-    if(name==='planning'||name==='option'){
+    if(name==='option'){
       await tools.locator(selector).selectOption('annual');
-      await tools.locator(name==='planning'?'#year-filter':'#option-year').waitFor();
+      await tools.locator('#option-year').waitFor();
       await tools.locator(selector).selectOption('rolling');
     }
     await page.keyboard.press('Escape');
@@ -1906,7 +1911,13 @@ async function main() {
     await page.locator('[data-action="bulk-plan"]').waitFor();
     assert.equal(await page.locator('[data-action="bulk-plan"]').count(),1,'Direct webpage maintenance has one clear entry');
     assert.equal(await page.locator('[data-action="bulk-plan"]').innerText(),'维护');
-    assert.equal(await page.locator('[data-action="import-plan"]').innerText(),'导入');
+    assert.equal(await page.locator('[data-action="import-plan"]').count(),0);
+    await page.locator('[data-action="bulk-plan"]').click();
+    assert.ok(await page.locator('[data-action="plan-template"]').isVisible());
+    await page.locator('[data-action="import-plan"]').click();
+    await page.locator('#import-plan-file').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('[data-action="grid-cancel"]').click();
     assert.equal(await page.locator('[data-action="export-plan"]').innerText(),'导出');
     assert.equal(await page.locator('[data-action="bulk-plan"]').isEnabled(),true);
     assert.ok(await page.locator('[data-action="bulk-plan"]').evaluate(el=>el.classList.contains('primary')));

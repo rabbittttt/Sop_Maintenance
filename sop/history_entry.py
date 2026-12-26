@@ -108,7 +108,7 @@ def _decision(store, body, sales, owner, now, request_id, admin):
             raise ValidationError("请填写更正原因。")
         skipped = 0
         for did, batch in grouped.items():
-            correction = corrections.edit_committee_cells(store, did, batch, owner, admin, reason)
+            correction = corrections.edit_committee_cells(store, did, batch, owner, admin, reason, from_entry=True)
             skipped += correction["identity_skipped"]
         saved.update(corrected_count=len(edits), identity_skipped=skipped)
     if plans:

@@ -500,7 +500,9 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 }
 #page-tools:not([popover]), #primary-actions,
 .header-actions:has(#page-tools:not([popover]):not(:empty)) .scope-filters { flex: none; width: max-content; }
-#page-tools:empty, #primary-actions:empty { display: none; }
+#plan-period { flex: none; }
+#range-filter { min-width: 104px; }
+#plan-period:empty, #page-tools:empty, #primary-actions:empty { display: none; }
 .header-actions .button.small:where(:not(.lock-toggle, .text-action)) {
   min-height: var(--control-height); padding-inline: 12px; gap: 8px; font-size: var(--type-body);
 }
@@ -566,8 +568,10 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 #plan-options .display-toggles {
   margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--border); gap: 8px;
 }
+.committee-section-label { font-size: var(--type-note); color: var(--muted); }
 .committee-toggles, .plan-toggle-group { display: flex; align-items: center; width: 100%; }
-.view-field > label, .committee-toggle-label, .toggle-label { flex: 0 0 4em; font-size: inherit; font-weight: 500; }
+.view-field > label, .toggle-label { flex: 0 0 4em; font-size: inherit; font-weight: 500; }
+.committee-toggle-label { flex: 0 0 4.6em; font-size: inherit; font-weight: 500; white-space: nowrap; }
 .committee-toggle-label, .toggle-label { margin-inline-end: 6px; }
 .button.lock-toggle { flex: 1 1 0; gap: 5px; padding: 4px; border: 0; background: transparent; font-weight: 500; }
 .lock-toggle:hover { background: var(--blue-soft); color: var(--primary-hover); }
@@ -818,6 +822,14 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .plan-table tbody tr.total-row > .annual-total { background: #f7f0da; }
 .annual-sheet .plan-table tbody .annual-total strong { font-size: inherit; font-weight: 700; }
 .annual-sheet .plan-table .annual-total small { display: block; color: #596473; font-size: var(--type-note); font-weight: 400; line-height: 1.15; margin-top: 1px; }
+
+.plan-card:not(.option-sheet) .plan-table tbody tr.group-row > :is(td, th) { background: #fff5d6; }
+.plan-card:not(.option-sheet) .plan-table tbody tr.group-row > td.past-month,
+.plan-card:not(.option-sheet) .plan-table tbody tr.group-row > td.closed-month.past-month { background: #f6eed6; }
+.plan-card:not(.option-sheet) .plan-table tbody tr.group-row > td.annual-total { background: #faebc2; }
+.plan-card:not(.option-sheet) .plan-table tbody tr.group-row:is(:hover, :focus-within) > :is(th, td) { background: var(--hover-row); }
+.plan-card:not(.option-sheet) .plan-table tbody tr.group-row:is(:hover, :focus-within) > :is(.past-month, .closed-month.past-month) { background: #e7eef7; }
+.plan-card:not(.option-sheet) .plan-table tbody tr.group-row:is(:hover, :focus-within) > .annual-total { background: #f5edd4; }
 
 /* Cohesive Row Hover Highlighting */
 .annual-sheet .plan-table tbody tr:hover > th,
@@ -1305,6 +1317,28 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
   .dialog-close { min-height: 40px; min-width: 40px; }
 }
 
+@media (max-width: 900px) {
+  #plan-period span { display: none; }
+  #range-filter { width: 100px; min-width: 0; padding-inline: 5px; }
+}
+@media (max-width: 680px) {
+  .app-header:has(#range-filter) .app-brand { display: none; }
+  .header-actions:has(#range-filter) { grid-column: 1 / -1; }
+  .header-actions:has(#range-filter) .scope-filters { min-width: 0; }
+}
+@media (max-width: 960px) {
+  .header-actions:has(#range-filter):has([data-action="grid-save"]) .scope-filters { display: none; }
+  #primary-actions:has([data-action="grid-save"]) .plan-tool-icon { display: none; }
+}
+@media (max-width: 560px) {
+  .app-header:has(#range-filter) { --toolbar-height: 98px; }
+  .header-actions:has(#range-filter) { flex-wrap: wrap; gap: 4px; }
+  .header-actions:has(#range-filter) #primary-actions:has([data-action="grid-save"]) { flex: 0 0 100%; justify-content: flex-end; }
+  .header-actions:has(#range-filter) .scope-filters:not([hidden]) { flex: 0 0 100%; width: 100%; }
+  .header-actions:has(#range-filter) .scope-model-field { flex: 1; }
+  .header-actions:has(#range-filter) .scope-model-input { width: 100%; }
+  #plan-period { margin-right: auto; }
+}
 @media (max-width: 414px) {
   .scope-model-input .scope-open { display: none; }
   .header-actions { gap: 4px; }
