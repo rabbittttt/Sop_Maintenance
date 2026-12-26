@@ -126,11 +126,14 @@ dialog:has(#committee-comparison) { width: min(980px, calc(100vw - 32px)); }
   width: max(100%, calc(var(--plan-name-width) + var(--plan-metric-width) +
     var(--plan-month-count) * var(--plan-month-width) + var(--archive-years) * var(--plan-total-width)));
 }
-#snapshot-detail .archive-sheet .plan-table :is(.group-row,.total-row) :is(.sticky-name,.number),
+#snapshot-detail .archive-sheet .plan-table :is(.group-row,.total-row) .number,
 #snapshot-detail .archive-sheet .plan-table .annual-total {
   color: var(--plan-total); font-weight: 700;
 }
-#snapshot-detail .archive-sheet .group-row { --plan-row-bg: var(--surface-soft); }
+#snapshot-detail .archive-sheet .plan-table tbody tr.group-row > :is(th, td) { border-top: 1.5px solid #c4d4ea; }
+#snapshot-detail .archive-sheet .plan-table tbody tr.group-row > .sticky-name { color: #0f2952; font-weight: 700; }
+#snapshot-detail .archive-sheet .plan-table tbody tr.total-row > :is(th, td) { border-top: 2px solid #8fa9cc; }
+#snapshot-detail .archive-sheet .plan-table tbody tr.total-row > .sticky-name { color: #132f61; font-weight: 700; }
 #snapshot-detail .archive-sheet thead th.past-month { background: #e8eef5; }
 #snapshot-detail .archive-sheet .sticky-name { padding-inline: 12px; }
 #snapshot-detail .archive-version {
