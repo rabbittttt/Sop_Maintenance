@@ -500,11 +500,6 @@ function gridLabel(row){
   const changed=row.version!==row.original.version;
   return `<div class="grid-row-labels version-labels"><label><span class="visually-hidden">版本</span><input${changed?' class="changed"':''} data-grid-id="${esc(row.id)}" data-grid-field="version" value="${esc(row.version)}" maxlength="200" aria-label="版本 ${esc(row.original.version)}" ${gridLocked()?'disabled':''}></label></div>`;
 }
-function gridModelLabel(label,id,isOpen,detailKind){
-  const toggle=detailKind?`<button type="button" class="button small" data-expand="${esc(id)}" aria-expanded="${isOpen}" ${gridLocked()?'disabled':''}>${isOpen?'收起':'展开'}${detailKind==='generations'?'单代际':'版本'}</button>`:'';
-  const actions=toggle?`<div class="grid-row-actions">${toggle}</div>`:'';
-  return `<strong>${esc(label)}</strong>${actions}`;
-}
 function toggleModel(id){
   const kind=planChildKind(state.products.filter(p=>modelGroupKey(p)===id));
   const open=!planRowExpanded(id,kind);
@@ -1154,7 +1149,6 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
   const one=level==='version', p=one?ps[0]:null;
   const cls=(level==='total'?'total-row':level==='brand'?'group-row':one?'version-row':'model-row')+(ps.some(p=>p.parent_generation)?' generation-member-row':'');
   const isLock=field==='locks';
-  let detailKind=null;
   let labelContent=`<strong>${esc(label)}</strong>`;
   if(one){
     labelContent=`<button class="row-link" data-detail="${esc(p.id)}">${esc(label)}</button>${p.read_only?'<small>自动汇总 · 只读</small>':p.active===false?'<small>已停用</small>':''}${p.name_conflict?'<small class="catalog-alert">同名待区分</small>':''}`;
@@ -1165,8 +1159,8 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
       ? childProducts(ps).some(child=>!rowHidden('model',modelGroupKey(child)))
       : ps.some(product=>!isModelPlan(product)&&!productHidden(product));
     if(hasDetails){
-      detailKind=kind;
-      labelContent=`<button class="model-name row-toggle" data-expand="${esc(id)}" aria-expanded="${isOpen}"><span>${esc(label)}</span></button>`;
+      const action=gridDraft?` title="${isOpen?'收起':'展开'}${kind==='generations'?'单代际':'版本'}"${gridLocked()?' disabled':''}`:'';
+      labelContent=`<button type="button" class="model-name row-toggle" data-expand="${esc(id)}" aria-expanded="${isOpen}"${action}><span>${esc(label)}</span></button>`;
     }
   }
   const modelComplete=level==='model'&&planCatalogGroups.get(id)?.every(pid=>ps.some(item=>item.id===pid));
@@ -1175,7 +1169,6 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
   const canCorrectHistory=draftRow&&!isLock&&gridDraft.historicalReceiptCorrection;
   const contributors=canCorrectHistory&&draftRow.virtual?allProducts().filter(product=>modelGroupKey(product)===id):[];
   if(draftRow&&one&&!isLock)labelContent=gridLabel(draftRow);
-  if(modelDraft&&showName)labelContent=gridModelLabel(label,id,isOpen,detailKind);
   if(!gridDraft&&level!=='total'&&showName)labelContent+=hiddenControl(level,id,one?`${p.model} · ${p.version}`:label);
   const nameCell=showName?`<th scope="row" class="sticky-name"${rowSpan>1?` rowspan="${rowSpan}"`:''}>${labelContent}</th>`:'';
   if(field==='demand')return demandRow(ps,level,visibleMonths,nameCell,cls);
