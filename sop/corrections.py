@@ -187,14 +187,17 @@ def _selected(body, preview):
     return selected
 
 
-def _prior_inputs(db, source, day, origin_at, ordinal, months):
+def _prior_inputs(db, source, day, origin_at, ordinal, months, order):
     current = (day, origin_at, ordinal)
     prior, following = {}, {}
     history = db.execute("""SELECT * FROM plan_input_history WHERE month BETWEEN ? AND ? AND source!=?
                             ORDER BY day,origin_at,ordinal""", (min(months), max(months), source))
     for r in history:
         key = r["product_id"], r["month"]
-        if (r["day"], r["origin_at"], r["ordinal"]) < current:
+        earlier = (r["day"], r["origin_at"], r["ordinal"]) < current
+        if r["day"] == day and r["source"] in order:
+            earlier = not order[r["source"]]
+        if earlier:
             prior[key] = r["sop"]
         else:
             following.setdefault(key, r["day"])
@@ -284,22 +287,23 @@ def _update_frozen(frozen, amounts, inputs, groups, products, selected, void, ow
 
 
 def _apply_inputs(store, source, origin, day, did, changes, groups, products, void, owner, now, cid, reason, selected,
-                  *, frozen=None):
+                  *, frozen=None, order):
     """Compare with business time, never treat today's correction as a later save."""
     db = store.db
     reason = "历史计划更正 · " + reason
     months = [cell["month"] for cell in selected]
     ordinal = db.execute("SELECT MAX(id) FROM events WHERE operation_id=?", (source,)).fetchone()[0] or (
         origin["id"] if source.startswith("event:") else 0)
-    current, prior, following = _prior_inputs(db, source, day, origin["recorded_at"], ordinal, months)
+    current, prior, following = _prior_inputs(db, source, day, origin["recorded_at"], ordinal, months, order)
     # An explicit confirmation can retain unchanged quantities without a plan event.
     confirmed = db.execute("""SELECT a.model_key,a.month,MIN(t.effective_day)
         FROM valid_committee_amounts a JOIN committee_dates t ON t.id=a.decision_id
         JOIN committee_decisions d ON d.id=t.id WHERE a.month BETWEEN ? AND ?
         AND d.id!=? AND (COALESCE(d.operation_id,'') NOT LIKE 'history:%' OR ? LIKE 'history:%')
         AND NOT EXISTS (SELECT 1 FROM committee_backfills WHERE decision_id=d.id)
-        AND (t.effective_day>? OR (t.effective_day=? AND d.recorded_at>?))
-        GROUP BY a.model_key,a.month""", (min(months),max(months),did or 0,source,day,day,current[1]))
+        AND (t.effective_day>? OR (t.effective_day=? AND
+             COALESCE((SELECT value FROM json_each(?) WHERE key=d.operation_id), d.recorded_at>?)))
+        GROUP BY a.model_key,a.month""", (min(months),max(months),did or 0,source,day,day,_json(order),current[1]))
     for key,month,later in confirmed:
         for p in groups.get(key,()):
             pair = p["id"],month
@@ -379,7 +383,9 @@ def _apply(store, data, selected, action, actor, reason, *, from_entry=False):
     months = [cell["month"] for cell in selected]
     ordinal = store.db.execute("SELECT MAX(id) FROM events WHERE operation_id=?", (source,)).fetchone()[0] or (
         origin["id"] if source.startswith("event:") else 0)
-    _, prior, _ = (_prior_inputs(store.db, source, preview_data["day"], origin["recorded_at"], ordinal, months)
+    decision = store.db.execute("SELECT level,period,meeting_no FROM committee_decisions WHERE id=?", (did,)).fetchone() if did else None
+    order = dated_plans.same_day_order(store.db, preview_data["day"], decision)
+    _, prior, _ = (_prior_inputs(store.db, source, preview_data["day"], origin["recorded_at"], ordinal, months, order)
                    if void and not source.startswith("history:") else (None, {}, None))
     changes = _update_frozen(frozen,amounts,inputs,groups,products,selected,void,actor,now,prior=prior)
     cid = store.db.execute("""INSERT INTO plan_corrections
@@ -388,11 +394,14 @@ def _apply(store, data, selected, action, actor, reason, *, from_entry=False):
         _json(frozen) if did else None,_json(list(amounts.values())) if did else None)).lastrowid
     # Matching supplements freeze committee amounts only. Editing one here must
     # not create a live model override that the original entry never wrote.
-    if from_entry and source.startswith("history:") and not store.db.execute(
-            "SELECT 1 FROM corrected_inputs WHERE source=? LIMIT 1", (source,)).fetchone():
-        return {"ok":True,"count":len(selected),"live_count":0,"correction_id":cid,"identity_skipped":0}
+    if from_entry and source.startswith("history:"):
+        linked = {(pid, month) for pid, month in store.db.execute(
+            "SELECT product_id,month FROM current_input_edits WHERE source=? AND voided=0", (source,))}
+        changes = {cell: value for cell, value in changes.items() if cell in linked}
+        if not changes:
+            return {"ok":True,"count":len(selected),"live_count":0,"correction_id":cid,"identity_skipped":0}
     live, skipped = _apply_inputs(store,source,origin,preview_data["day"],did,changes,groups,products,
-                                  void,actor,now,cid,reason,selected,frozen=frozen)
+                                  void,actor,now,cid,reason,selected,frozen=frozen,order=order)
     return {"ok":True,"count":len(selected),"live_count":live,"correction_id":cid,"identity_skipped":skipped}
 
 

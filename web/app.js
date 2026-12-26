@@ -365,6 +365,8 @@ async function restoreInitialView(){
   hiddenRows={};
   await fetchTableViews();
   restoreDefaultView();
+  // Start in M+6 without overwriting a named view's saved calendar year.
+  range='rolling';
 }
 function sharedViewOptions(current){
   return '<option value="">当前视图</option>'+tableViews.views.map(v=>

@@ -42,6 +42,52 @@ class CorrectionsTest(unittest.TestCase):
     def fix(self, kind, entry, value, match=None):
         return corrections.save(self.s,self.body(kind,entry,value,match),"复核人",True)
 
+    def test_matching_edits_link_only_the_same_model_and_month(self):
+        f = self.f
+        def enter(rows):
+            state = self.s.state()
+            return history_entry.save(self.s, dict(
+                kind="committee", request_id=str(uuid.uuid4()), base_revision=state["committee"]["base_revision"],
+                generation_signature=state["generation_view"]["signature"],
+                committee=dict(period="2026-12", meeting_date="2026-12-10", meeting_no=1,
+                               level=3, scope="brands", brands=["智界"]), changes=rows, reason="复核"), "录入人", admin=True)
+
+        rows = [dict(model_key=f.older_r7, month=f.target, quantity=220),
+                dict(model_key=f.s7, month=f.target, quantity=320),
+                dict(model_key=f.older_r7, month=f.next_target, quantity=420)]
+        did = enter(rows)["decision_id"]
+        self.day(14)
+        self.fix("committee", did, 250, lambda c: c["model_key"] == f.older_r7 and c["month"] == f.target)
+        rows[0]["quantity"] = 250
+        self.day(16)
+        enter([dict(row, decision_id=did, previous=row["quantity"], quantity=value)
+               for row, value in zip(rows, [255, 350, 450])])
+        values = {p["sop"] for p in self.s.view_plans()}
+        self.assertIn(255, values)
+        self.assertFalse(values & {350, 450})
+        self.assertEqual(f.amounts()[3, f.s7, f.target], 350)
+        self.assertEqual(f.amounts()[3, f.older_r7, f.next_target], 450)
+
+    def test_same_day_meeting_number_wins_over_reverse_entry_and_edit_order(self):
+        f = self.f
+        def meeting(number, value):
+            body = f.confirm(level=3, period="2026-12", scope="brands", brands=["智界"],
+                             changes=[f.edit("s7", value)])
+            body["committee"].update(meeting_date="2026-12-10", meeting_no=number)
+            return self.s.save_grid_batch(body)["committee"]["id"]
+
+        newer = meeting(2, 450)
+        self.day(13)
+        older = meeting(1, 320)
+        self.assertEqual(f.saved_plan("s7"), 450)
+        match = lambda c: c["model_key"] == f.s7 and c["month"] == f.target
+        self.fix("committee", older, 350, match)
+        self.assertNotIn(350, [r["sop"] for r in self.s.view_plans()])
+        self.assertEqual(f.amounts()[3, f.s7, f.target], 450)
+        self.fix("committee", newer, 460, match)
+        self.assertIn(460, [r["sop"] for r in self.s.view_plans()])
+        self.assertEqual(f.amounts()[3, f.s7, f.target], 460)
+
     def test_older_change_then_later_void_preserves_corrected_predecessor(self):
         did = self.decide(400)
         self.day(20)

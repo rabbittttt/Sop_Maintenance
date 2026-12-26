@@ -82,7 +82,20 @@ def create_schema(db):
     """)
 
 
-def _next_days(db, groups, day, start, end):
+def same_day_order(db, day, decision):
+    """Compare same-level meetings by period and sequence before entry time."""
+    if not decision:
+        return {}
+    rows = db.execute("""SELECT d.operation_id,d.period,d.meeting_no FROM committee_decisions d
+        JOIN committee_dates t ON t.id=d.id
+        WHERE t.effective_day=? AND d.level=? AND d.operation_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM committee_backfills WHERE decision_id=d.id)""",
+        (day, decision["level"]))
+    current = decision["period"], decision["meeting_no"]
+    return {op: (period, number) > current for op, period, number in rows if (period, number) != current}
+
+
+def _next_days(db, groups, day, start, end, order):
     # A dated edit that also became current has a normal audit event. Count it
     # once, at the decision date, never again at the time it was typed in.
     rows = db.execute("""SELECT product_id,month,MIN(day) FROM plan_input_history
@@ -95,11 +108,12 @@ def _next_days(db, groups, day, start, end):
         SELECT a.model_key, a.month, MIN(t.effective_day)
         FROM valid_committee_amounts a JOIN committee_dates t ON t.id=a.decision_id
         JOIN committee_decisions d ON d.id=a.decision_id
-        WHERE a.month BETWEEN ? AND ? AND t.effective_day>?
+        WHERE a.month BETWEEN ? AND ? AND (t.effective_day>? OR
+              (t.effective_day=? AND d.operation_id IN (SELECT value FROM json_each(?))))
           AND COALESCE(d.operation_id,'') NOT LIKE 'history:%'
           AND NOT EXISTS (SELECT 1 FROM committee_backfills WHERE decision_id=d.id)
         GROUP BY a.model_key, a.month
-    """, (start, end, day))
+    """, (start, end, day, day, json.dumps([op for op, later in order.items() if later])))
     for key, month, following in confirmations:
         for product in groups.get(key, ()):
             cell = product["id"], month
@@ -138,10 +152,12 @@ def _related(groups, historical):
     return related
 
 
-def split(store, prepared, groups, day, recorded_at):
+def split(store, prepared, groups, decision, recorded_at):
     """Return writes to the current ledger and all dated SOP edits in this save."""
     today = recorded_at[:10]
-    if day == today:
+    day = decision["meeting_date"]
+    order = same_day_order(store.db, day, decision)
+    if day == today and not any(order.values()):
         return prepared, [], None
     cells = [(key, row) for key, row in prepared if key[1] >= today[:7]]
     if not cells:
@@ -150,7 +166,7 @@ def split(store, prepared, groups, day, recorded_at):
     context = day_context(store, groups, day)
     related = _related(groups, context[1])
     months = [key[1] for key, _ in cells]
-    later = _next_days(store.db, groups, day, min(months), max(months))
+    later = _next_days(store.db, groups, day, min(months), max(months), order)
     dated, blocked = [], set()
     for (pid, month), row in cells:
         following = min((later[other, month] for other in related[pid] if (other, month) in later), default=None)
@@ -158,7 +174,8 @@ def split(store, prepared, groups, day, recorded_at):
             blocked.add((pid, month))
         # The physical ledger already represents this edit from its recording
         # day onwards if it won. Historical reads only need the missing interval.
-        dated.append((row, products[pid], following or today))
+        if following or day != today:
+            dated.append((row, products[pid], following or today))
     return [(key, row) for key, row in prepared if key not in blocked], dated, context
 
 

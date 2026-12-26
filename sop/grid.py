@@ -267,7 +267,7 @@ def save_grid_batch(store, body, *, can_manage_models=True):
                 if decision["meeting_date"]:
                     groups = committee._model_groups(frozen_sales)
                     prepared, dated, context = dated_plans.split(store, prepared, groups,
-                                                                decision["meeting_date"], recorded_at)
+                                                                decision, recorded_at)
             saved = store._apply_changes(prepared, "plan", owner, reason, notes, operation_id=operation_id,
                                          historical_receipt_correction=receipt_month)
             if created or updated or deletions:

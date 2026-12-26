@@ -156,8 +156,11 @@ await run("state.generation_view.mode='detail';hiddenRows={};viewsRestored=false
 assert.equal(run("rowHidden('version','a')"),true);
 await run('hiddenRows={};refreshHiddenRows();viewsRestored=false;restoreInitialView()');
 assert.equal(run("rowHidden('version','a')"),false,'An explicitly empty working view must override an older named hiding snapshot');
-assert.equal(run('range'),'annual','Working visibility must not discard saved view filters');
+assert.equal(run('range'),'rolling','Initial display always uses M+6, even with an annual saved view');
+assert.equal(run('brand'),'享界','Keep the saved product scope');
+assert.equal(run('months().length'),12);
 await run('applyTableView()');
+assert.equal(run('range'),'annual','Explicit selection restores the saved annual period');
 assert.equal(run("rowHidden('version','a')"),true,'Explicitly applying the named view must restore its unchanged snapshot');
 assert.equal(workingHidden()['["detail","version","a"]'],'S9 Max');
 // A view updated in another browser supersedes the working hiding for its old snapshot.
