@@ -555,15 +555,17 @@ def list_decisions(store):
     return {"items": items, "filled_model_counts": filled}
 
 
-def mark_supplemented_blanks(pending, key, row, sop, is_backfill):
-    """Process one meeting cell in insertion order, keeping the original evidence."""
+def mark_supplemented_blanks(pending, key, row, sop, is_backfill=True):
+    """Treat unfilled blanks as superseded whenever the same meeting cell has any quantity."""
     if sop is None:
-        pending.setdefault(key, []).append(row)
-    elif is_backfill:
-        # The entry form only accepts quantities for previously empty cells.
-        # Ordinary confirmations, later blanks and explicit zeroes remain comparable.
-        for blank in pending.pop(key, ()):
+        if key in pending and pending[key] is None:
+            row["supplemented"] = True
+        else:
+            pending.setdefault(key, []).append(row)
+    else:
+        for blank in pending.get(key) or ():
             blank["supplemented"] = True
+        pending[key] = None
 
 
 def get_decision(store, decision_id):

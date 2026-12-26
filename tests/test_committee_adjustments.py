@@ -269,3 +269,32 @@ class AdjustmentTest(unittest.TestCase):
         self.assertEqual((row["receipt"], row["status"]), (12000, "已结算"))
         self.assertEqual([(s["delta"], s["gain"]) for s in row["steps"][-2:]], [(2000, 0), (0, 0)])
         self.assertEqual([r["unchanged"] for r in report["summary"]], [0, 1])
+
+    def test_unfilled_blank_does_not_conflict_with_filled_quantity_in_same_meeting(self):
+        self.now = self.now.replace(day=10)
+        # Blank before filled (ordinary confirmations, no backfill flag).
+        d1 = self.decide(2, 1, M=None)
+        d2 = self.decide(2, 1, M=250)
+        # Filled before blank in a separate meeting.
+        d3 = self.decide(3, 2, M=250)
+        d4 = self.decide(3, 2, M=None)
+        # Explicit 0 vs 250 must still conflict.
+        self.decide(4, 3, M=0)
+        self.decide(4, 3, M=250)
+        # Blank plus two distinct filled values ignores the blank but keeps the conflict.
+        d7 = self.decide(5, 4, M=None)
+        self.decide(5, 4, M=100)
+        self.decide(5, 4, M=250)
+
+        for did, blank_id, filled_id in ((d1, d1, d2), (d3, d4, d3)):
+            rows = {r["decision_id"]: r for r in self.store.get_committee_decision(did)["batch_amounts"]}
+            self.assertTrue(rows[blank_id].get("supplemented"))
+            self.assertFalse(rows[filled_id].get("supplemented"))
+        rows_4 = {r["decision_id"]: r for r in self.store.get_committee_decision(d7)["batch_amounts"]}
+        self.assertTrue(rows_4[d7].get("supplemented"))
+
+        report = self.report()
+        row, = report["series"]
+        self.assertEqual([(s["meeting_no"], s["plan"]) for s in row["steps"]], [(1, 250), (2, 250)])
+        self.assertEqual([(s["meeting_no"], s["issue"]) for s in row["issues"]],
+                         [(3, "同场确认量冲突"), (4, "同场确认量冲突")])

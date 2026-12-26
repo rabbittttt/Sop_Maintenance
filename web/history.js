@@ -351,15 +351,15 @@ function committeeComparisonRows(rows){
       brand:committeeModelInfo(row.model_key).brand,amounts:new Map(),values:[]});
     const group=groups.get(key);
     group.amounts.set(row.decision_id,row.sop);
-    if(!row.supplemented)group.values.push(row.sop);
+    if(row.sop!=null)group.values.push(row.sop);
   }
   return [...groups.values()].map(group=>{
     const {values}=group;
     const conflict=new Set(values).size>1;
-    const status=conflict?'数量冲突':values[0]==null?'—':
+    const status=conflict?'数量冲突':!values.length?'—':
       values.length<group.amounts.size?'已补录':values.length===1?'单条记录':'一致';
-    const spread=values.length>1&&values.every(Number.isFinite)?Math.max(...values)-Math.min(...values):null;
-    return {...group,conflict,status,spread,sop:conflict?null:values[0]};
+    const spread=values.length>1?Math.max(...values)-Math.min(...values):null;
+    return {...group,conflict,status,spread,sop:conflict?null:values[0]??null};
   }).sort((a,b)=>compareBrands(a.brand,b.brand)||Number(b.conflict)-Number(a.conflict));
 }
 function openCommitteeComparison(decision,groups,recordIds){
