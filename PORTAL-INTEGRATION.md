@@ -12,7 +12,7 @@
 
 `plan_file`、`--plan-file` 和 `SOP_PLAN_DIR` 仅保留旧配置兼容。当前服务不再监控、回读或生成服务器上的维护表，已有文件保留不动；计划以持久数据库为准，通过网页保存，或从页面导出 Excel、修改后再导入。`source_dir` 仍只选择销售输入。
 
-SOP 网关校验可信代理和密钥，POST 还校验 Origin。PlanHub 的 Docker 发布版从包外 `planhub-runtime/config.json` 读取 `publicOrigin`、`sopSecret` 和 `sopSharedConfig`，启动时派生 `config/sop-local.json`。正式入口由公司认证网关核实部门访问资格，门户转发受信请求。后端 `allow_writes` 是全服务维护开关，门户正常运行时设为 `true`。网页保存、Excel 导入、视图归属和默认视图选择使用外层系统传给 SOP 的账号。已存视图对所有登录成员可见。
+SOP 网关校验可信代理和密钥，POST 还校验 Origin。PlanHub 的 Docker 发布版从包外 `planhub-runtime/config.json` 读取 `publicOrigin`、`sopSecret`、`sharedDirectory` 与 `databaseDirectory`，启动时派生 `config/sop-local.json` 并传入 `vehicle_rules_db`（指向 `database/vehicle-config/rules/rules.sqlite3`）。当前 v2 锁单发布直接从 `锁单选配比例` / `order-preprocess.sqlite3` 读取汇总主体，`vehicle_rules_db` 仅保留用于旧版（pre-v2）快照回退与部署路径核验；旧 `sopSharedConfig` Python 规则文件已退出使用。正式入口由公司认证网关核实部门访问资格，门户转发受信请求。后端 `allow_writes` 是全服务维护开关，门户正常运行时设为 `true`。网页保存、Excel 导入、视图归属和默认视图选择使用外层系统传给 SOP 的账号。已存视图对所有登录成员可见。
 
 工作台管理员需同时拥有 SOP 应用访问权。工作台代理逐次清除客户端的 X-SOP-* 请求头，按当前权限设置写入 X-SOP-Admin。SOP 在验证代理、写入权限、网关账号和页面工号后，仅接受唯一的管理员标记 1。旧版门户缺少标记时关闭车型管理。原 model_admins.json 和版本内置账号不再授权，升级前请在工作台核对人员，勿直接将原车型管理员批量提升为工作台管理员。开发版门户使用本机调试管理员，独立启动的本地调试仍仅允许回环地址管理。
 

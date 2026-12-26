@@ -412,11 +412,22 @@ class ReconcileHTTPTest(unittest.TestCase):
             self.api(http, "/workspace/records", {"revision": pool["revision"], "changes":[
                 {"id": pool["records"][-1]["id"], "status": "excluded"}]})
             service.ensure_weekly()
-            self.assertEqual(self.api(http, "/weekly/2026-11-13"), frozen)
+            updated = self.api(http, "/weekly/2026-11-13")
+            self.assertEqual(updated["months"], ["2026-11"])
+            self.assertNotEqual(updated, frozen)
+            service.ensure_weekly()
+            self.assertEqual(self.api(http, "/weekly/2026-11-13"), updated)
             for before in (datetime(2026, 11, 16, 9, tzinfo=TZ), datetime(2026, 11, 20, 14, 59, 59, tzinfo=TZ)):
                 with patch.object(store, "clock", return_value=before):
+                    pool_now = self.api(http, "/workspace")
+                    self.api(http, "/workspace/records", {"revision": pool_now["revision"], "changes": [
+                        {"id": pool["records"][-1]["id"], "status": "confirmed"}]})
                     service.ensure_weekly()
+                    self.assertEqual(self.api(http, "/weekly/latest"), updated)
                     self.assertEqual(self.api(http, "/weekly/latest")["week_of"], "2026-11-13")
+                    pool_now = self.api(http, "/workspace")
+                    self.api(http, "/workspace/records", {"revision": pool_now["revision"], "changes": [
+                        {"id": pool["records"][-1]["id"], "status": "excluded"}]})
             with patch.object(store, "clock", return_value=datetime(2026, 11, 20, 7, tzinfo=timezone.utc)):
                 service.ensure_weekly()
                 new = self.api(http, "/weekly/latest")
@@ -434,7 +445,7 @@ class ReconcileHTTPTest(unittest.TestCase):
                 book.close()
         self.clock = lambda: datetime(2026, 11, 28, 0, 5, tzinfo=TZ)
         with self.running() as (http, store):
-            self.assertEqual(self.api(http, "/weekly/2026-11-13"), frozen)
+            self.assertEqual(self.api(http, "/weekly/2026-11-13"), updated)
             service = Reconciliation(store, self.root)
             service.ensure_weekly()
             recovered = self.api(http, "/weekly/latest")

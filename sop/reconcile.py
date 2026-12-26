@@ -298,8 +298,36 @@ class Reconciliation:
             self._ensure_workspace()
             return live_baseline(self, self._records("workspace"), stamp(self.store.clock())[:7])
 
+    def _weekly_input_revisions(self):
+        self._ensure_workspace()
+        event, catalog, sales = self.store.db.execute("""
+            SELECT (SELECT COALESCE(MAX(id),0) FROM events),
+                   (SELECT COALESCE(MAX(id),0) FROM catalog_versions),
+                   (SELECT COALESCE(MAX(id),0) FROM sales_versions)
+        """).fetchone()
+        demand = list(self.store.db.execute("""
+            SELECT COUNT(*), COALESCE(MAX(revision),0), COALESCE(MAX(updated_at),'')
+            FROM demand_plans
+        """).fetchone())
+        round_row = self.db.execute("SELECT revision FROM reconcile_rounds WHERE id='workspace'").fetchone()
+        workspace_round = round_row[0] if round_row else 0
+        workspace_counts = list(self.db.execute("""
+            SELECT (SELECT COUNT(*) FROM reconcile_sources WHERE round_id='workspace'),
+                   (SELECT COUNT(*) FROM reconcile_records WHERE round_id='workspace')
+        """).fetchone())
+        workspace_rules = _digest(self._rules("workspace"))
+        return {
+            "event": event,
+            "catalog": catalog,
+            "sales": sales,
+            "demand": demand,
+            "workspace_round": workspace_round,
+            "workspace_counts": workspace_counts,
+            "workspace_rules": workspace_rules,
+        }
+
     def ensure_weekly(self):
-        """Freeze Friday's result; re-run it after an affected brand signs off or edits."""
+        """Freeze Friday's result; re-run it after an affected brand signs off or inputs edit."""
         from . import weekly_maintenance as maintenance
         with self.store.lock:
             clock = self.store.clock()
@@ -314,7 +342,8 @@ class Reconciliation:
             cutoff_stamp = stamp(maintenance.boundaries(clock)[1])
             meeting_date = self.db.execute("""SELECT MAX(id) FROM committee_meeting_dates
                 WHERE recorded_at >= ?""", (cutoff_stamp,)).fetchone()[0]
-            check = (current, correction, deletion, meeting_date)
+            inputs = self._weekly_input_revisions()
+            check = (current, correction, deletion, meeting_date, inputs)
             if getattr(self, "_checked_week", None) == check:
                 return
             existing = self.db.execute("SELECT created_at,payload FROM reconcile_weekly_results WHERE week_of=?",
@@ -322,7 +351,8 @@ class Reconciliation:
             prior = json.loads(existing["payload"]) if existing else {}
             if (prior.get("weekly_maintenance") == current and prior.get("plan_correction") == correction
                     and prior.get("committee_deletion") == deletion
-                    and prior.get("meeting_date_revision") == meeting_date):
+                    and prior.get("meeting_date_revision") == meeting_date
+                    and prior.get("weekly_inputs") == inputs):
                 self._checked_week = check
                 return
             detail = self.detail("workspace", include_baseline=True, first_month=friday[:7])
@@ -331,7 +361,7 @@ class Reconciliation:
             result["issues"][:0] = maintenance.issues(current)
             result["stats"]["issue_count"] = len(result["issues"])
             frozen = {**detail, "plan_correction": correction, "committee_deletion": deletion,
-                      "meeting_date_revision": meeting_date,
+                      "meeting_date_revision": meeting_date, "weekly_inputs": inputs,
                       "id": friday, "week_of": friday, "created_at": now,
                       "name": friday + " 周对账", "weekly_maintenance": current,
                       "sources": [s for s in detail["sources"] if s["id"] in sources]}
