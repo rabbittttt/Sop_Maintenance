@@ -21,7 +21,7 @@ def _table(series):
         column = "near28" if key == "last28" else f"{grain}:{key}"
         columns[column] = [index, f"{key} / item "]
     table = {"source_sheet": f"{series['name']}by{suffix}", "columns": columns, "rows": [],
-             "latest_date": None, "covered_days": 0, "range_counts": grain in ("day", "month"),
+             "latest_date": None, "covered_days": 0, "range_counts": True,
              "subject_key": series["subject_key"], "scope": series["scope"], "brand": series["brand"],
              "member_keys": [m["member_key"] for m in series["member"]],
              "members": [m["name"] for m in series["member"]]}

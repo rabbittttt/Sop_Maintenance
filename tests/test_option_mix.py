@@ -98,6 +98,24 @@ class OptionMixTest(unittest.TestCase):
             with self.assertRaises(OptionMixError):
                 read_option_mix(self.root, basis=basis)
 
+    def test_week_range_counts_across_year_and_missing_week(self):
+        book = openpyxl.Workbook()
+        sheet = book.active
+        sheet.title = "智界 R7 2026款by周"
+        sheet.append(["指标", "统计类型", "分类", "26WK51", "27WK01", "26WK52", "总计"])
+        sheet.append(["动力", "占比", "增程", 1, .1, .9, .5])
+        sheet.append(["动力", "数量", "增程", 100, 10, 9, 119])
+        sheet.append([None, None, "纯电", 0, 90, 1, 91])
+        book.save(self.path)
+        book.close()
+        result = read_option_mix(self.root, basis="week:2026-W52..2027-W01")
+        row = result["rows"][0]
+        self.assertEqual((row["count"], row["sample_count"], row["share_display"]), (19, 110, "17.27%"))
+        self.assertEqual((row["covered_weeks"], result["window_weeks"]), (2, 3))
+        self.assertEqual(row["source_cell"], "F3、E3")
+        with self.assertRaises(OptionMixError):
+            read_option_mix(self.root, basis="week:2027-W01..2026-W52")
+
     def test_month_range_uses_summed_counts_and_requires_complete_dimension(self):
         self.save(("享界 X4 2026款", .7))
         book = openpyxl.load_workbook(self.path)

@@ -154,14 +154,12 @@ function optionPageRender() {
     if(periods.length)modes.push([grain===id?selectedBasis:periods[0],'指定'+label]);
   }
   let periodControl='';
-  if(grain==='day'||grain==='month') {
-    const unit=grain==='day'?'日':'月';
+  if(periodNames[grain]) {
+    const unit={day:'日',week:'周',month:'月'}[grain];
     const [start,end=start]=selectedBasis.slice(grain.length+1).split('..');
     const periods=periodsFor(grain).map(key=>choices[key]);
     periodControl=`<label class="field inline-field">起始${unit}<select id="option-${grain}-start" data-option-period="${grain}">${periods.map(p=>opt(p,p,start)).join('')}</select></label>
       <label class="field inline-field">结束${unit}<select id="option-${grain}-end" data-option-period="${grain}">${periods.filter(p=>p>=start).map(p=>opt(p,p,end)).join('')}</select></label>`;
-  } else if(periodNames[grain]) {
-    periodControl=`<label class="field inline-field">${periodNames[grain]}<select id="option-period">${periodsFor(grain).map(id=>opt(id,choices[id],selectedBasis)).join('')}</select></label>`;
   }
   const basisControl=`<label class="field inline-field">拆分口径<select id="option-basis">${modes.map(([id,label])=>opt(id,label,selectedBasis)).join('')}</select></label>${periodControl}`;
   const dimensions=[...new Set((optionMix?.rows||[]).filter(row=>row.is_vehicle_option===true).map(row=>row.dimension))];
@@ -196,6 +194,9 @@ function optionPageRender() {
     if(sample&&showCoverage)sample+=` · ${Number(source.covered_days)||0}/28天`;
     if(grain==='day'&&selectedBasis.includes('..')){
       sample=source?.covered_days<optionMix.window_days?`覆盖 ${source.covered_days}/${optionMix.window_days} 天`:'';
+    }
+    if(grain==='week'&&source?.covered_weeks&&source.covered_weeks<optionMix.window_weeks){
+      sample=`覆盖 ${source.covered_weeks}/${optionMix.window_weeks} 周`;
     }
     const sourceMeta=sample?`<small class="option-sample">${esc(sample)}</small>`:'';
     const folded=optionCollapsed.has(group.id);

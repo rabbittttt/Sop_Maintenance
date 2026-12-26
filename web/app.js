@@ -2239,7 +2239,7 @@ document.addEventListener('change',async e=>{
     if(e.target.id==='generation-filter'){await changeGenerationMode(e.target.value,e.target);return;}
     if(e.target.id==='option-range'){optionRange=e.target.value==='annual'?'annual':'rolling';optionPageRender();return;}
     const periodGrain=e.target.dataset.optionPeriod;
-    if(['option-basis','option-period'].includes(e.target.id)||periodGrain){
+    if(e.target.id==='option-basis'||periodGrain){
       if(periodGrain){
         const start=$(`#option-${periodGrain}-start`).value,end=$(`#option-${periodGrain}-end`).value;
         optionBasis=end>start?`${periodGrain}:${start}..${end}`:`${periodGrain}:${start}`;

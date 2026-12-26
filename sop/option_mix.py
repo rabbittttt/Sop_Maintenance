@@ -1,4 +1,4 @@
-"""Read single-period shares or derive interval shares from daily or monthly counts."""
+"""Read single-period shares or derive interval shares from daily, weekly or monthly counts."""
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
@@ -86,7 +86,7 @@ def _period_key(value, grain):
         from .data import _month
         month = _month(value)
         return "month:" + month if month else None
-    match = re.fullmatch(r"(?:20)?(\d{2})\s*W(?:K)?\s*(\d{1,2})", _text(value), re.I)
+    match = re.fullmatch(r"(?:20)?(\d{2})-?\s*W(?:K)?\s*(\d{1,2})", _text(value), re.I)
     if match and 1 <= int(match[2]) <= 53:
         return f"week:20{match[1]}-W{int(match[2]):02d}"
     return None
@@ -149,8 +149,8 @@ def _period_table(sheet, grain):
         else:
             row["count_row"] = None if "count_row" in row else row_number
             row["counts"] = values
-    table["range_counts"] = grain in {"day", "month"}
-    table["rows"] = [row for row in entries.values() if table["range_counts"] or "share_row" in row]
+    table["range_counts"] = True
+    table["rows"] = list(entries.values())
     if observed:
         latest = max(observed)
         table.update(latest_date=latest.isoformat(), covered_days=sum(
@@ -198,16 +198,21 @@ def _range_table(table, grain, start, end):
               "rows": [], "error": table.get("error")}
     if result["error"]:
         return result
-    unit = "日" if grain == "day" else "月"
+    unit = {"day": "日", "week": "周", "month": "月"}[grain]
     if not table.get("range_counts"):
         return {**result, "error": f"{unit}表区间数量等待锁单来源刷新。"}
-    if grain == "day":
-        # Some daily sheets only contain columns for dates with orders.
-        periods = sorted(key[4:] for key in table["columns"]
-                         if key.startswith("day:") and start <= key[4:] <= end)
+    if grain in {"day", "week"}:
+        # Sparse sheets only contain columns for periods with orders.
+        prefix = grain + ":"
+        periods = sorted(key[len(prefix):] for key in table["columns"]
+                         if prefix + start <= key <= prefix + end)
         if not periods:
-            return {**result, "error": "日表在所选区间内没有日期列。"}
-        result.update(latest_date=periods[-1], covered_days=len(periods))
+            return {**result, "error": "日表在所选区间内没有日期列。" if grain == "day"
+                    else "周表在所选区间内没有周次列。"}
+        if grain == "day":
+            result.update(latest_date=periods[-1], covered_days=len(periods))
+        else:
+            result["covered_weeks"] = len(periods)
     else:
         first, last = (int(m[:4]) * 12 + int(m[-2:]) - 1 for m in (start, end))
         periods = [f"{i // 12:04d}-{i % 12 + 1:02d}" for i in range(first, last + 1)]
@@ -322,14 +327,22 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
         if ":" in key:
             choices[key] = key.split(":", 1)[1]
     grain = basis.split(":")[0] if ":" in basis else "day"
-    interval = re.fullmatch(r"(?:month|day):([\d-]+)\.\.([\d-]+)", basis)
+    interval = re.fullmatch(r"(?:month|day|week):([\dW-]+)\.\.([\dW-]+)", basis)
     window_days = WINDOW_DAYS
+    window_weeks = None
     if interval:
         start, end = interval.groups()
         if start >= end or any(f"{grain}:{period}" not in choices for period in (start, end)):
-            raise OptionMixError("请选择有效的起止日期。" if grain == "day" else "请选择有效的起止月份。")
+            period_name = {"day": "日期", "week": "周次", "month": "月份"}[grain]
+            raise OptionMixError(f"请选择有效的起止{period_name}。")
         if grain == "day":
             window_days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+        elif grain == "week":
+            try:
+                first, last = (date.fromisocalendar(int(p[:4]), int(p[-2:]), 1) for p in (start, end))
+            except ValueError as exc:
+                raise OptionMixError("请选择有效的起止周次。") from exc
+            window_weeks = (last - first).days // 7 + 1
         label = f"{start} 至 {end}"
     elif basis not in choices:
         raise OptionMixError("当前已发布的选配数据没有该比例口径。")
@@ -377,13 +390,14 @@ def read_option_mix(source_dir=None, *, published_sheets=None, basis="near28"):
                          "source_generation": generation, "subject_id": rules["subjects"][generation]["id"],
                          "brand": brand, "model": model,
                          "source_sheet": sheet["source_sheet"], "latest_date": sheet["latest_date"],
-                         "covered_days": sheet["covered_days"], "is_vehicle_option": classified, **row})
+                         "covered_days": sheet["covered_days"], "covered_weeks": sheet.get("covered_weeks"),
+                         "is_vehicle_option": classified, **row})
     latest = max((day for day, _ in source_coverage), default=None)
     # A union of model dates could overstate coverage for every single model.
     # Keep per-row coverage authoritative and make the global badge conservative.
     covered_days = min((days for day, days in source_coverage if day == latest), default=0)
     return {"source_file": SOURCE_NAME, "status": status, "error": error, "basis": basis, "basis_label": label, "basis_choices": choices,
             "latest_date": latest, "covered_days": covered_days, "window_days": window_days,
-            "merge_groups": groups, "missing_summaries": missing_summaries,
+            "window_weeks": window_weeks, "merge_groups": groups, "missing_summaries": missing_summaries,
             "unclassified_dimensions": sorted(unclassified_dimensions),
             "issues": issues, "rows": rows}
