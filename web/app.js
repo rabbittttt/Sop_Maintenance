@@ -125,6 +125,17 @@ let optionMix=null, optionMixError='', optionDimension='', optionRange='rolling'
 // corrected model and version lock rows are visible; future choices persist.
 const lockPreferenceKey = 'sop-show-locks-v2';
 let showLocks = readBrowserPreference(lockPreferenceKey) !== 'false';
+const stockPreferenceKey='sop-stock';
+let showStock=readBrowserPreference(stockPreferenceKey)==='true';
+const versionMetricKey='sop-version-metrics';
+function versionMetrics(config){
+  return {locks:config?.locks!==false,demand:config?.demand===true};
+}
+function readVersionMetrics(){
+  try{return versionMetrics(JSON.parse(readBrowserPreference(versionMetricKey)||'null'));}
+  catch{return versionMetrics();}
+}
+let versionDisplay=readVersionMetrics();
 const demandPreferenceKey = 'sop-show-demand';
 let showDemand = readBrowserPreference(demandPreferenceKey) === 'true';
 const wenjiePreferenceKey = 'sop-show-wenjie';
@@ -270,7 +281,7 @@ function rowHidden(level,id){return Object.hasOwn(hiddenRows,rowViewKey(level,id
 function productHidden(p){return rowHidden('brand',p.brand)||rowHidden('model',modelGroupKey(p))||rowHidden('version',p.id);}
 function hideRow(level,id,label){hiddenRows[rowViewKey(level,id)]=label;refreshHiddenRows(label);}
 function hiddenControl(level,id,label){return `<button class="row-visibility" type="button" data-hide-level="${level}" data-hide-id="${esc(id)}" data-hide-label="${esc(label)}" aria-label="隐藏${esc(label)}" title="隐藏此组行，不改变合计">${planToolIcon('hide')}</button>`;}
-function viewConfig(){return {generation_mode:generationMode(),hidden:{...hiddenRows},range,planYear,brand,model,query,showLocks,showDemand,showWenjie,showShangjie,bulkExpansion:{...bulkExpansion},rowExpansion:[...rowExpansion],showCommitteeLevels:[...showCommitteeLevels],brandCommitteeLevels:[...brandCommitteeLevels]};}
+function viewConfig(){return {generation_mode:generationMode(),hidden:{...hiddenRows},range,planYear,brand,model,query,showLocks,showDemand,showStock,versionDisplay:{...versionDisplay},showWenjie,showShangjie,bulkExpansion:{...bulkExpansion},rowExpansion:[...rowExpansion],showCommitteeLevels:[...showCommitteeLevels],brandCommitteeLevels:[...brandCommitteeLevels]};}
 function viewExpansionConfig(config){
   const legacy=config.allExpanded===true?true:null;
   const bulk={versions:config.bulkExpansion?.versions??legacy,generations:config.bulkExpansion?.generations??legacy};
@@ -296,6 +307,7 @@ function savedDisplayOptions(config){
   return {
     showLocks:config.showLocks!==false,
     showDemand:config.showDemand===true,
+    showStock:config.showStock??hasStock(),versionDisplay:versionMetrics(config.versionDisplay),
     showWenjie:config.showWenjie??(config.brand==='问界'),
     showShangjie:config.showShangjie??(config.brand==='尚界'),
     showCommitteeLevels:committeeVisibilityFromConfig(config),
@@ -303,12 +315,14 @@ function savedDisplayOptions(config){
   };
 }
 function restoreViewConfig(config){
-  ({showLocks,showDemand,showWenjie,showShangjie,showCommitteeLevels,brandCommitteeLevels}=savedDisplayOptions(config));
+  ({showLocks,showDemand,showStock,versionDisplay,showWenjie,showShangjie,showCommitteeLevels,brandCommitteeLevels}=savedDisplayOptions(config));
   writeBrowserPreference(brandLevelsKey,JSON.stringify(brandCommitteeLevels));
   hiddenRows=config.hidden&&typeof config.hidden==='object'&&!Array.isArray(config.hidden)?compatibleHiddenRows(config.hidden):{};
   range=config.range==='annual'?'annual':'rolling';planYear=String(config.planYear||'');brand=String(config.brand||'');model=String(config.model||'');query=String(config.query||'');
   const expansion=viewExpansionConfig(config);
   bulkExpansion=expansion.bulkExpansion;rowExpansion=new Map(expansion.rowExpansion);
+  writeBrowserPreference(stockPreferenceKey,String(showStock));
+  writeBrowserPreference(versionMetricKey,JSON.stringify(versionDisplay));
   writeBrowserPreference(demandPreferenceKey,String(showDemand));
   writeBrowserPreference(lockPreferenceKey,String(showLocks));
   writeBrowserPreference(wenjiePreferenceKey,String(showWenjie));
@@ -357,6 +371,8 @@ async function restoreInitialView(){
   if(viewsRestored)return;
   viewsRestored=true;
   showLocks=readBrowserPreference(lockPreferenceKey)!=='false';
+  showStock=(readBrowserPreference(stockPreferenceKey)??String(hasStock()))==='true';
+  versionDisplay=readVersionMetrics();
   showDemand=readBrowserPreference(demandPreferenceKey)==='true';
   showWenjie=readBrowserPreference(wenjiePreferenceKey)==='true';
   showShangjie=readBrowserPreference(shangjiePreferenceKey)==='true';
@@ -508,13 +524,16 @@ function toggleModel(id){
   gridRender();
   $$('[data-expand]').find(control=>control.dataset.expand===id)?.focus({preventScroll:true});
 }
-function togglePlanExpansion(action){
-  const kind=expansionActions[action];
-  bulkExpansion[kind]=!bulkRowsExpanded(kind);
+function setPlanExpansion(kind,expanded){
+  bulkExpansion[kind]=expanded;
   const generationRows=new Set(hierarchicalPlanning()?state.products.filter(p=>p.summary_generation).map(modelGroupKey):[]);
   for(const id of rowExpansion.keys()){
     if((generationRows.has(id)?'generations':'versions')===kind)rowExpansion.delete(id);
   }
+}
+function togglePlanExpansion(action){
+  const kind=expansionActions[action];
+  setPlanExpansion(kind,!bulkRowsExpanded(kind));
   gridRender();
   $(`[data-action="${action}"]`)?.focus({preventScroll:true});
 }
@@ -1168,10 +1187,10 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
   const draftRow=one&&gridDraft?gridRow(p.id):modelDraft;
   const canCorrectHistory=draftRow&&!isLock&&gridDraft.historicalReceiptCorrection;
   const contributors=canCorrectHistory&&draftRow.virtual?allProducts().filter(product=>modelGroupKey(product)===id):[];
-  if(draftRow&&one&&!isLock)labelContent=gridLabel(draftRow);
+  if(draftRow&&one&&field==='sop')labelContent=gridLabel(draftRow);
   if(!gridDraft&&level!=='total'&&showName)labelContent+=hiddenControl(level,id,one?`${p.model} · ${p.version}`:label);
   const nameCell=showName?`<th scope="row" class="sticky-name"${rowSpan>1?` rowspan="${rowSpan}"`:''}>${labelContent}</th>`:'';
-  if(field==='demand')return demandRow(ps,level,visibleMonths,nameCell,cls);
+  if(field==='demand'||field==='stock')return demandRow(ps,level,visibleMonths,nameCell,cls,field,blockStart);
   const cells=visibleMonths.map(m=>{
     const past=m<state.current_month?' past-month':'';
     let cell;
@@ -1239,11 +1258,23 @@ function demandLookupKey(brand,model,month) {
   const norm=v=>String(v||'').normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
   return JSON.stringify([norm(brand),norm(model),month]);
 }
-function demandQuantity(ps,month) {
+function hasStock(){return !!state?.plan_metrics?.some(r=>r.metric==='monthly_stock');}
+function planObservations(){
+  const result={stock:new Map(),demand:new Map()};
+  for(const r of state.plan_metrics||[]){
+    const index=r.metric==='monthly_stock'?result.stock:result.demand;
+    index.set(demandLookupKey(r.brand,r.model,r.month),r);
+  }
+  return result;
+}
+function demandQuantity(ps,month,field='demand',version=false) {
+  const index=(renderIndexes?.observations||planObservations())[field];
+  const observed=p=>index.get(demandLookupKey(p.brand,p.model,month));
+  if(version)return observed(ps[0])?.versions?.[ps[0].id]??null;
   const groups=new Map();for(const p of ps){const id=modelGroupKey(p);if(!groups.has(id))groups.set(id,[]);groups.get(id).push(p);}
   const valueFor=group=>{
-    const lookup=p=>renderIndexes?renderIndexes.demand.get(demandLookupKey(p.brand,p.model,month)):
-      (state.demand_plans||[]).find(r=>demandLookupKey(r.brand,r.model,r.month)===demandLookupKey(p.brand,p.model,month));
+    const lookup=p=>field==='stock'?observed(p):(renderIndexes?renderIndexes.demand.get(demandLookupKey(p.brand,p.model,month)):
+      (state.demand_plans||[]).find(r=>demandLookupKey(r.brand,r.model,r.month)===demandLookupKey(p.brand,p.model,month)))??observed(p);
     const row=lookup(group[0]);
     if(row?.quantity!=null)return row.quantity;
     const children=childProducts(group),members=new Map();for(const child of children){const id=modelGroupKey(child);if(!members.has(id))members.set(id,[]);members.get(id).push(child);}
@@ -1253,24 +1284,28 @@ function demandQuantity(ps,month) {
   const values=[...groups.values()].map(valueFor).filter(v=>v!=null);
   return values.length?values.reduce((sum,v)=>sum+v,0):null;
 }
-function demandRow(ps,level,visibleMonths,nameCell='',rowClass='') {
-  const yearly=year=>{const values=yearMonths(year).map(m=>demandQuantity(ps,m)).filter(v=>v!=null);return `<td class="annual-total number calendar-plan">${values.length?fmt(values.reduce((sum,v)=>sum+v,0)):''}</td>`;};
+function demandRow(ps,level,visibleMonths,nameCell='',rowClass='',field='demand',blockStart=false) {
+  const stock=field==='stock',value=m=>demandQuantity(ps,m,field,level==='version');
+  const yearly=year=>{const values=(stock?[year+"-12"]:yearMonths(year)).map(value).filter(v=>v!=null);return `<td class="annual-total number calendar-plan">${values.length?fmt(values.reduce((sum,v)=>sum+v,0)):''}</td>`;};
   const cls=rowClass||(level==='total'?'total-row':level==='brand'?'group-row':'model-row');
-  const cells=visibleMonths.map(m=>`<td class="number${m<state.current_month?' past-month':''}">${quantity({value:demandQuantity(ps,m)},'—')}</td>${range==='rolling'&&m.endsWith('-12')?yearly(m.slice(0,4)):''}`).join('');
-  return `<tr class="${cls} metric-demand-row${nameCell?' summary-start':''}" data-plan-metric="demand">${nameCell}<td class="sticky-metric"><span class="metric-label">要货计划</span></td>${cells}${range==='rolling'?'':yearly(planYear)}</tr>`;
+  const cells=visibleMonths.map(m=>`<td class="number${m<state.current_month?' past-month':''}">${quantity({value:value(m)},'—')}</td>${range==='rolling'&&m.endsWith('-12')?yearly(m.slice(0,4)):''}`).join('');
+  return `<tr class="${cls} metric-${field}-row${level==='version'?(blockStart?' metric-block-start':''):(nameCell?' summary-start':'')}" data-plan-metric="${field}"${level==='version'?` data-version="${esc(ps[0].id)}"`:''}>${nameCell}<td class="sticky-metric"><span class="metric-label">${stock?'月末库存':'要货计划'}</span></td>${cells}${range==='rolling'?'':yearly(planYear)}</tr>`;
 }
 function planRow(ps,label,level,id,visibleMonths,isOpen=false) {
   const committeeLevelRows=ps.length&&state.committee?visibleCommitteeLevels(level):[];
-  const rowSpan=(showLocks?2:1)+(showDemand?1:0)+committeeLevelRows.length;
-  const locks=showLocks?planMetricRow(ps,label,level,id,visibleMonths,'locks',{isOpen,rowSpan}):'';
-  return locks+(showDemand?planMetricRow(ps,label,level,id,visibleMonths,'demand',{isOpen,showName:!showLocks,rowSpan}):'')+
-    planMetricRow(ps,label,level,id,visibleMonths,'sop',{isOpen,showName:!showLocks&&!showDemand,rowSpan})+
+  const fields=[...(showLocks?['locks']:[]),...(showDemand?['demand']:[]),'sop',...(showStock?['stock']:[])];
+  const rowSpan=fields.length+committeeLevelRows.length;
+  return fields.map((field,i)=>planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen,showName:i===0,rowSpan})).join('')+
     (committeeLevelRows.length?committeeRows(ps,level,id,visibleMonths,committeeLevelRows):'');
 }
 function planVersionRows(ps,visibleMonths) {
   const levels=visibleCommitteeLevels('version');
   const period=range==='rolling'?[...new Set([...visibleMonths,...visibleMonths.filter(m=>m.endsWith('-12')).flatMap(m=>yearMonths(m.slice(0,4)))])]:visibleMonths;
-  return (showLocks?['locks','sop']:['sop']).map(field=>ps.filter(p=>!isModelPlan(p)&&!productHidden(p)).map((p,i)=>{
+  const fields=[];
+  if(showLocks&&versionDisplay.locks)fields.push('locks');
+  if(showDemand&&versionDisplay.demand)fields.push('demand');
+  fields.push('sop');
+  return fields.map(field=>ps.filter(p=>!isModelPlan(p)&&!productHidden(p)).map((p,i)=>{
     const rows=field==='sop'?levels.filter(level=>period.some(m=>
       committeeIndex.get(committeeKey(level,modelGroupKey(p),m))?.versions?.[p.id]!=null)):[];
     return planMetricRow([p],p.version,'version',p.id,visibleMonths,field,{blockStart:i===0,rowSpan:1+rows.length})+
@@ -1304,6 +1339,7 @@ function planning() {
   // Keep the indexes local to one render so refreshed data and edits can't reuse stale values.
   renderIndexes={
     months:new Set(planMonths()),
+    observations:planObservations(),
     demand:new Map((state.demand_plans||[]).map(r=>[demandLookupKey(r.brand,r.model,r.month),r])),
     modelSales:new Map(),
     generationSizes:new Map(),
@@ -1330,9 +1366,12 @@ function renderPlanning() {
     const label=i?'车型/版本':'品牌合计',flags=i?showCommitteeLevels:brandCommitteeLevels;
     return `<span class="committee-toggles" role="group" aria-label="上期计委 · ${label}"><span class="committee-toggle-label">${label}</span>${[1,2,3].map(level=>button(['','一级','二级','三级'][level],'toggle-committee','small lock-toggle',`data-committee-scope="${scope}" data-committee-level="${level}" aria-label="${label}显示上期${committeeLevels[level]}" aria-pressed="${flags[level-1]}"`)).join('')}</span>`;
   }).join(''):'';
+  const metricToggles=[['锁单','locks',showLocks],['要货计划','demand',showDemand]].map(([label,key,on])=>
+    `<span class="plan-toggle-group" role="group" aria-label="${label}"><span class="toggle-label">${label}</span>${
+      button('到车型','toggle-'+key,'small lock-toggle',`aria-pressed="${on&&!versionDisplay[key]}" aria-label="${label}到车型"`)}${
+      button('到版本','toggle-version-'+key,'small lock-toggle',`aria-pressed="${on&&versionDisplay[key]}" aria-label="${label}到版本"`)}</span>`).join('');
   const displayToggles=[
-    ['锁单','toggle-locks',showLocks],['要货计划','toggle-demand',showDemand],
-    ['问界','toggle-wenjie',showWenjie],['尚界','toggle-shangjie',showShangjie],
+    ['库存','toggle-stock',showStock],['问界','toggle-wenjie',showWenjie],['尚界','toggle-shangjie',showShangjie],
   ].map(([label,action,on])=>button(label,action,'small lock-toggle',`aria-pressed="${on}" aria-label="显示${label}"`));
   const expansionButtons=[['expand-versions','版本'],['expand-generations','合并代际']].map(([action,label])=>{
     const open=bulkRowsExpanded(expansionActions[action]);
@@ -1368,7 +1407,7 @@ function renderPlanning() {
   if (tools) tools.innerHTML = `
     <button type="button" class="button" popovertarget="plan-options"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>视图设置</button>
     ${!gridDraft ? `<div class="toolbar plan-actions">${secondary}</div>` : ''}`;
-  if (options) options.innerHTML = `${viewControls()}<div class="toolbar display-toggles">${committeeToggles}<span class="plan-toggle-group" role="group" aria-label="显示"><span class="toggle-label">显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开"><span class="toggle-label">展开</span>${expansionButtons.join('')}</span></div>`;
+  if (options) options.innerHTML = `${viewControls()}<div class="toolbar display-toggles">${committeeToggles}${metricToggles}<span class="plan-toggle-group" role="group" aria-label="显示"><span class="toggle-label">显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开"><span class="toggle-label">展开</span>${expansionButtons.join('')}</span></div>`;
   $('#app').innerHTML=`${pageHeading('planning')}
     ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear,ps)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;
   if(gridDraft)updateGridTotals();
@@ -2004,12 +2043,18 @@ async function handleAction(action,el) {
     $(`[data-committee-scope="${scope}"][data-committee-level="${level}"]`)?.focus({preventScroll:true});
     return;
   }
-  if(action==='toggle-demand'){showDemand=!showDemand;writeBrowserPreference(demandPreferenceKey,String(showDemand));planning();return;}
-  if(action==='toggle-locks'){
-    const scroll=$('.plan-card .table-scroll'),left=scroll?.scrollLeft||0;
-    showLocks=!showLocks;writeBrowserPreference(lockPreferenceKey,String(showLocks));planning();
-    $('.plan-card .table-scroll').scrollLeft=left;
-    $('[data-action="toggle-locks"]').focus({preventScroll:true});return;
+  if(action==='toggle-stock'){showStock=!showStock;writeBrowserPreference(stockPreferenceKey,String(showStock));gridRender();return;}
+  if(['toggle-demand','toggle-locks','toggle-version-demand','toggle-version-locks'].includes(action)){
+    const key=action.endsWith('locks')?'locks':'demand',versions=action.startsWith('toggle-version-');
+    const enabled=!(key==='locks'?showLocks:showDemand)||versionDisplay[key]!==versions;
+    versionDisplay[key]=versions;
+    if(enabled&&versions)setPlanExpansion('versions',true);
+    if(key==='locks')showLocks=enabled;else showDemand=enabled;
+    writeBrowserPreference(key==='locks'?lockPreferenceKey:demandPreferenceKey,String(enabled));
+    writeBrowserPreference(versionMetricKey,JSON.stringify(versionDisplay));
+    gridRender();
+    $(`[data-action="${action}"]`)?.focus({preventScroll:true});
+    return;
   }
   if(action==='export-plan')return exportPlans();
   if(action==='toggle-wenjie'||action==='toggle-shangjie'){
@@ -2092,7 +2137,7 @@ async function pollDataStatus({beforeRender=false}={}) {
       return;
     }
     const reload=generationViewError||generationStatusChanged(view)||sharedDataChanged(sync)||
-      sync.demand_revision!==state.demand_revision||sync.data_revision!==state.data_revision||
+      sync.plan_metrics_revision!==state.plan_metrics_revision||sync.demand_revision!==state.demand_revision||sync.data_revision!==state.data_revision||
       JSON.stringify(sync.source_refresh||{})!==JSON.stringify(state.source_refresh||{});
     if(beforeRender){
       if(reload)await load(false,stillCurrent);

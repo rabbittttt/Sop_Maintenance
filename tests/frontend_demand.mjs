@@ -25,6 +25,22 @@ assert.match(withoutLocks.split('</tr>')[0],/class="sticky-name" rowspan="2"/);
 assert.equal([...withoutLocks.matchAll(/class="sticky-name"/g)].length,1);
 run('showLocks=true');
 assert.match(run("calendarPlanCell(state.products,'2026','locks',true)"),/>123</);
+run(`state.plan_metrics=[
+  {brand:'智界',model:'R7 2027款',month:'2026-12',metric:'demand_plan',quantity:50,versions:{p:20}},
+  {brand:'智界',model:'R7 2027款',month:'2026-11',metric:'monthly_stock',quantity:77},
+  {brand:'智界',model:'R7 2027款',month:'2026-12',metric:'monthly_stock',quantity:0}
+];showStock=true;versionDisplay={locks:false,demand:true}`);
+assert.equal(run("demandQuantity(state.products,'2026-12')"),3000);
+assert.equal(run("demandQuantity(state.products,'2026-12','demand',true)"),20);
+assert.equal(run("demandQuantity(state.products,'2026-11','demand',true)"),null);
+const stock=run("planRow(state.products,'R7','model','g',['2026-11','2026-12'])");
+assert.match(stock,/rowspan="4"/);
+assert.match(stock,/月末库存.*?>77<.*?>0<.*?calendar-plan">0</);
+const detail=run("planVersionRows(state.products,['2026-12'])");
+assert.match(detail,/metric-demand-row.*?>20</);
+assert.doesNotMatch(detail,/metric-lock-row|3,000/);
+assert.equal(run("savedDisplayOptions(viewConfig()).versionDisplay.demand"),true);
+assert.equal(run("savedDisplayOptions(viewConfig()).versionDisplay.locks"),false);
 run(`state.products=[{id:'s',brand:'享界',model:'X4 2026款',summary_generation:'X4'}];state.generation_members={products:[{id:'a',brand:'享界',model:'S9 2026款',parent_generation:'X4'},{id:'b',brand:'享界',model:'S9T 2026款',parent_generation:'X4'}]};state.demand_plans=[{brand:'享界',model:'S9 2026款',month:'2026-12',quantity:10},{brand:'享界',model:'S9T 2026款',month:'2026-12',quantity:20}];`);
 assert.equal(run("demandQuantity(state.products,'2026-12')"),30);
 run("state.demand_plans.push({brand:'享界',model:'X4 2026款',month:'2026-12',quantity:0})");

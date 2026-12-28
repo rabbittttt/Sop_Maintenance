@@ -35,6 +35,24 @@ class ManualReportTest(unittest.TestCase):
         self.addCleanup(store.close)
         return Reconciliation(store, self.root)
 
+    def test_plan_metrics_only_confirmed_monthly_values(self):
+        pool = self.service.detail("workspace")
+        model = next(t["id"] for t in pool["targets"] if t["level"] == "model")
+        rows = [{"source_ref": str(i), "model": "M", "target_id": target, "period": "2026-12",
+                 "granularity": "month", "metric": metric, "quantity": quantity, "scope": "total"}
+                for i, (target, metric, quantity) in enumerate([
+                    (model, "monthly_stock", 0), ("a", "monthly_stock", 8), ("a", "demand_plan", 42)])]
+        pool = self.service.import_sources("workspace", {"owner":"录入", "revision":pool["revision"],
+            "source":{"type":"text", "name":"盘点", "raw_text":"库存和要货"}, "records":rows})
+        self.assertEqual(self.service.plan_metrics(self.sales), [])
+        before = self.service.plan_metrics_revision()
+        self.service.update_records("workspace", {"owner":"审核", "revision":pool["revision"], "changes":[
+            {"id":r["id"], "status":"confirmed"} for r in pool["records"]]})
+        self.assertGreater(self.service.plan_metrics_revision(), before)
+        metrics = {r["metric"]: r for r in self.service.plan_metrics(self.sales)}
+        self.assertEqual(metrics["monthly_stock"]["quantity"], 0)
+        self.assertEqual(metrics["demand_plan"]["versions"], {"a":42})
+
     def test_snapshot_freezes_shared_evidence_including_pending_and_unparsed_sources(self):
         pool = self.service.detail("workspace")
         rows = [{"source_ref":month, "model":"M", "target_id":"a", "period":month, "granularity":"month",

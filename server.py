@@ -445,6 +445,8 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     # between these reads must not make stale rows look current.
                     with store.lock:
                         state = store.state()
+                        state["plan_metrics"] = reconcile_service().plan_metrics(state)
+                        state["plan_metrics_revision"] = reconcile_service().plan_metrics_revision()
                         state["data_revision"] = store.data_revision()
                         state["view_revisions"] = view_revisions(store)
                         state["weekly_maintenance"] = weekly_maintenance.status(store)
@@ -481,6 +483,7 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                             "weekly_maintenance": weekly_maintenance.status(store, now),
                             "generation_view": generation_view,
                             "demand_revision": demand.revision(store),
+                            "plan_metrics_revision": reconcile_service().plan_metrics_revision(),
                         }
                     status_payload["source_refresh"] = source_refresh.status()
                     if snapshot_backup:

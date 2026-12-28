@@ -624,6 +624,50 @@ class Reconciliation:
             result.append(record)
         return result
 
+    def plan_metrics_revision(self):
+        row = self.db.execute("SELECT revision FROM reconcile_rounds WHERE id='workspace'").fetchone()
+        return row[0] if row else 0
+
+    def plan_metrics(self, data):
+        """Expose only confirmed monthly quantities, without any source contents."""
+        from .plan_scope import generation_model_groups, is_model_plan
+        from .reconcile_baseline import _target_id_for_products
+        from .reconcile_engine import _metric_versions, _metric_value
+
+        products = [p for p in data["products"] + data.get("generation_members", {}).get("products", [])
+                    if not p.get("read_only")]
+        cells = defaultdict(list)
+        for record in self._records("workspace"):
+            if (record["metric"] in ("monthly_stock", "demand_plan") and record["status"] == "confirmed"
+                    and record["granularity"] == "month"):
+                cells[record["target_id"], record["metric"], record["period"]].append(record)
+        if not cells:
+            return []
+        cutoff = self.store.clock().date().isoformat()
+        amounts = defaultdict(dict)
+        for (target, metric, month), rows in cells.items():
+            selected, _ = _metric_versions(rows, METRICS[metric], cutoff)
+            quantity, coverage = _metric_value(selected, METRICS[metric], lambda *_: None, corroborate=True)
+            if coverage is not None:
+                amounts[target, metric][month] = quantity
+
+        result = []
+        for (brand, model, parent), group in generation_model_groups(products)[0]:
+            summary = next((p for p in group if p.get("summary_generation") and is_model_plan(p)), None)
+            target = summary["id"] if summary else _target_id_for_products(brand, model, parent)
+            for metric in ("monthly_stock", "demand_plan"):
+                versions = defaultdict(dict)
+                for p in group:
+                    if not is_model_plan(p):
+                        for month, value in amounts.get((p["id"], metric), {}).items():
+                            versions[month][p["id"]] = value
+                totals = amounts.get((target, metric), {})
+                for month in sorted(totals.keys() | versions.keys()):
+                    detail = versions.get(month, {})
+                    result.append({"brand": brand, "model": model, "month": month, "metric": metric,
+                                   "quantity": totals.get(month, sum(detail.values())), "versions": detail})
+        return result
+
     def observation_history(self, target_id, location, period, metric):
         validate_month(period)
         if metric not in VERSIONED_METRICS or not target_id:
