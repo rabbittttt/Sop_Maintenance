@@ -741,7 +741,7 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .plan-table .sticky-name small { margin-left: 6px; color: #66717e; font-size: var(--type-note); font-weight: 400; white-space: nowrap; }
 .annual-sheet .plan-table .metric-label { color: #536071; font-size: var(--type-table); font-weight: 400; display: inline-flex; align-items: center; }
 .annual-sheet .plan-table .plan-label { color: var(--primary-hover); font-weight: 500; }
-.annual-sheet .plan-table .committee-row .sticky-metric { font-size: var(--type-note); font-weight: 500; color: var(--muted); }
+.annual-sheet .plan-table .committee-row .sticky-metric { font-size: var(--type-table); font-weight: 500; color: #798391; }
 
 /* Hierarchy & Typography weight differentiation */
 .annual-sheet .plan-table tbody td.number {
@@ -751,7 +751,7 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .plan-table tbody .version-row td.number { font-weight: 500; color: #2b3a4f; }
 .annual-sheet .plan-table tbody .metric-lock-row td.number { font-weight: 500; color: #526378; }
 .annual-sheet .plan-table tbody .version-row.metric-lock-row td.number { font-weight: 400; color: #64748b; }
-.annual-sheet .plan-table tbody .committee-row td.number { font-size: var(--type-table); font-weight: 500; color: #475569; }
+.annual-sheet .plan-table tbody .committee-row td.number { font-weight: 500; color: #798391; }
 .annual-sheet .plan-table tbody .number .edit-cell { color: var(--navy); font-size: inherit; font-weight: inherit; line-height: inherit; }
 .annual-sheet .plan-table tbody .group-row td.number,
 .annual-sheet .plan-table tbody .total-row td.number,
