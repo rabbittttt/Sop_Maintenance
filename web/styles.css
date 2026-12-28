@@ -747,7 +747,7 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .plan-table tbody td.number {
   color: #172334; font-size: var(--type-table); font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums;
 }
-.annual-sheet.rolling-sheet .plan-table tbody td.number { font-size: 14px; }
+.annual-sheet:is(.rolling-sheet, :not(.option-sheet)) .plan-table tbody td.number { font-size: 14px; }
 .annual-sheet .plan-table tbody .version-row td.number { font-weight: 500; color: #2b3a4f; }
 .annual-sheet .plan-table tbody .metric-lock-row td.number { font-weight: 500; color: #526378; }
 .annual-sheet .plan-table tbody .version-row.metric-lock-row td.number { font-weight: 400; color: #64748b; }
