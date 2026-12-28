@@ -242,7 +242,8 @@ function adjustmentMatrix(rows,brand='',rowIndices=null,meetingsData=null){
     return `<tbody>${lines}</tbody>`;
   }).join('');
   const span=ordered.length?2:1;
-  return `<div class="table-scroll adjustment-grid" tabindex="0" aria-label="${esc(brand?`${brand}车型计委对比`:'车型计委对比')}">
+  const pane=meetingsData?'class="table-scroll adjustment-brand-table"':'class="table-scroll adjustment-grid" tabindex="0"';
+  return `<div ${pane} aria-label="${esc(brand?`${brand}车型计委对比`:'车型计委对比')}">
     <table class="adjustment-matrix" style="--meetings:${ordered.length}">
       <colgroup><col class="adjustment-model"><col class="adjustment-metric"></colgroup>
       ${[...months.values()].map(n=>`<colgroup span="${n}"></colgroup>`).join('')}
@@ -269,14 +270,17 @@ function adjustmentBrandSections(rows,brandOf){
     group.indices.push(index);
   });
   if(groups.length===1)return adjustmentMatrix(groups[0].rows,groups[0].brand,groups[0].indices);
-  return groups.map(({brand,rows:groupRows,indices})=>{
+  let widest=0;
+  const sections=groups.map(({brand,rows:groupRows,indices})=>{
     const meetingsData=adjustmentMeetings(groupRows,brand);
     const count=meetingsData.ordered.length;
+    widest=Math.max(widest,count);
     return `<section class="adjustment-brand-group" data-adjustment-brand="${esc(brand)}">
       <div class="adjustment-brand-head"><h3>${esc(brand)}</h3><span class="adjustment-note">${fmt(groupRows.length)} 个车型 · ${count?`${fmt(count)} 场计委`:'暂无可排序计委'}</span></div>
       ${adjustmentMatrix(groupRows,brand,indices,meetingsData)}
     </section>`;
   }).join('');
+  return `<div class="table-scroll adjustment-grid" tabindex="0" aria-label="各品牌车型计委对比" style="--meetings:${widest}">${sections}</div>`;
 }
 function renderAdjustments(host,{series,summary},view){
   const months=[...new Set(series.map(row=>row.month))].sort().reverse();
