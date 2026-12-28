@@ -172,11 +172,8 @@ dialog:has(#committee-comparison) { width: min(980px, calc(100vw - 32px)); }
 dialog:has(#snapshot-comparison) { width: min(900px, calc(100vw - 32px)); }
 
 .adjustment-report { min-width: 0; }
-.adjustment-report .panel-head { padding: 10px 14px; gap: 8px 12px; }
-.adjustment-filters, .adjustment-actions { display: flex; align-items: center; gap: 14px; min-width: 0; max-width: 100%; }
-.adjustment-filters .field { min-width: 0; white-space: nowrap; }
-.adjustment-filters select { min-width: 0; max-width: 18rem; text-overflow: ellipsis; }
-.adjustment-filters .field:first-child { flex: none; }
+#page-tools:not([popover]) #adjustment-model { max-width: 18rem; text-overflow: ellipsis; }
+#page-tools:not([popover]) .adjustment-actions { padding-left: 8px; border-left: 1px solid var(--border); }
 #adjustment-month { font-weight: 600; font-variant-numeric: tabular-nums; }
 .adjustment-grid {
   --model-col: 182px; --metric-col: 80px; --meeting-col: 112px; --receipt-col: 108px; --month-band: 34px;
@@ -259,11 +256,7 @@ dialog:has(.adjustment-detail) { width: min(1140px, calc(100vw - 24px)); }
 .adjustment-counts { padding: 6px 0 12px; }
 .adjustment-issues { margin: 0; font-size: var(--type-table); padding: 12px 0; color: var(--amber); }
 @media (max-width: 760px) {
-  .adjustment-report .panel-head { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); padding: 8px; }
   .adjustment-brand-head { padding: 8px 10px; }
-  .adjustment-filters { display: contents; }
-  .adjustment-filters select { flex: 1; width: 0; max-width: none; padding-inline: 6px; }
-  .adjustment-actions { justify-content: flex-end; gap: 8px; white-space: nowrap; }
   .adjustment-grid {
     --model-col: 104px; --metric-col: 55px; --receipt-col: 80px;
     --meeting-col: clamp(66px, calc((100cqw - var(--model-col) - var(--metric-col)) / 3), 92px);

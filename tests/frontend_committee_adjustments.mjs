@@ -22,6 +22,7 @@ const makeElement = (id = '') => {
 
 const selectors = [
   '#app',
+  '#page-tools',
   '#adjustment-series',
   '#adjustment-month',
   '#adjustment-brand',
@@ -103,6 +104,10 @@ run("renderAdjustments(document.querySelector('#app'), __report, {model:'', bran
 
 const results = nodes.get('#adjustment-series');
 const allHtml = results.innerHTML;
+for (const id of ['adjustment-month','adjustment-brand','adjustment-model','adjustment-summary']) {
+  assert.ok(nodes.get('#page-tools').innerHTML.includes(`id="${id}"`));
+  assert.ok(!nodes.get('#app').innerHTML.includes(`id="${id}"`));
+}
 const sectionMatches = [...allHtml.matchAll(/<section class="adjustment-brand-group" data-adjustment-brand="([^"]+)">([\s\S]*?)<\/section>/g)];
 assert.equal(sectionMatches.length, 2, 'Expected two brand sections under 全部品牌.');
 

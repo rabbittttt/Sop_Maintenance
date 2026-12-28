@@ -288,19 +288,16 @@ function renderAdjustments(host,{series,summary},view){
     const settled=new Set(series.filter(row=>row.receipt!=null).map(row=>row.month));
     view.month=months.find(month=>settled.has(month))||months.find(month=>month<=state.current_month)||months.at(-1)||'';
   }
-  host.innerHTML=pageHeading('adjustments')+`<section class="card adjustment-report">
-    <div class="panel-head">
-      <div class="adjustment-filters">
-        <label class="field inline-field">目标月<select id="adjustment-month" ${months.length?'':'disabled'}>${months.map(month=>opt(month,month,view.month)).join('')||opt('','—','')}</select></label>
-        <label class="field inline-field">品牌<select id="adjustment-brand"></select></label>
-        <label class="field inline-field">车型<select id="adjustment-model"></select></label>
-      </div>
-      <div class="adjustment-actions"><span class="adjustment-note">单位（台）</span>
-        <button class="button small" id="adjustment-summary" type="button" aria-haspopup="dialog">全样本汇总</button></div>
-    </div>
-    <div id="adjustment-series"></div></section>`;
+  const tools=$('#page-tools');
+  tools.innerHTML=`
+    <label class="field inline-field">目标月<select id="adjustment-month" ${months.length?'':'disabled'}>${months.map(month=>opt(month,month,view.month)).join('')||opt('','—','')}</select></label>
+    <label class="field inline-field">品牌<select id="adjustment-brand"></select></label>
+    <label class="field inline-field">车型<select id="adjustment-model"></select></label>
+    <div class="toolbar adjustment-actions"><span class="adjustment-note">单位（台）</span>
+      <button class="button small" id="adjustment-summary" type="button" aria-haspopup="dialog">全样本汇总</button></div>`;
+  host.innerHTML=pageHeading('adjustments')+'<section class="card adjustment-report" id="adjustment-series"></section>';
   const results=$('#adjustment-series',host);
-  const monthSelect=$('#adjustment-month',host),brandSelect=$('#adjustment-brand',host),modelSelect=$('#adjustment-model',host);
+  const monthSelect=$('#adjustment-month',tools),brandSelect=$('#adjustment-brand',tools),modelSelect=$('#adjustment-model',tools);
   const names=new Map(series.map(row=>[row.model_key,committeeModelName(row.model_key)]));
   const brandOf=row=>committeeModelInfo(row.model_key).brand;
   let current=[],filtered=[];
@@ -331,13 +328,14 @@ function renderAdjustments(host,{series,summary},view){
       <div class="adjustment-note">${esc(adjustmentScope[row.scope])} · ${esc(row.status)}${row.receipt!=null?` · 入库 ${fmt(row.receipt)} 台`:''}${row.net!=null?` · 净改善 ${adjustmentResult(row.net)} 台`:''}</div>
       ${adjustmentSeriesDetail(row)}</section>`);
   };
-  $('#adjustment-summary',host).onclick=()=>openDialog(`<section class="adjustment-detail"><h2>全样本汇总</h2>${adjustmentSummary(summary)}</section>`);
+  $('#adjustment-summary',tools).onclick=()=>openDialog(`<section class="adjustment-detail"><h2>全样本汇总</h2>${adjustmentSummary(summary)}</section>`);
   modelSelect.onchange=e=>{view.model=e.target.value;showSeries();};
   brandSelect.onchange=e=>{view.brand=e.target.value;showBrand();};
   monthSelect.onchange=e=>{view.month=e.target.value;showMonth();};
   showMonth();
 }
 async function adjustmentsPage(){
+  clearPageTools();
   const request=++activeRequest,host=$('#app');
   host.innerHTML='<div class="loading-state" role="status"><span class="loading-spinner" aria-hidden="true"></span><strong>正在读取计委调整记录</strong></div>';
   try{
