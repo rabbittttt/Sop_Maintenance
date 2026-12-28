@@ -735,8 +735,10 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .plan-table tbody .summary-start:first-child > td { border-top: 0; }
 .annual-sheet .plan-table tbody .metric-block-start > th,
 .annual-sheet .plan-table tbody .metric-block-start > td { border-top: 1px solid var(--border-strong); }
+.annual-sheet:not(.option-sheet) .plan-table tbody tr.model-row > :is(th, td) { border-top: 0; }
+.option-sheet .plan-table tbody th.sticky-name[rowspan] { border-bottom: 1px solid #aeb7c1; }
 .annual-sheet .plan-table tbody th.sticky-name[rowspan] {
-  vertical-align: middle; padding-top: 6px; padding-bottom: 6px; border-bottom: 1px solid #aeb7c1;
+  vertical-align: middle; padding-top: 6px; padding-bottom: 6px;
 }
 .annual-sheet .plan-table .sticky-name small { margin-left: 6px; color: #66717e; font-size: var(--type-note); font-weight: 400; white-space: nowrap; }
 .annual-sheet .plan-table .metric-label { color: #536071; font-size: var(--type-table); font-weight: 400; display: inline-flex; align-items: center; }
@@ -857,7 +859,7 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .annual-sheet .plan-table tbody tr:focus-within > .annual-total { background: #f5edd4; }
 .annual-sheet .plan-table tbody .past-month .edit-cell:hover { background: #dce6f7; border-color: #8fa9db; }
 .annual-sheet .plan-table tbody tr:last-child > th,
-.annual-sheet .plan-table tbody tr:last-child > td { border-bottom: 0; }
+.option-sheet .plan-table tbody tr:last-child > td { border-bottom: 0; }
 
 /* Disclosure Gutter & Hierarchy Indentation */
 :is(.annual-sheet, .match-report) .model-name {
