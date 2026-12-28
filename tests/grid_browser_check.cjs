@@ -158,6 +158,11 @@ async function checkCommitteeComparison(page,state) {
   const order=['智界','享界','尊界','尚界','问界'];
   const brands=async labels=>(await labels.allTextContents()).map(name=>name.split(' · ')[0]);
   const selected=id=>detail.getByText('已选记录 #'+id,{exact:true}).waitFor();
+  const backToMeeting=async id=>{
+    await detail.getByRole('heading',{name:new RegExp('记录 #'+id+'$')}).waitFor();
+    await detail.getByRole('button',{name:'查看合集'}).click();
+    await selected(id);
+  };
   for(const width of [1440,375]){
     await page.setViewportSize({width,height:900});
     const panels=page.locator('.history-archive-nav > .card');
@@ -167,9 +172,15 @@ async function checkCommitteeComparison(page,state) {
     assert.equal(await page.locator('[data-committee-decision="1"] .badge').innerText(),'3 个车型');
     const meetings=panels.first().locator('.committee-batch');
     assert.equal(await meetings.count(),2);
-    assert.match(await meetings.first().innerText(),/决议日 2026-10-20/);
-    assert.deepEqual(await meetings.last().locator('strong').allTextContents(),['决议日 2026-10-03','决议日 2026-10-03','决议日 待补填']);
-    assert.match(await page.locator('[data-committee-decision="4"] small').innerText(),/录入 2026-10-22/);
+    assert.match(await meetings.first().locator('.committee-entry').getAttribute('title'),/决议日 2026-10-20/);
+    assert.deepEqual(await meetings.last().locator('.committee-entry > span:nth-child(2)').allTextContents(),['10-03','10-03','待补填']);
+    assert.match(await page.locator('[data-committee-decision="4"]').getAttribute('title'),/录入 2026-10-22/);
+    const meeting=meetings.last().locator('[data-committee-batch]');
+    const entry=meetings.last().locator('.committee-entry').first();
+    assert.ok((await meeting.boundingBox()).height>(await entry.boundingBox()).height);
+    await meeting.click();
+    await selected(4);
+    assert.equal(await meeting.getAttribute('aria-pressed'),'true');
     await page.locator('[data-snapshot="2"]').click();
     await page.locator('#snapshot-detail h2').filter({hasText:'月度快照'}).waitFor();
     const grid=page.locator('#snapshot-detail .table-scroll');
@@ -203,7 +214,13 @@ async function checkCommitteeComparison(page,state) {
     }
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.locator('[data-committee-decision="1"]').click();
-    await selected(1);
+    await detail.getByRole('heading',{name:/记录 #1$/}).waitFor();
+    assert.equal(await page.locator('[data-committee-decision="1"]').getAttribute('aria-pressed'),'true');
+    assert.equal(await meeting.getAttribute('aria-pressed'),'false');
+    assert.deepEqual(await brands(detail.locator('[aria-label="计委车型总量"] .archive-model')),['智界','享界','尚界']);
+    assert.equal(await detail.locator('[data-action="correct-record"]').getAttribute('data-kind'),'committee');
+    assert.equal(await detail.getByText('数量冲突').count(),0);
+    await backToMeeting(1);
     const totals=detail.locator('[aria-label="计委车型总量"]');
     const modelNames=totals.locator('.archive-model');
     const cells=name=>totals.locator('tr.model-row').filter({hasText:name}).locator('td.number:not(.annual-total,.past-month)');
@@ -264,7 +281,7 @@ async function checkCommitteeComparison(page,state) {
     assert.deepEqual((await versions.locator('thead th').allTextContents()).slice(2),committeeColumns(4,'版本计划'));
     assert.deepEqual(await versions.locator('tbody tr').first().locator('td.number').allTextContents(),[...Array(9).fill('—'),'0','—','—','0','12,345','12,345']);
     await page.locator('[data-committee-decision="2"]').click();
-    await selected(2);
+    await backToMeeting(2);
     assert.deepEqual(await brands(modelNames),order);
     assert.equal(await cells('智界').nth(2).innerText(),'9,500');
     assert.equal(await detail.getByText('数量冲突').count(),1);
@@ -308,7 +325,7 @@ async function checkCommitteeComparison(page,state) {
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const remove=detail.getByRole('button',{name:'删除记录'});
     await page.locator('[data-committee-decision="2"]').click();
-    await selected(2);
+    await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
     const confirm=page.getByRole('dialog',{name:'永久删除计委记录 #2？'});
     await remove.click();
     await confirm.waitFor();
@@ -339,22 +356,22 @@ async function checkCommitteeComparison(page,state) {
   await page.locator('.top-nav [data-page="history"]').click();
   editableIds=[2];
   await page.locator('[data-committee-decision="1"]').click();
-  await selected(1);
+  await backToMeeting(1);
   await detail.locator('[data-action="correct-record"]').click();
   await page.locator('#correction-form').waitFor();
   assert.ok(await page.locator('#correction-form [name=mode][value=void]').isHidden());
   assert.ok(await page.locator('#correction-form tbody tr').evaluateAll(rows=>rows.every(r=>r.innerText.includes('#2'))));
   await page.keyboard.press('Escape');
   await page.locator('[data-committee-decision="2"]').click();
-  await selected(2);
+  await detail.getByRole('heading',{name:/记录 #2$/}).waitFor();
   assert.equal(await detail.getByRole('button',{name:'删除记录'}).count(),0);
   assert.ok(await detail.getByRole('button',{name:'修改 / 作废'}).isVisible());
   await page.route(origin+'/api/committee-decisions/1',route=>route.fulfill({json:{
     decision:{...items[0],correction_status:'已作废'},amounts:[],batch_amounts:rows.filter(r=>r.decision_id===4)
   }}));
   await page.locator('[data-committee-decision="1"]').click();
-  await detail.getByText('已选记录 #1 · 已作废').waitFor();
-  assert.deepEqual(await brands(detail.locator('.archive-model')),['智界','问界']);
+  await detail.getByRole('heading',{name:/记录 #1 · 已作废/}).waitFor();
+  assert.equal(await detail.locator('table').count(),0);
   assert.equal(await detail.getByRole('button',{name:'修改 / 作废'}).count(),0);
   assert.equal(await check.count(),0);
   await page.route(origin+'/api/committee-decisions/3',route=>route.fulfill({json:{
@@ -410,7 +427,7 @@ async function checkCommitteeSupplement(page,state){
     await page.locator('#receipt-save').click();
     await page.locator('main .empty-state, .match-scores').first().waitFor();
     await page.locator('.top-nav [data-page="history"]').click();
-    await page.locator('[data-committee-decision="12"].active').waitFor();
+    await page.locator('.committee-batch:has([data-committee-decision="12"]) .committee-meeting.active').waitFor();
     const table=page.locator('[aria-label="计委车型总量"]');
     await table.waitFor();
     assert.ok(await table.locator('.model-row td.number').filter({hasText:/^500$/}).first().evaluate(cell=>{
@@ -435,7 +452,7 @@ async function checkCommitteeSupplement(page,state){
       channel.close();
     });
     await table.locator('.total-row .annual-total').filter({hasText:/^0$/}).waitFor({timeout:4000});
-    assert.equal(await page.locator('[data-committee-decision="12"].active').count(),1);
+    assert.equal(await page.locator('.committee-batch:has([data-committee-decision="12"]) .committee-meeting.active').count(),1);
   }
 }
 
@@ -482,7 +499,7 @@ async function checkArchiveReceipts(page,state){
     await page.setViewportSize({width,height:900});
     await page.reload();
     await page.locator('.top-nav [data-page="history"]').click();
-    await page.locator('[data-committee-decision="21"]').click();
+    await page.locator('[data-committee-batch="21"]').click();
     const committee=page.locator('[aria-label="计委车型总量"]');
     await committee.waitFor();
     await totals(committee,true);
@@ -543,7 +560,7 @@ async function checkEarlyReceipts(page,state){
     await page.setViewportSize({width,height:900});
     await page.reload();
     await page.locator('.top-nav [data-page="history"]').click();
-    await page.locator('[data-committee-decision="31"]').click();
+    await page.locator('[data-committee-batch="31"]').click();
     const grid=page.locator('[aria-label="计委车型总量"]');
     await grid.waitFor();
     const annual=['100','100','100','100','100','—','—','50','300','—','—','—','850'];
@@ -564,10 +581,10 @@ async function checkEarlyReceipts(page,state){
     await page.locator('#committee-selected-only').click();
     assert.equal(await grid.innerText(),combined);
     await page.locator('[data-committee-decision="32"]').click();
+    await page.getByText('暂无已填写的计委量').waitFor();
+    await page.getByRole('button',{name:'查看合集'}).click();
     await page.getByText('已选记录 #32',{exact:true}).waitFor();
     assert.equal(await grid.innerText(),combined);
-    await page.locator('#committee-selected-only').click();
-    await page.getByText('暂无已填写的计委量').waitFor();
     await page.locator('[data-committee-decision="33"]').click();
     await grid.waitFor();
     assert.equal(await grid.innerText(),combined);
@@ -1284,7 +1301,7 @@ async function checkHistoryEntry(page,state) {
   batch_amounts.pop();
   await page.locator('[data-page="history"]').click();
   await page.locator('[data-committee-decision="15"]').waitFor();
-  assert.equal(await page.locator('[data-committee-decision="15"] p').innerText(),'按车型 · 计划月份 2025-09—2027-01');
+  assert.match(await page.locator('[data-committee-decision="15"]').getAttribute('title'),/按车型 · 计划月份 2025-09—2027-01/);
 }
 
 async function checkLegacyMatching(page,state) {

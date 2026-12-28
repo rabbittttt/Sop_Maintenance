@@ -2156,15 +2156,22 @@ document.addEventListener('click',async e=>{
     if(el.dataset.range){range=el.dataset.range;planning();return;}
     if(el.dataset.edit){requireWrite();await editInGrid(el.dataset.edit,el.dataset.month);return;}
     if(el.dataset.detail){await showDetail(el.dataset.detail);return;}
-    if(el.dataset.snapshot||el.dataset.committeeDecision){
-      const request=++activeRequest,decision=el.dataset.committeeDecision;
+    if(el.dataset.snapshot||el.dataset.committeeDecision||el.dataset.committeeBatch){
+      const request=++activeRequest,decision=el.dataset.committeeDecision||el.dataset.committeeBatch;
       const detail=await api(decision?`/api/committee-decisions/${encodeURIComponent(decision)}`:
         `/api/snapshots/${encodeURIComponent(el.dataset.snapshot)}?view=plans`);
       if(page!=='history'||request!==activeRequest)return;
       currentSnapshot=decision?null:detail;
-      currentCommitteeDecision=decision?detail:null;
-      $$('[data-snapshot],[data-committee-decision]').forEach(button=>button.classList.toggle('active',button===el));
-      if(decision)renderCommitteeDecision(detail);else renderSnapshot(detail);
+      $$('[data-snapshot]').forEach(button=>button.classList.toggle('active',button===el));
+      if(decision)renderCommitteeDecision(detail,Boolean(el.dataset.committeeDecision));
+      else{
+        currentCommitteeDecision=null;
+        $$('.committee-batch .active').forEach(button=>{
+          button.classList.remove('active');
+          button.setAttribute('aria-pressed','false');
+        });
+        renderSnapshot(detail);
+      }
       return;
     }
     if(el.dataset.matchDecision||el.dataset.operationDecision){

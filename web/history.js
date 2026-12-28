@@ -86,7 +86,7 @@ function rememberCommitteeEntry(saved,changes){
   }
   notifyCommitteeUpdate();
 }
-function committeeHistory(items,selectedId,filledCounts={}){
+function committeeHistory(items,filledCounts={}){
   if(!state.committee)return '';
   const batches=new Map();
   for(const item of items){
@@ -97,16 +97,22 @@ function committeeHistory(items,selectedId,filledCounts={}){
   const record=(item,title)=>{
     const count=filledCounts[item.id]??item.model_count;
     const badge=item.correction_status||count+' 个车型';
-    const scopeText=committeeScopeName(item)+committeeHistoryMonths(item);
-    const scope=esc(scopeText);
+    const scope=committeeScopeName(item),scopeText=scope+committeeHistoryMonths(item);
+    const date=item.meeting_date||'待补填';
     const meta=`录入 ${dateText(item.recorded_at)} · ${item.owner}`;
     const search=[title,`决议日 ${item.meeting_date||'待补填'}`,`#${item.id}`,badge,scopeText,
       (item.brands||[]).join(' '),(item.model_keys||[]).map(committeeModelName).join(' '),meta].join(' ');
-    return `<button class="snapshot-item${item.id===selectedId?' active':''}" type="button" data-committee-decision="${esc(item.id)}" data-committee-level="${esc(item.level)}" data-search="${esc(search)}">
-      <div><strong>决议日 ${esc(item.meeting_date||'待补填')}</strong><span>#${esc(item.id)}</span><span class="badge neutral">${esc(badge)}</span></div>
-      <p title="${scope}">${scope}</p><small title="${esc(meta)}">${esc(meta)}</small></button>`;
+    const description=`记录 #${item.id} · 决议日 ${date} · ${scopeText} · ${badge} · ${meta}`;
+    return `<button class="snapshot-item committee-entry" type="button" data-committee-decision="${esc(item.id)}"
+      data-committee-level="${esc(item.level)}" data-search="${esc(search)}" title="${esc(description)}" aria-label="${esc(description)}">
+      <span>#${esc(item.id)}</span><span>${esc(item.meeting_date?date.slice(5):date)}</span>
+      <strong>${esc(scope)}</strong><span class="badge neutral">${esc(badge)}</span></button>`;
   };
-  const records=[...batches].map(([title,batch])=>`<section class="committee-batch"><h3>${esc(title)}</h3>${batch.map(item=>record(item,title)).join('')}</section>`).join('');
+  const records=[...batches].map(([title,batch])=>{
+    const first=batch.find(item=>item.correction_status!=='已作废')||batch[0];
+    return `<section class="committee-batch"><h3><button type="button" class="snapshot-item committee-meeting" data-committee-batch="${esc(first.id)}">
+      <span>${esc(title)}</span><span>合集</span></button></h3>${batch.map(item=>record(item,title)).join('')}</section>`;
+  }).join('');
   return `<section class="card page-section"><div class="panel-head"><h2>计委记录</h2><span class="history-filter-count" id="committee-filter-count" hidden></span><button type="button" class="button small" id="open-adjustments" data-page="adjustments">计委调整复盘</button></div>${records?`<div class="snapshot-list">${records}<div class="empty-state compact filter-empty" id="committee-filter-empty" hidden>无匹配的计委记录</div></div>`:'<div class="empty-state">暂无计委记录</div>'}</section>`;
 }
 const adjustmentView={model:'',brand:'',month:''};
@@ -660,6 +666,13 @@ function filledCommitteeModels(rows){
 }
 function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
   const {decision,amounts}=detail;
+  currentCommitteeDecision={...detail,selectedOnly};
+  const entry=$(`[data-committee-decision="${decision.id}"]`);
+  const active=selectedOnly?entry:entry?.closest('.committee-batch').querySelector('[data-committee-batch]');
+  $$('.committee-batch button').forEach(button=>{
+    button.classList.toggle('active',button===active);
+    button.setAttribute('aria-pressed',String(button===active));
+  });
   const batch=detail.batch_amounts||[];
   const recordIds=new Set(batch.map(row=>row.decision_id));
   // Quantities can belong to other records. Dates, versions and deletion stay on the selection.
@@ -678,7 +691,7 @@ function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
       <h2>${esc(committeeBatchTitle(decision))}${combined?'':' · '+selected}</h2>
       ${combined?`<span>同次 ${recordIds.size} 条有效记录 · ${calendar.models.size} 个填报车型</span>`:''}
       ${conflicts?`<span class="badge warn">${conflicts} 项冲突</span>`:''}
-      ${canCompare&&amounts.length?`<button type="button" class="button small lock-toggle" id="committee-selected-only" aria-pressed="${selectedOnly}">仅看本条</button>`:''}
+      ${canCompare&&amounts.length?`<button type="button" class="button small lock-toggle" id="committee-selected-only">${selectedOnly?'查看合集':'仅看本条'}</button>`:''}
       </div><p>${combined?`<strong>已选${selected}</strong> · `:''}${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>
       <div class="toolbar">${correct}${amounts.length?button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small'):''}
         ${canDelete?'<button type="button" class="button small danger" id="delete-committee" aria-haspopup="dialog">删除记录</button>':''}
@@ -762,7 +775,7 @@ function editMeetingDate(){
       });
       if(form.isConnected&&$('#edit-dialog').open)closeDialog();
       notifyCommitteeUpdate();
-      currentCommitteeDecision=detail;await load();toast('决议日期已保存');
+      currentCommitteeDecision={...detail,selectedOnly:currentCommitteeDecision?.selectedOnly};await load();toast('决议日期已保存');
     }catch(err){
       if(!form.isConnected||!$('#edit-dialog').open)return toast(err.message,true);
       $('.inline-error',form).textContent=err.message;
@@ -847,7 +860,7 @@ async function historyPage(saved=null,deleted=null) {
     <div class="toolbar">${button('保存临时计划快照','create-snapshot','primary small')}</div>`;
   $('#app').innerHTML=pageHeading('history')+`<section class="history-archive" aria-label="快照档案">${backupWarning}
     <div class="history-archive-body"><div class="history-archive-nav">
-    ${committeeHistory(committees.items,decisionId,committees.filled_model_counts)}
+    ${committeeHistory(committees.items,committees.filled_model_counts)}
     <section class="card" aria-label="快照列表">
       <div class="panel-head"><h2>计划快照</h2><span class="history-filter-count" id="snapshot-filter-count" hidden></span><button type="button" class="button small" id="open-snapshot-comparison" aria-haspopup="dialog"${snapshotList.length<2?' disabled title="至少需要两份快照"':''}>比较快照</button></div>
       ${rows?`<div class="snapshot-list">${rows}<div class="empty-state compact filter-empty" id="snapshot-filter-empty" hidden>无匹配的计划快照</div></div>`:'<div class="empty-state compact">暂无快照</div>'}
@@ -915,11 +928,11 @@ async function historyPage(saved=null,deleted=null) {
     if(page!=='history'||request!==activeRequest)return;
     if(decisionId==null){currentSnapshot=detail;renderSnapshot(detail);}
     else{
-      currentCommitteeDecision=detail;
+      const selectedOnly=currentCommitteeDecision?.decision.id===decisionId&&currentCommitteeDecision.selectedOnly;
       pendingCommitteeEntry=null;
       const savedEntry=decisionId===entry?.id;
-      if(savedEntry)$('[data-committee-decision].active')?.scrollIntoView({block:'nearest'});
-      renderCommitteeDecision(detail,false,savedEntry?entry.cell:null);
+      renderCommitteeDecision(detail,selectedOnly,savedEntry?entry.cell:null);
+      if(savedEntry)$('.committee-batch .active')?.scrollIntoView({block:'nearest'});
     }
   }catch(error){
     if(page==='history'&&request===activeRequest)detailHost.innerHTML=`<div class="empty-state compact" role="alert">${esc(error.message)}</div>`;
