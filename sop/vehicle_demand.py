@@ -55,6 +55,13 @@ class DemandService:
         if abs(time.time() - body["timestamp"]) > 90 or not (body["gateway"] or gateway.local_debug):
             raise GatewayError("请从计划工作台的车型配置刷新要货计划。")
         request.actor = body["owner"]
+        if body["action"] == "state":
+            return demand.editor_state(store)
+        if body["action"] == "export":
+            snapshot = demand.editor_state(store)
+            content, _ = demand.export_content(store, {"months": snapshot["months"],
+                                                       "models": snapshot["rows"], "include_inactive": True})
+            return {"ok": True, "content": base64.b64encode(content).decode("ascii")}
         try:
             content = base64.b64decode(body["content"], validate=True)
         except ValueError:

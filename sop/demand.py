@@ -114,6 +114,44 @@ def _parse(content):
             skip_other_metrics=explicit)
 
 
+def _model_names(store, *, active_only=False):
+    names = {}
+    rules = store._published_order_rules()
+    if rules and "subjects" in rules:
+        for gen, info in rules["subjects"].items():
+            brand, model = info["brand"], generation_display_model(gen)
+            names.setdefault(model_key(brand, model), {"brand": brand, "model": model})
+    for p in store._catalog_items():
+        if active_only and (not p.get("active", True) or p.get("summary_generation")):
+            continue
+        names[model_key(p["brand"], product_display_model(p))] = {
+            "brand": p["brand"], "model": product_display_model(p),
+        }
+    return names
+
+
+def editor_state(store):
+    from .model_table import _MODEL_YEAR
+    with store.lock:
+        current = store.clock().astimezone(TZ).strftime("%Y-%m")
+        end = horizon(current, store.settings()["bridge_m6"])
+        months = set(month_range(current[:4] + "-01", end))
+        names = _model_names(store, active_only=True)
+        snapshot = state(store)
+        for row in snapshot["demand_plans"]:
+            month = row["month"]
+            if month > end:
+                continue
+            months.add(month)
+            brand, model = row["brand"], row["model"]
+            item = names.setdefault(model_key(brand, model), {"brand": brand, "model": model})
+            item.setdefault("values", {})[month] = row["quantity"]
+        rows = [item for item in names.values() if _MODEL_YEAR.search(item["model"])]
+        rows.sort(key=lambda item: (brand_order_key(item["brand"]), item["model"]))
+        return {"ok": True, "months": sorted(months), "current": current, "rows": rows,
+                "demand_revision": snapshot["demand_revision"]}
+
+
 def _prepare(store, token, entries, current):
     """Resolve changes against the caller's single database snapshot."""
     baseline = None
@@ -123,16 +161,7 @@ def _prepare(store, token, entries, current):
             raise ValidationError("要货计划导出标识无法识别，请在当前看板重新导出后核对。")
         baseline = json.loads(saved['payload'])
     end = horizon(current[:7], store.settings()["bridge_m6"])
-    names = {}
-    rules = store._published_order_rules()
-    if rules and "subjects" in rules:
-        for gen, info in rules["subjects"].items():
-            brand, model = info["brand"], generation_display_model(gen)
-            names.setdefault(model_key(brand, model), {"brand": brand, "model": model})
-    for p in store._catalog_items():
-        names[model_key(p["brand"], product_display_model(p))] = {
-            "brand": p["brand"], "model": product_display_model(p),
-        }
+    names = _model_names(store)
     prepared, new_models, seen = [], {}, set()
     for entry in entries:
         key = model_key(entry["brand"], entry["model"])
@@ -262,7 +291,7 @@ def export_content(store, body):
         include_inactive = body.get("include_inactive", False)
         if not isinstance(include_inactive, bool):
             raise ValidationError("包含已停用车型选项无效。")
-        sales = store.read_sales()
+        sales = store.read_sales() if models is None or not include_inactive else {"products": []}
         products = [*sales["products"], *sales.get("generation_members", {}).get("products", [])]
         catalog_names = {}
         active_keys = set()
