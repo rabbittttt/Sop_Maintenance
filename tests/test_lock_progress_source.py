@@ -8,7 +8,7 @@ import unittest
 import openpyxl
 
 from sop import data
-from sop.lock_progress_source import load_daily_locks
+from sop.lock_progress_source import load_daily_locks, trend_periods
 from sop.option_mix import SOURCE_NAME, _period_table
 
 
@@ -26,6 +26,17 @@ def published_days(values):
 
 
 class LockProgressSourceTest(unittest.TestCase):
+    def test_model_trend_isolates_year_and_uses_calendar_buckets(self):
+        sheets = {MODEL: published_days({"2026-03-29": 8, "2026-03-30": 4, "2026-04-01": 5,
+                                         "2026-04-02": 99}),
+                  "智界 R7 2025款": published_days({"2026-03-29": 500})}
+        actual = trend_periods(sheets, MODEL, date(2026, 4, 2))
+        self.assertEqual(actual["day"]["totals"], [8, 4, 0, 5])
+        self.assertEqual(actual["week"]["totals"], [8, 9])
+        self.assertEqual(actual["month"]["totals"], [12, 5])
+        self.assertEqual(trend_periods(sheets, "智界 R7 2027款", TODAY), {})
+
+
     def test_refresh_publishes_model_controls_not_other_measures(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

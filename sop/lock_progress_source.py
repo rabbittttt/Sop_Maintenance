@@ -121,3 +121,21 @@ def load_daily_locks(published_sheets, targets, today: date):
         tables[raw] = _observations(sheet.get("tables", {}).get("day"), today)
     return {key: _target_locks(target, primary if target.get("order_subject") else sources, tables)
             for key, target in targets.items()}
+
+
+def trend_periods(sheets, generation, today):
+    """Daily published model totals for installations without the order portal."""
+    if not generation or len(generation) > 250:
+        return {}
+    name = normalize_generation(generation)
+    selected = {key: value for key, value in sheets.items() if normalize_generation(key) == name}
+    if not selected:
+        return {}
+    daily = load_daily_locks(selected, {"model": {"source_generations": [generation]}}, today)["model"]["daily"]
+    result = {}
+    for grain, pattern in (("day", "%Y-%m-%d"), ("week", "%GWK%V"), ("month", "%Y-%m")):
+        values = defaultdict(int)
+        for day in sorted(daily):
+            values[day.strftime(pattern)] += daily[day]
+        result[grain] = {"periods": list(values), "totals": list(values.values()), "series": []}
+    return result

@@ -1467,3 +1467,23 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
     position: static !important; width: auto !important; height: auto !important; margin: 0 0 8px !important; clip: auto !important;
   }
 }
+
+/* Reports below a single selected model */
+.model-reports { display:grid; grid-template-columns:minmax(0, 3fr) minmax(210px, 1fr); gap:12px; margin-top:10px; }
+.model-reports .card { padding:12px 16px; min-width:0; }
+.model-reports h2 { margin:0; font-size:15px; color:var(--text); }
+.order-trend header { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.order-trend header div { display:flex; background:#f2f5fa; border-radius:8px; padding:2px; }
+.order-trend button { border:0; background:transparent; border-radius:6px; color:var(--muted); padding:4px 13px; font-size:13px; }
+.order-trend button[aria-pressed="true"] { background:var(--primary); color:white; }
+.trend-scroll { overflow-x:auto; scrollbar-width:thin; }
+.trend-scroll svg { display:block; margin-inline:auto; max-width:none; font-size:11px; fill:var(--text); }
+.trend-legend { display:flex; flex-wrap:wrap; gap:12px; font-size:12px; color:var(--muted); margin-top:6px; }
+.trend-legend span::before { content:''; display:inline-block; width:9px; height:9px; margin-right:5px; background:var(--key); border-radius:2px; }
+.stock-placeholder { display:flex; flex-direction:column; }
+.trend-empty { display:grid; place-items:center; flex:1; min-height:110px; color:var(--muted); font-size:13px; }
+@media(max-width:760px){
+  .model-reports { grid-template-columns:minmax(0,1fr); gap:8px; }
+  .model-reports .card { padding:10px; }
+  .stock-placeholder .trend-empty { min-height:52px; }
+}

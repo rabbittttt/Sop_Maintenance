@@ -455,6 +455,12 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     if snapshot_backup:
                         state["snapshot_backup"] = {"last_export_at": snapshot_backup.last_export_at}
                     self._json(state)
+                elif path == "/api/lock-trend":
+                    from sop.lock_progress_source import trend_periods
+                    with store.lock:
+                        sheets = store._read_source_sales().get("option_mix_sheets") or {}
+                        today = store.clock().date()
+                    self._json(trend_periods(sheets, query.get("generation"), today))
                 elif path == "/api/option-mix":
                     with store.lock:
                         published_sheets = store._read_source_sales().get("option_mix_sheets")

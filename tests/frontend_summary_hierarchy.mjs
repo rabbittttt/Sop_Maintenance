@@ -135,6 +135,8 @@ assert.match(rollup(2),/data-plan-year="2026">5<\/td>/);
 assert.match(rollup(3,'享界'),/data-plan-year="2026"><\/td>/);
 assert.match(rollup(3),/data-plan-year="2026">0<\/td>/);
 run("brand='享界';planning()");
+assert.equal(rollup(1),undefined,'Brand detail does not inherit overview committee selections.');
+await run("handleAction('toggle-committee',{dataset:{committeeLevel:'1',committeeScope:'brand'}})");
 assert.equal(rollup(1,'智界'),undefined);
 assert.match(rollup(1),/data-plan-year="2026">30<\/td>/);
 run("brand='';planning()");

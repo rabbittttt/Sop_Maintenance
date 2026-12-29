@@ -318,21 +318,24 @@ function readLegacyTableViews(){
 let legacyTableViews=readLegacyTableViews();
 let tableViews={views:[],active:''},selectedView='',viewStoreStatus='loading',viewRequestPending=false;
 const currentHiddenKey='sop-hidden-rows-v1';
-function hiddenRowsBase(){
+function hiddenRowsBase(other=false){
   const active=tableViews.views.find(view=>view.id===tableViews.active);
+  if(other&&active)return JSON.stringify([active.id,!!active.config.brand,active.config.otherLayout?.hidden??{}]);
   return active?JSON.stringify([active.id,active.config.hidden??{}]):'';
 }
-function readHiddenRows(){
+function readHiddenRows(other=false){
   try{
-    const stored=JSON.parse(readBrowserPreference(currentHiddenKey)||'null');
-    const value=access.user?(stored?.base===hiddenRowsBase()?stored.hidden:null):stored;
+    const stored=JSON.parse(readBrowserPreference(other?currentHiddenKey+'-other':currentHiddenKey)||'null');
+    const value=access.user?(stored?.base===hiddenRowsBase(other)?stored.hidden:null):stored;
     return value&&typeof value==='object'&&!Array.isArray(value)?Object.fromEntries(Object.entries(value).filter(([,label])=>typeof label==='string')):null;
   }catch{return null;}
 }
 let hiddenRows=readHiddenRows()||{};
 function persistHiddenRows(){
-  const value=access.user?{base:hiddenRowsBase(),hidden:hiddenRows}:hiddenRows;
-  return writeBrowserPreference(currentHiddenKey,JSON.stringify(value));
+  const active=tableViews.views.find(v=>v.id===tableViews.active);
+  const other=Boolean(active?.config.brand)!==Boolean(brand);
+  const value=access.user?{base:hiddenRowsBase(other),hidden:hiddenRows}:hiddenRows;
+  return writeBrowserPreference(other?currentHiddenKey+'-other':currentHiddenKey,JSON.stringify(value));
 }
 function refreshHiddenRows(hiddenLabel=''){const saved=persistHiddenRows();planning();if(!saved)toast('当前行显示已更新，但浏览器未能记住此设置',true);else if(hiddenLabel)toast(`已隐藏「${hiddenLabel}」（不改变合计）`);}
 function rowViewKey(level,id){return JSON.stringify([hierarchicalPlanning()?'summary':generationMode(),level,id]);}
@@ -340,7 +343,34 @@ function rowHidden(level,id){return Object.hasOwn(hiddenRows,rowViewKey(level,id
 function productHidden(p){return rowHidden('brand',p.brand)||rowHidden('model',modelGroupKey(p))||rowHidden('version',p.id);}
 function hideRow(level,id,label){hiddenRows[rowViewKey(level,id)]=label;refreshHiddenRows(label);}
 function hiddenControl(level,id,label){return `<button class="row-visibility" type="button" data-hide-level="${level}" data-hide-id="${esc(id)}" data-hide-label="${esc(label)}" aria-label="隐藏${esc(label)}" title="隐藏此组行，不改变合计">${planToolIcon('hide')}</button>`;}
-function viewConfig(){return {generation_mode:generationMode(),hidden:{...hiddenRows},range,planYear,brand,model,query,showLocks,showDemand,showStock,brandDisplay:{...brandDisplay},versionDisplay:{...versionDisplay},showWenjie,showShangjie,bulkExpansion:{...bulkExpansion},rowExpansion:[...rowExpansion],showCommitteeLevels:[...showCommitteeLevels],brandCommitteeLevels:[...brandCommitteeLevels],versionCommitteeLevels:[...versionCommitteeLevels],independentDisplayLevels:true};}
+// A named view keeps independent layouts for the overview and brand detail.
+let layoutScope='', otherLayout=null;
+const overviewDefaults=()=>({showLocks:false,showDemand:false,showStock:false});
+function currentLayout(){
+  return {hidden:{...hiddenRows},showLocks,showDemand,showStock,brandDisplay:{...brandDisplay},
+    versionDisplay:{...versionDisplay},bulkExpansion:{...bulkExpansion},rowExpansion:[...rowExpansion],
+    showCommitteeLevels:[...showCommitteeLevels],brandCommitteeLevels:[...brandCommitteeLevels],
+    versionCommitteeLevels:[...versionCommitteeLevels],independentDisplayLevels:true};
+}
+function applyLayout(config){
+  ({showLocks,showDemand,showStock,brandDisplay,versionDisplay,showCommitteeLevels,brandCommitteeLevels,versionCommitteeLevels}=savedDisplayOptions(config));
+  hiddenRows=config.hidden&&typeof config.hidden==='object'&&!Array.isArray(config.hidden)?compatibleHiddenRows(config.hidden):{};
+  const expansion=viewExpansionConfig(config);
+  bulkExpansion=expansion.bulkExpansion;rowExpansion=new Map(expansion.rowExpansion);
+}
+function syncPlanLayout(){
+  const scope=brand?'brand':'all';
+  if(layoutScope&&layoutScope!==scope){
+    const previous=currentLayout();
+    applyLayout(otherLayout||(scope==='all'?overviewDefaults():{}));
+    otherLayout=previous;
+  }
+  layoutScope=scope;
+}
+function viewConfig(){
+  return {generation_mode:generationMode(),range,planYear,brand,model,query,showWenjie,showShangjie,
+    ...currentLayout(),...(otherLayout?{otherLayout}:{})};
+}
 function viewExpansionConfig(config){
   const legacy=config.allExpanded===true?true:null;
   const bulk={versions:config.bulkExpansion?.versions??legacy,generations:config.bulkExpansion?.generations??legacy};
@@ -385,13 +415,13 @@ function savedDisplayOptions(config){
   };
 }
 function restoreViewConfig(config){
-  ({showLocks,showDemand,showStock,brandDisplay,versionDisplay,showWenjie,showShangjie,showCommitteeLevels,brandCommitteeLevels,versionCommitteeLevels}=savedDisplayOptions(config));
+  range=config.range==='annual'?'annual':'rolling';planYear=String(config.planYear||'');brand=String(config.brand||'');model=String(config.model||'');query=String(config.query||'');
+  layoutScope=brand?'brand':'all';
+  otherLayout=config.otherLayout||null;
+  applyLayout(config);
+  ({showWenjie,showShangjie}=savedDisplayOptions(config));
   writeBrowserPreference(brandLevelsKey,JSON.stringify(brandCommitteeLevels));
   writeBrowserPreference(versionLevelsKey,JSON.stringify(versionCommitteeLevels));
-  hiddenRows=config.hidden&&typeof config.hidden==='object'&&!Array.isArray(config.hidden)?compatibleHiddenRows(config.hidden):{};
-  range=config.range==='annual'?'annual':'rolling';planYear=String(config.planYear||'');brand=String(config.brand||'');model=String(config.model||'');query=String(config.query||'');
-  const expansion=viewExpansionConfig(config);
-  bulkExpansion=expansion.bulkExpansion;rowExpansion=new Map(expansion.rowExpansion);
   writeBrowserPreference(stockPreferenceKey,String(showStock));
   writeBrowserPreference(brandMetricKey,JSON.stringify(brandDisplay));
   writeBrowserPreference(versionMetricKey,JSON.stringify(versionDisplay));
@@ -411,6 +441,8 @@ function restoreDefaultView(){
   const workingHidden=readHiddenRows();
   applyLoadedView(tableViews.active);
   if(workingHidden!==null)hiddenRows=compatibleHiddenRows(workingHidden);
+  const alternate=readHiddenRows(true);
+  if(alternate!==null)otherLayout={...(otherLayout||(brand?overviewDefaults():{})),hidden:alternate};
 }
 const builtInViewId='builtin-default';
 function availableTableViews(data){
@@ -419,7 +451,7 @@ function availableTableViews(data){
   if(!views.some(v=>v.name==='默认')){
     views.unshift({id:builtInViewId,builtin:true,name:'默认',owned:false,config:{
       range:'rolling',planYear:state?.current_month?.slice(0,4)||'',generation_mode:generationMode(),
-      brand:'',model:'',query:'',hidden:{}
+      brand:'',model:'',query:'',hidden:{},...overviewDefaults()
     }});
   }
   return {views,active:data.active||views.find(v=>v.name==='默认').id};
@@ -455,6 +487,10 @@ async function restoreInitialView(){
   hiddenRows={};
   await fetchTableViews();
   restoreDefaultView();
+  if(!layoutScope){
+    layoutScope='all';
+    applyLayout({...overviewDefaults(),hidden:hiddenRows});
+  }
   // Start in M+6 without overwriting a named view's saved calendar year.
   range='rolling';
 }
@@ -1441,6 +1477,7 @@ function planning() {
 function renderPlanning() {
   if(generationViewError)return showGenerationError(generationViewError);
   normalizePlanningFilters();
+  syncPlanLayout();
   syncProductScope();
   const years=sopCalendarYears();selectPlanYear(years.includes(planYear)?planYear:state.current_month.slice(0,4));
   const ps=products(),visible=months(),editable=visible.filter(isPlanMonthOpen),rolling=range==='rolling';
@@ -1503,6 +1540,7 @@ function renderPlanning() {
   if (options) options.innerHTML = `${viewControls()}<div class="display-toggles"><div class="view-matrix"><span class="plan-toggle-group" role="group" aria-label="品牌显示"><strong>品牌显示</strong>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="明细层级"><strong>明细层级</strong>${expansionButtons.join('')}</span></div>${metricToggles}</div>`;
   $('#app').innerHTML=`${pageHeading('planning')}
     ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks||brandDisplay.locks||versionDisplay.locks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear,ps)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;
+  if(model&&ps.length&&typeof mountOrderTrend==='function')mountOrderTrend(ps);
   if(gridDraft)updateGridTotals();
   if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand]').forEach(el=>el.disabled=true);}
 }
