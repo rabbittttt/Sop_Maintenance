@@ -565,14 +565,20 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 /* Saved views and table display settings */
 #plan-options .view-field { width: 100%; }
 #plan-options .view-combobox { flex: 1; }
-#plan-options .display-toggles {
-  margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--border); gap: 8px;
+#plan-options .display-toggles { margin-top: 10px; }
+.view-matrix { padding-block: 7px; border-top: 1px solid var(--border); }
+.view-matrix:last-child { padding-bottom: 0; }
+.view-heading, .view-choice, .plan-toggle-group {
+  display: grid; grid-template-columns: 5.6em repeat(3, minmax(0, 1fr)); align-items: center;
+  min-height: 30px; text-align: center; white-space: nowrap;
 }
-.committee-section-label { font-size: var(--type-note); color: var(--muted); }
-.committee-toggles, .plan-toggle-group { display: flex; align-items: center; width: 100%; }
-.view-field > label, .toggle-label { flex: 0 0 4em; font-size: inherit; font-weight: 500; }
-.committee-toggle-label { flex: 0 0 4.6em; font-size: inherit; font-weight: 500; white-space: nowrap; }
-.committee-toggle-label, .toggle-label { margin-inline-end: 6px; }
+.view-matrix :is(.view-heading, .view-choice, .plan-toggle-group) > :first-child { text-align: left; }
+.view-heading strong { color: var(--text); }
+.view-choice label { display: grid; place-items: center; height: 30px; border-radius: 6px; cursor: pointer; }
+.view-choice label:hover { background: var(--blue-soft); }
+.view-choice input { width: 15px; height: 15px; min-height: 0; margin: 0; padding: 0; accent-color: var(--primary); cursor: pointer; }
+.plan-toggle-group { grid-template-columns: 5.6em repeat(2, minmax(0, 1fr)); }
+.view-field > label { flex: 0 0 4em; font-size: inherit; font-weight: 500; }
 .button.lock-toggle { flex: 1 1 0; gap: 5px; padding: 4px; border: 0; background: transparent; font-weight: 500; }
 .lock-toggle:hover { background: var(--blue-soft); color: var(--primary-hover); }
 .lock-toggle::before {

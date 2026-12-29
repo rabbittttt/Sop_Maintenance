@@ -1363,14 +1363,18 @@ function renderPlanning() {
   const years=planYears();selectPlanYear(years.includes(planYear)?planYear:state.current_month.slice(0,4));
   const ps=products(),visible=months(),editable=visible.filter(isPlanMonthOpen),rolling=range==='rolling';
   if(!editable.includes(target))target=editable.find(m=>m===state.current_month)||editable[0]||'';
-  const committeeToggles=state.committee?'<strong class="committee-section-label">上期计委</strong>'+['brand','detail'].map((scope,i)=>{
+  const metricChoices=[['hide-','不显示'],['','到车型'],['version-','到版本']];
+  const metricToggles='<div class="view-matrix"><div class="view-heading"><strong>指标显示</strong><span>不显示</span><span>到车型</span><span>到版本</span></div>'+
+    [['锁单','locks',showLocks],['要货计划','demand',showDemand],['库存','stock',showStock]].map(([label,key,on])=>{
+      const selected=!on?0:versionDisplay[key]?2:1;
+      return `<div class="view-choice" role="radiogroup" aria-label="${label}"><span>${label}</span>${metricChoices.map(([prefix,text],i)=>
+        `<label><input type="radio" name="metric-${key}" data-action="toggle-${prefix}${key}" aria-label="${label}${text}"${selected===i?' checked':''}${gridLocked()?' disabled':''}></label>`).join('')}</div>`;
+    }).join('')+'</div>';
+  const committeeToggles=state.committee?'<div class="view-matrix"><div class="view-heading"><strong>上期计委</strong><span>一级</span><span>二级</span><span>三级</span></div>'+['brand','detail'].map((scope,i)=>{
     const label=i?'车型/版本':'品牌合计',flags=i?showCommitteeLevels:brandCommitteeLevels;
-    return `<span class="committee-toggles" role="group" aria-label="上期计委 · ${label}"><span class="committee-toggle-label">${label}</span>${[1,2,3].map(level=>button(['','一级','二级','三级'][level],'toggle-committee','small lock-toggle',`data-committee-scope="${scope}" data-committee-level="${level}" aria-label="${label}显示上期${committeeLevels[level]}" aria-pressed="${flags[level-1]}"`)).join('')}</span>`;
-  }).join(''):'';
-  const metricToggles=[['锁单','locks',showLocks],['要货计划','demand',showDemand],['库存','stock',showStock]].map(([label,key,on])=>
-    `<span class="plan-toggle-group" role="group" aria-label="${label}"><span class="toggle-label">${label}</span>${
-      button('到车型','toggle-'+key,'small lock-toggle',`aria-pressed="${on&&!versionDisplay[key]}" aria-label="${label}到车型"`)}${
-      button('到版本','toggle-version-'+key,'small lock-toggle',`aria-pressed="${on&&versionDisplay[key]}" aria-label="${label}到版本"`)}</span>`).join('');
+    return `<div class="view-choice" role="group" aria-label="上期计委 · ${label}"><span>${label}</span>${[1,2,3].map(level=>
+      `<label><input type="checkbox" data-action="toggle-committee" data-committee-scope="${scope}" data-committee-level="${level}" aria-label="${label}显示上期${committeeLevels[level]}"${flags[level-1]?' checked':''}${gridLocked()?' disabled':''}></label>`).join('')}</div>`;
+  }).join('')+'</div>':'';
   const displayToggles=[
     ['问界','toggle-wenjie',showWenjie],['尚界','toggle-shangjie',showShangjie],
   ].map(([label,action,on])=>button(label,action,'small lock-toggle',`aria-pressed="${on}" aria-label="显示${label}"`));
@@ -1408,11 +1412,11 @@ function renderPlanning() {
   if (tools) tools.innerHTML = `
     <button type="button" class="button" popovertarget="plan-options"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>视图设置</button>
     ${!gridDraft ? `<div class="toolbar plan-actions">${secondary}</div>` : ''}`;
-  if (options) options.innerHTML = `${viewControls()}<div class="toolbar display-toggles">${committeeToggles}${metricToggles}<span class="plan-toggle-group" role="group" aria-label="显示"><span class="toggle-label">显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开"><span class="toggle-label">展开</span>${expansionButtons.join('')}</span></div>`;
+  if (options) options.innerHTML = `${viewControls()}<div class="display-toggles">${metricToggles}${committeeToggles}<div class="view-matrix"><span class="plan-toggle-group" role="group" aria-label="品牌显示"><span class="toggle-label">品牌显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开明细"><span class="toggle-label">展开明细</span>${expansionButtons.join('')}</span></div></div>`;
   $('#app').innerHTML=`${pageHeading('planning')}
     ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear,ps)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;
   if(gridDraft)updateGridTotals();
-  if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand],[data-action=toggle-locks]').forEach(el=>el.disabled=true);}
+  if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand]').forEach(el=>el.disabled=true);}
 }
 function openDialog(html) {
   const dialog=$('#edit-dialog'),content=$('#dialog-content');
@@ -2044,12 +2048,12 @@ async function handleAction(action,el) {
     $(`[data-committee-scope="${scope}"][data-committee-level="${level}"]`)?.focus({preventScroll:true});
     return;
   }
-  const metricToggle=/^toggle-(version-)?(locks|demand|stock)$/.exec(action);
+  const metricToggle=/^toggle-(hide-|version-)?(locks|demand|stock)$/.exec(action);
   if(metricToggle){
-    const key=metricToggle[2],versions=!!metricToggle[1];
+    const key=metricToggle[2],versions=metricToggle[1]==='version-';
     const current={locks:showLocks,demand:showDemand,stock:showStock};
     const preferences={locks:lockPreferenceKey,demand:demandPreferenceKey,stock:stockPreferenceKey};
-    const enabled=!current[key]||versionDisplay[key]!==versions;
+    const enabled=metricToggle[1]!=='hide-';
     versionDisplay[key]=versions;
     if(enabled&&versions)setPlanExpansion('versions',true);
     current[key]=enabled;
@@ -2173,7 +2177,7 @@ document.addEventListener('click',async e=>{
     if(el.dataset.optionExpand){const scroll=$('.option-sheet .table-scroll'),left=scroll?.scrollLeft||0,top=scroll?.scrollTop||0,id=el.dataset.optionExpand;if(optionExpanded.has(id))optionExpanded.delete(id);else optionExpanded.add(id);optionPageRender();const next=$('.option-sheet .table-scroll');if(next){next.scrollLeft=left;next.scrollTop=top;}$(`[data-option-expand="${CSS.escape(id)}"]`)?.focus({preventScroll:true});return;}
     if(el.dataset.expand){if(!gridLocked())toggleModel(el.dataset.expand);return;}
     if (el.hasAttribute('popovertarget')) return;
-    const canChangeDisplay=Object.hasOwn(expansionActions,el.dataset.action)||['toggle-locks','toggle-demand','toggle-committee'].includes(el.dataset.action);
+    const canChangeDisplay=Object.hasOwn(expansionActions,el.dataset.action);
     if(el.closest('#edit-dialog')&&!el.dataset.action)return;
     if(gridDraft&&!canChangeDisplay&&!['grid-save','grid-cancel','plan-template','import-plan','close-dialog'].includes(el.dataset.action)){toast('请先保存或取消表内修改，再进行其他操作',true);return;}
     if(gridLocked()&&canChangeDisplay)return;
@@ -2239,6 +2243,10 @@ document.addEventListener('click',async e=>{
 document.addEventListener('change',async e=>{
   try {
     const control=e.target,decision=gridDraft?.committee;
+    if(control.matches?.('#plan-options .view-choice input[data-action]')){
+      if(!gridLocked())await handleAction(control.dataset.action,control);
+      return;
+    }
     if(gridDraft&&control.id==='grid-historical-receipt-correction'){
       if(gridLocked())return;
       gridDraft.historicalReceiptCorrection=control.checked;

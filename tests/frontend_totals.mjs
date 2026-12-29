@@ -353,10 +353,10 @@ vm.runInContext(`
   };
   showWenjie=true;metric='locked_orders';indexData();planning();
 `,screenContext);
-assert.match(options.innerHTML,/data-action="toggle-locks" aria-pressed="false"/);
+assert.match(options.innerHTML,/data-action="toggle-hide-locks" aria-label="锁单不显示" checked/);
 assert.doesNotMatch(screen.innerHTML,/data-version="a"[^>]*data-plan-metric="locks"/);
 vm.runInContext("showLocks=true;rowExpansion.set('问界|M5',true);planning()",screenContext);
-assert.match(options.innerHTML,/data-action="toggle-version-locks" aria-pressed="true"/);
+assert.match(options.innerHTML,/data-action="toggle-version-locks" aria-label="锁单到版本" checked/);
 assert.match(vm.runInContext('sourceDates()',screenContext),/版本锁单来源月 <strong>2026\.08<\/strong>/);
 assert.match(screen.innerHTML,/data-plan-metric="locks" data-version="a"[^]*?版本原值">33<\/td>/);
 assert.match(screen.innerHTML,/data-plan-metric="locks" data-version="b"[^]*?版本原值">77<\/td>/);
