@@ -680,7 +680,14 @@ assert.match(markup, /class="rec-lock-date">完整至 2026-11-29</);
 for (const tab of ['change','difficulty','forecast','supply']) {
   await click('result-filter',tab);
   assert.equal(occurrences('本次取数 2026-12-02 08:15:30（北京时间）'), 1);
+  assert.match(markup, /class="rec-row rec-filter rec-result-options">[\s\S]*class="rec-result-meta"[\s\S]*<\/div><div class="rec-basis-detail" id="rec-basis-detail" hidden>/);
+  assert.match(markup, /data-rec="toggle-basis" aria-expanded="false"/);
 }
+await click('toggle-basis');
+assert.match(markup, /data-rec="toggle-basis" aria-expanded="true"/);
+assert.match(markup, /<div class="rec-basis-detail" id="rec-basis-detail"><dl>/);
+await click('toggle-basis');
+assert.match(markup, /id="rec-basis-detail" hidden>/);
 historic.time_slices.supply_plan = {record_ids:['a','b','c'],slices:[
   {as_of:'2026-12-08', record_ids:['future']}, {as_of:'2026-11-21', record_ids:['a']},
   {as_of:'2026-11-19', record_ids:['b']}, {as_of:null, record_ids:['c']}]};

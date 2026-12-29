@@ -358,10 +358,54 @@ dialog:has(.adjustment-detail) { width: min(1140px, calc(100vw - 24px)); }
 .rec-steps .rec-step-count.attention { background: var(--amber-soft); color: var(--amber); font-weight: 600; }
 
 .rec-card .rec-filter { padding: 10px 14px; gap: 8px 14px; background: var(--surface); }
-.rec-card .rec-result-options { padding: 6px 12px; gap: 4px 16px; }
-.rec-result-options .rec-segmented { padding: 2px; }
-.rec-result-options .rec-segmented button { white-space: nowrap; font-size: var(--type-table); }
-.rec-result-options .rec-segmented button:hover { color: var(--primary-hover); background: var(--blue-soft); }
+.rec-card .rec-result-options { padding: 7px 14px; gap: 6px 14px; align-items: center; }
+.rec-result-options .rec-segmented {
+  display: inline-flex; align-items: center; padding: 3px; gap: 2px;
+  border: 0; background: #eef2f7; border-radius: 9px;
+}
+.rec-result-options .rec-segmented button {
+  min-height: 28px; padding: 4px 12px; border: 0; border-radius: 6px;
+  background: transparent; color: #4f5f75; font-size: var(--type-table);
+  font-weight: 500; line-height: 1.35; white-space: nowrap;
+  transition: background-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.rec-result-options .rec-segmented button:hover {
+  color: var(--navy); background: rgba(255, 255, 255, .65);
+}
+.rec-result-options .rec-segmented button[aria-pressed="true"] {
+  background: var(--surface); color: var(--primary); font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .08), 0 0 0 1px rgba(15, 23, 42, .05);
+}
+.rec-result-options .rec-segmented button[aria-pressed="true"]:hover {
+  background: var(--surface); color: var(--primary-hover);
+}
+.rec-result-meta {
+  margin-left: auto; display: flex; align-items: center; justify-content: flex-end;
+  gap: 6px 12px; min-width: 0; max-width: 100%;
+  font-size: var(--type-note); font-variant-numeric: tabular-nums;
+}
+.rec-basis-toggle {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
+  min-height: 28px; padding: 3px 8px 3px 6px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted); font: inherit; text-align: left; cursor: pointer;
+  transition: background-color .15s ease, color .15s ease;
+}
+.rec-basis-toggle:hover { background: var(--surface-soft); color: var(--text); }
+.rec-basis-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: -1px; }
+.rec-basis-toggle .rec-basis-label { flex: none; white-space: nowrap; color: var(--primary); font-weight: 550; }
+.rec-basis-toggle[aria-expanded="true"] .rec-basis-label::before { transform: rotate(45deg); }
+.rec-basis-formula { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-result-meta .rec-capture {
+  flex: none; white-space: nowrap; color: var(--muted);
+  padding-left: 12px; border-left: 1px solid var(--border);
+}
+.rec-basis-detail { border-bottom: 1px solid var(--border); background: #fafbfd; font-size: var(--type-note); }
+.rec-basis-detail dl {
+  display: grid; grid-template-columns: fit-content(45%) 1fr; gap: 5px 16px;
+  margin: 0; padding: 8px 14px 10px; overflow-wrap: anywhere;
+}
+.rec-basis-detail dt { color: var(--text); font-weight: 550; }
+.rec-basis-detail dd { margin: 0; color: var(--muted); }
 .rec-filter-checks { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; }
 .rec-filter-checks select { width: auto; min-height: 30px; font-size: var(--type-table); }
 .rec-check {
@@ -506,9 +550,16 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
   .rec-head { padding: 4px 8px 0; }
   .rec-head .rec-actions { width: 100%; padding-block: 4px; }
   .rec-head .rec-actions > .button { flex: 1 0 auto; min-height: 40px; padding-inline: 8px; }
-  .rec-card .rec-result-options { padding: 6px 8px; gap: 2px 12px; }
+  .rec-card .rec-result-options { padding: 6px 8px; gap: 6px 12px; }
   .rec-result-options .rec-segmented { flex: 1 1 auto; }
   .rec-result-options .rec-segmented button { flex: auto; min-height: 36px; padding-inline: 4px; }
+  .rec-result-meta {
+    flex: 1 0 100%; margin-left: 0; justify-content: space-between;
+    flex-wrap: wrap; gap: 4px 10px; padding-top: 6px; border-top: 1px solid var(--border);
+  }
+  .rec-basis-toggle { padding-inline: 2px; }
+  .rec-basis-formula { white-space: normal; }
+  .rec-result-meta .rec-capture { padding-left: 0; border-left: 0; }
   .rec-steps[role="tablist"] { order: 1; width: 100%; }
   .rec-steps .rec-step { padding: 6px; gap: 4px; font-size: var(--type-table); }
   .rec-steps .rec-step:not(:last-child)::after { display: none; }
@@ -532,7 +583,7 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
 }
 @media (prefers-reduced-motion: reduce) {
   dialog:has(.rec-detail) { animation: none; }
-  .rec-cell, .rec-steps .rec-step { transition: none; }
+  .rec-cell, .rec-steps .rec-step, .rec-result-options .rec-segmented button, .rec-basis-toggle { transition: none; }
 }
 
 .rec-rule-group { grid-column: 1 / -1; min-width: 0; margin: 0; border: 1px solid #ccd8e1; border-radius: var(--radius-panel); padding: .75rem; }

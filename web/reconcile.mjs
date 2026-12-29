@@ -115,7 +115,7 @@ export function createReconcilePage({
   let rounds = [], weekly = [], monthly = [], manual = [], currentMonth = '', currentDate = '', detail = null;
   let selectedReport = 'workspace', selectedBrand = '';
   let view = 'results', status = 'pending', resultFilter = 'change', sourceFilter = '', resultTarget = '', resultMonth = '';
-  let onlyIssues = false, issueCategory = '', showEmpty = false, cellEntries = [], cellContext = null;
+  let onlyIssues = false, issueCategory = '', showEmpty = false, basisOpen = false, cellEntries = [], cellContext = null;
   let request = 0, pageNumber = 0, selectedRecords = new Set();
   let nextDraftCheck = 0, checkingDraft = false;
   const beijingDay = () => Math.floor((Date.now() + 8 * 3600000) / 86400000);
@@ -560,8 +560,8 @@ export function createReconcilePage({
       liveGroups.map(g => '<dt>' + esc([byTarget.get(g.target_id) || g.model, g.period, g.location].filter(Boolean).join(' · ')) +
         '</dt><dd>' + chips(liveByGroup.get(g.key)) + '</dd>').join('') + '</dl></details>' : '';
     if (!matched.length && !orphans.length) {
-      return liveList || emptyState(onlyIssues ? '当前筛选下暂无异常' : '当前筛选下暂无对账数据', '',
-        onlyIssues ? '取消「仅看异常」可查看全部对账数据。' : '调整月份、车型或对账项目，或先导入并确认资料。');
+      return {meta:'', basisDetail:'', body: liveList || emptyState(onlyIssues ? '当前筛选下暂无异常' : '当前筛选下暂无对账数据', '',
+        onlyIssues ? '取消「仅看异常」可查看全部对账数据。' : '调整月份、车型或对账项目，或先导入并确认资料。')};
     }
     const periods = [...new Set(matched.map(entry => entry.group.period))].sort();
     if (comparesLocks()) {
@@ -707,10 +707,15 @@ export function createReconcilePage({
       basis.set(prior + ' 各取最后一次适用的一级计委，' + (current || '取数月') + ' 取当时最近一次适用的计委（不限级别）', ['计委结论']);
     }
     if (supply && formula && !legacyStock && hasVersions && !restored) formula += '（截至取数日的最新确认版）';
-    const legend = '<details class="rec-basis"><summary><span class="rec-basis-label">取数口径</span>' +
-      '<span>' + esc(formula) + '</span><span class="rec-capture">' + esc(captureTime()) + '</span></summary><dl>' +
+    const meta = blocks.length ? '<div class="rec-result-meta">' +
+      '<button type="button" class="rec-basis-toggle" data-rec="toggle-basis" aria-expanded="' + basisOpen +
+      '" aria-controls="rec-basis-detail" title="' + esc(formula) + '">' +
+      '<span class="rec-basis-label">取数口径</span>' +
+      (formula ? '<span class="rec-basis-formula">' + esc(formula) + '</span>' : '') +
+      '</button><span class="rec-capture">' + esc(captureTime()) + '</span></div>' : '';
+    const basisDetail = blocks.length ? '<div class="rec-basis-detail" id="rec-basis-detail"' + (basisOpen ? '' : ' hidden') + '><dl>' +
       [...basis].map(([text, names]) => '<dt>' + esc(names.join('、')) + '</dt><dd>' + esc(text) + '</dd>').join('') +
-      '</dl></details>';
+      '</dl></div>' : '';
     const cutoffs = new Map(groups.filter(g => frozen && !latestPlan && g.opening?.cutoff).map(g => [g.period,
       (g.opening.reason === '缺少月初快照' ? '应冻结' : showDifficulty ? '计划冻结' : '预测冻结') + ' ' + g.opening.cutoff]));
     const head = '<thead><tr><th scope="col" class="rec-col-model">车型</th><th scope="col" class="rec-col-metric">指标</th>' +
@@ -720,8 +725,9 @@ export function createReconcilePage({
         (columnNotes.get(period)?.headings || []).map(note => '<small>' + esc(note.startsWith('完整至 ') ? '锁单' + note : note) + '</small>').join('') +
         '</th>').join('') +
       '</tr></thead>';
-    return liveList + (blocks.length ? legend + '<div class="table-scroll rec-matrix-scroll" tabindex="0"><table class="rec-matrix">' + head + body +
+    const bodyHtml = liveList + (blocks.length ? '<div class="table-scroll rec-matrix-scroll" tabindex="0"><table class="rec-matrix">' + head + body +
       '</table></div>' + pager(blocks.length) : '') + orphanList;
+    return {meta, basisDetail, body: bodyHtml};
   }
 
   function coveredMonths(issueRecords, isModel = modelScope().isModel) {
@@ -767,10 +773,11 @@ export function createReconcilePage({
     const categories = onlyIssues ? '<select class="control" data-rec-change="issue-category" aria-label="异常类别">' +
       option('', '全部异常', issueCategory) + Object.entries(issueCategories).map(([key,label]) =>
         option(key, label, issueCategory)).join('') + '</select>' : '';
+    const table = groupsTable(evidence, matchesResult, compare);
     const options = '<div class="rec-row rec-filter rec-result-options">' + toggles +
       '<div class="rec-filter-checks">' + check('only-issues', onlyIssues, '仅看异常') + categories +
-      check('show-empty', showEmpty, '显示空指标') + '</div></div>';
-    return {filters:monthPicker + picker, content:options + groupsTable(evidence, matchesResult, compare)};
+      check('show-empty', showEmpty, '显示空指标') + '</div>' + table.meta + '</div>' + table.basisDetail;
+    return {filters:monthPicker + picker, content:options + table.body};
   }
 
   function workflow(activeView, {records, sources}) {
@@ -871,6 +878,7 @@ export function createReconcilePage({
     resultMonth = '';
     resultTarget = '';
     onlyIssues = false;
+    basisOpen = false;
     issueCategory = '';
     clearSelection();
   }
@@ -1497,6 +1505,16 @@ export function createReconcilePage({
         onlyIssues = true;
         render();
         host.querySelector('[data-rec-change="only-issues"]')?.focus();
+      } else if (rec === 'toggle-basis') {
+        basisOpen = !basisOpen;
+        const panel = host.querySelector('#rec-basis-detail');
+        const toggle = host.querySelector('[data-rec="toggle-basis"]');
+        if (panel && 'hidden' in panel && toggle?.setAttribute) {
+          panel.hidden = !basisOpen;
+          toggle.setAttribute('aria-expanded', String(basisOpen));
+        } else {
+          render();
+        }
       } else if (rec === 'view' || rec === 'result-filter') {
         if (rec === 'view') {
           if (id === 'records') {
@@ -1504,8 +1522,10 @@ export function createReconcilePage({
             sourceFilter = '';
           }
           view = id;
+        } else {
+          resultFilter = id;
+          basisOpen = false;
         }
-        else resultFilter = id;
         clearSelection();
         render();
         host.querySelector('[data-rec="' + rec + '"][data-id="' + id + '"]')?.focus();
