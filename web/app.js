@@ -129,7 +129,7 @@ const stockPreferenceKey='sop-stock';
 let showStock=readBrowserPreference(stockPreferenceKey)==='true';
 const versionMetricKey='sop-version-metrics';
 function versionMetrics(config){
-  return {locks:config?.locks!==false,demand:config?.demand===true};
+  return {locks:config?.locks!==false,demand:config?.demand===true,stock:config?.stock===true};
 }
 function readVersionMetrics(){
   try{return versionMetrics(JSON.parse(readBrowserPreference(versionMetricKey)||'null'));}
@@ -1305,6 +1305,7 @@ function planVersionRows(ps,visibleMonths) {
   if(showLocks&&versionDisplay.locks)fields.push('locks');
   if(showDemand&&versionDisplay.demand)fields.push('demand');
   fields.push('sop');
+  if(showStock&&versionDisplay.stock)fields.push('stock');
   return fields.map(field=>ps.filter(p=>!isModelPlan(p)&&!productHidden(p)).map((p,i)=>{
     const rows=field==='sop'?levels.filter(level=>period.some(m=>
       committeeIndex.get(committeeKey(level,modelGroupKey(p),m))?.versions?.[p.id]!=null)):[];
@@ -1366,12 +1367,12 @@ function renderPlanning() {
     const label=i?'车型/版本':'品牌合计',flags=i?showCommitteeLevels:brandCommitteeLevels;
     return `<span class="committee-toggles" role="group" aria-label="上期计委 · ${label}"><span class="committee-toggle-label">${label}</span>${[1,2,3].map(level=>button(['','一级','二级','三级'][level],'toggle-committee','small lock-toggle',`data-committee-scope="${scope}" data-committee-level="${level}" aria-label="${label}显示上期${committeeLevels[level]}" aria-pressed="${flags[level-1]}"`)).join('')}</span>`;
   }).join(''):'';
-  const metricToggles=[['锁单','locks',showLocks],['要货计划','demand',showDemand]].map(([label,key,on])=>
+  const metricToggles=[['锁单','locks',showLocks],['要货计划','demand',showDemand],['库存','stock',showStock]].map(([label,key,on])=>
     `<span class="plan-toggle-group" role="group" aria-label="${label}"><span class="toggle-label">${label}</span>${
       button('到车型','toggle-'+key,'small lock-toggle',`aria-pressed="${on&&!versionDisplay[key]}" aria-label="${label}到车型"`)}${
       button('到版本','toggle-version-'+key,'small lock-toggle',`aria-pressed="${on&&versionDisplay[key]}" aria-label="${label}到版本"`)}</span>`).join('');
   const displayToggles=[
-    ['库存','toggle-stock',showStock],['问界','toggle-wenjie',showWenjie],['尚界','toggle-shangjie',showShangjie],
+    ['问界','toggle-wenjie',showWenjie],['尚界','toggle-shangjie',showShangjie],
   ].map(([label,action,on])=>button(label,action,'small lock-toggle',`aria-pressed="${on}" aria-label="显示${label}"`));
   const expansionButtons=[['expand-versions','版本'],['expand-generations','合并代际']].map(([action,label])=>{
     const open=bulkRowsExpanded(expansionActions[action]);
@@ -2043,14 +2044,17 @@ async function handleAction(action,el) {
     $(`[data-committee-scope="${scope}"][data-committee-level="${level}"]`)?.focus({preventScroll:true});
     return;
   }
-  if(action==='toggle-stock'){showStock=!showStock;writeBrowserPreference(stockPreferenceKey,String(showStock));gridRender();return;}
-  if(['toggle-demand','toggle-locks','toggle-version-demand','toggle-version-locks'].includes(action)){
-    const key=action.endsWith('locks')?'locks':'demand',versions=action.startsWith('toggle-version-');
-    const enabled=!(key==='locks'?showLocks:showDemand)||versionDisplay[key]!==versions;
+  const metricToggle=/^toggle-(version-)?(locks|demand|stock)$/.exec(action);
+  if(metricToggle){
+    const key=metricToggle[2],versions=!!metricToggle[1];
+    const current={locks:showLocks,demand:showDemand,stock:showStock};
+    const preferences={locks:lockPreferenceKey,demand:demandPreferenceKey,stock:stockPreferenceKey};
+    const enabled=!current[key]||versionDisplay[key]!==versions;
     versionDisplay[key]=versions;
     if(enabled&&versions)setPlanExpansion('versions',true);
-    if(key==='locks')showLocks=enabled;else showDemand=enabled;
-    writeBrowserPreference(key==='locks'?lockPreferenceKey:demandPreferenceKey,String(enabled));
+    current[key]=enabled;
+    ({locks:showLocks,demand:showDemand,stock:showStock}=current);
+    writeBrowserPreference(preferences[key],String(enabled));
     writeBrowserPreference(versionMetricKey,JSON.stringify(versionDisplay));
     gridRender();
     $(`[data-action="${action}"]`)?.focus({preventScroll:true});
