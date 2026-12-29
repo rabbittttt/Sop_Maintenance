@@ -581,11 +581,12 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .metric-matrix.with-committee > div {
   display: grid; grid-template-columns: 4.6em 1fr 1.55fr repeat(4, 1fr); align-items: center;
 }
-.metric-groups { min-height: 24px; color: var(--text); }
-.metric-groups strong:first-child, .brand-committee > span { grid-column: span 4; }
+.metric-groups { min-height: 24px; }
+.view-matrix :is(.metric-groups, .plan-toggle-group) > strong { color: var(--text); font-weight: 700; }
+.metric-groups strong:first-child { grid-column: span 4; }
 .metric-groups strong:last-child { grid-column: span 3; text-align: center; }
-.metric-matrix.with-committee :is(.view-heading,.view-choice:not(.brand-committee)) > :nth-child(5),
-.brand-committee > label:first-of-type, .metric-groups strong:last-child { border-left: 1px solid var(--border); border-radius: 0; }
+.metric-matrix.with-committee :is(.view-heading,.view-choice) > :nth-child(5),
+.metric-groups strong:last-child { border-left: 1px solid var(--border); border-radius: 0; }
 .metric-matrix .view-heading strong { font-weight: 500; color: inherit; }
 @media (max-width: 380px) {
   .metric-matrix.with-committee > div { font-size: 12px; grid-template-columns: 4.2em 1fr 1.65fr repeat(4, 1fr); }

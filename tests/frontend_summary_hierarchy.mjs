@@ -125,7 +125,7 @@ const rollup=(level,brand='')=>{
 assert.doesNotMatch(app.innerHTML,/class="committee-row/);
 for(const level of [1,2,3])await run("handleAction('toggle-committee',{dataset:{committeeLevel:"+level+"}})");
 assert.deepEqual(plain(run('showCommitteeLevels')),[true,true,true]);
-assert.match(nodes.get('#plan-options').innerHTML,/上期计委[^]*?data-committee-level="1"[^]*?data-committee-level="2"[^]*?data-committee-level="3"[^]*?data-action="toggle-wenjie"/);
+assert.match(nodes.get('#plan-options').innerHTML,/品牌显示[^]*?明细层级[^]*?指标显示[^]*?上期计委[^]*?到品牌[^]*?data-committee-level="1"[^]*?data-committee-level="2"[^]*?data-committee-level="3"[^]*?到车型[^]*?到版本/);
 assert.match(app.innerHTML,/rowspan="5"/);
 // The parent has a total and a derived version. Its expanded child also has a decision.
 assert.match(rollup(1,'智界'),/>20<\/td><td [^>]*data-plan-year="2026">120<\/td>/);
