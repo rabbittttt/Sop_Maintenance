@@ -1469,21 +1469,39 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
 }
 
 /* Reports below a single selected model */
-.model-reports { display:grid; grid-template-columns:minmax(0, 3fr) minmax(210px, 1fr); gap:12px; margin-top:10px; }
+.model-reports { display:grid; grid-template-columns:minmax(0, 1fr) clamp(168px, 18%, 240px); gap:12px; margin-top:10px; }
 .model-reports .card { padding:12px 16px; min-width:0; }
 .model-reports h2 { margin:0; font-size:15px; color:var(--text); }
 .order-trend header { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-.order-trend header div { display:flex; background:#f2f5fa; border-radius:8px; padding:2px; }
+.order-trend .trend-grains { margin-left:auto; display:flex; background:#f2f5fa; border-radius:8px; padding:2px; }
 .order-trend button { border:0; background:transparent; border-radius:6px; color:var(--muted); padding:4px 13px; font-size:13px; }
 .order-trend button[aria-pressed="true"] { background:var(--primary); color:white; }
+.order-trend header h2 { white-space:nowrap; }
+.order-trend header select, .trend-model { min-width:0; max-width:16em; font-size:12px; color:var(--muted); text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+.order-trend header select { padding:2px 4px; min-height:28px; }
+.trend-tools:not([hidden]), .trend-nav:not([hidden]) { display:flex; align-items:center; gap:6px; }
+.trend-tools { margin-top:6px; flex-wrap:wrap; }
+.trend-nav { margin-left:auto; }
+.trend-nav button { min-width:29px; height:28px; padding:0 7px; background:var(--surface-soft); font-size:12px; }
+.trend-nav button:not(:last-child) { font-size:20px; line-height:1; }
+.trend-nav button:enabled:hover { color:var(--primary); background:var(--blue-soft); }
+.trend-scroll .is-current { fill:rgba(49,89,222,.07); }
+.trend-scroll text { paint-order:stroke; stroke:white; stroke-width:3px; stroke-linejoin:round; }
 .trend-scroll { overflow-x:auto; scrollbar-width:thin; }
 .trend-scroll svg { display:block; margin-inline:auto; max-width:none; font-size:11px; fill:var(--text); }
-.trend-legend { display:flex; flex-wrap:wrap; gap:12px; font-size:12px; color:var(--muted); margin-top:6px; }
+.trend-legend { display:flex; flex-wrap:wrap; gap:12px; font-size:12px; color:var(--muted); align-items:center; min-height:28px; }
 .trend-legend span::before { content:''; display:inline-block; width:9px; height:9px; margin-right:5px; background:var(--key); border-radius:2px; }
 .stock-placeholder { display:flex; flex-direction:column; }
 .trend-empty { display:grid; place-items:center; flex:1; min-height:110px; color:var(--muted); font-size:13px; }
 @media(max-width:760px){
   .model-reports { grid-template-columns:minmax(0,1fr); gap:8px; }
   .model-reports .card { padding:10px; }
-  .stock-placeholder .trend-empty { min-height:52px; }
+  .stock-placeholder { flex-direction:row; align-items:center; justify-content:space-between; }
+  .stock-placeholder .trend-empty { min-height:28px; flex:none; }
+  .trend-legend { gap:6px; }
+  .order-trend header { flex-wrap:wrap; }
+  .order-trend header select, .trend-model { max-width:100%; }
+  .order-trend header button { padding:5px 10px; }
+  .order-trend header select, .trend-model { order:3; flex-basis:100%; }
+  .trend-nav button { min-width:36px; height:32px; }
 }
