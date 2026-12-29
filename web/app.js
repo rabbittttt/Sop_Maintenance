@@ -172,7 +172,13 @@ function readBrandLevels(){
   catch{return [...showCommitteeLevels];}
 }
 let brandCommitteeLevels=readBrandLevels();
-const visibleCommitteeLevels=scope=>[1,2,3].filter(level=>(scope==='brand'||scope==='total'?brandCommitteeLevels:showCommitteeLevels)[level-1]);
+const versionLevelsKey='sop-show-committee-version-levels';
+function readVersionLevels(){
+  try{return committeeVisibilityFromConfig({showCommitteeLevels:JSON.parse(readBrowserPreference(versionLevelsKey))},showCommitteeLevels);}
+  catch{return [...showCommitteeLevels];}
+}
+let versionCommitteeLevels=readVersionLevels();
+const visibleCommitteeLevels=scope=>[1,2,3].filter(level=>(scope==='brand'||scope==='total'?brandCommitteeLevels:showCommitteeLevels)[level-1] && (scope!=='version'||versionCommitteeLevels[level-1]));
 const committeeLevels = ['普通保存','一级计委','二级计委','三级计委'];
 function committeeLevelLabel(level,brand=''){
   const base=committeeLevels[Number(level)]||'计委';
@@ -281,7 +287,7 @@ function rowHidden(level,id){return Object.hasOwn(hiddenRows,rowViewKey(level,id
 function productHidden(p){return rowHidden('brand',p.brand)||rowHidden('model',modelGroupKey(p))||rowHidden('version',p.id);}
 function hideRow(level,id,label){hiddenRows[rowViewKey(level,id)]=label;refreshHiddenRows(label);}
 function hiddenControl(level,id,label){return `<button class="row-visibility" type="button" data-hide-level="${level}" data-hide-id="${esc(id)}" data-hide-label="${esc(label)}" aria-label="隐藏${esc(label)}" title="隐藏此组行，不改变合计">${planToolIcon('hide')}</button>`;}
-function viewConfig(){return {generation_mode:generationMode(),hidden:{...hiddenRows},range,planYear,brand,model,query,showLocks,showDemand,showStock,versionDisplay:{...versionDisplay},showWenjie,showShangjie,bulkExpansion:{...bulkExpansion},rowExpansion:[...rowExpansion],showCommitteeLevels:[...showCommitteeLevels],brandCommitteeLevels:[...brandCommitteeLevels]};}
+function viewConfig(){return {generation_mode:generationMode(),hidden:{...hiddenRows},range,planYear,brand,model,query,showLocks,showDemand,showStock,versionDisplay:{...versionDisplay},showWenjie,showShangjie,bulkExpansion:{...bulkExpansion},rowExpansion:[...rowExpansion],showCommitteeLevels:[...showCommitteeLevels],brandCommitteeLevels:[...brandCommitteeLevels],versionCommitteeLevels:[...versionCommitteeLevels]};}
 function viewExpansionConfig(config){
   const legacy=config.allExpanded===true?true:null;
   const bulk={versions:config.bulkExpansion?.versions??legacy,generations:config.bulkExpansion?.generations??legacy};
@@ -311,12 +317,14 @@ function savedDisplayOptions(config){
     showWenjie:config.showWenjie??(config.brand==='问界'),
     showShangjie:config.showShangjie??(config.brand==='尚界'),
     showCommitteeLevels:committeeVisibilityFromConfig(config),
+    versionCommitteeLevels:committeeVisibilityFromConfig({showCommitteeLevels:config.versionCommitteeLevels},committeeVisibilityFromConfig(config)),
     brandCommitteeLevels:committeeVisibilityFromConfig({showCommitteeLevels:config.brandCommitteeLevels},committeeVisibilityFromConfig(config))
   };
 }
 function restoreViewConfig(config){
-  ({showLocks,showDemand,showStock,versionDisplay,showWenjie,showShangjie,showCommitteeLevels,brandCommitteeLevels}=savedDisplayOptions(config));
+  ({showLocks,showDemand,showStock,versionDisplay,showWenjie,showShangjie,showCommitteeLevels,brandCommitteeLevels,versionCommitteeLevels}=savedDisplayOptions(config));
   writeBrowserPreference(brandLevelsKey,JSON.stringify(brandCommitteeLevels));
+  writeBrowserPreference(versionLevelsKey,JSON.stringify(versionCommitteeLevels));
   hiddenRows=config.hidden&&typeof config.hidden==='object'&&!Array.isArray(config.hidden)?compatibleHiddenRows(config.hidden):{};
   range=config.range==='annual'?'annual':'rolling';planYear=String(config.planYear||'');brand=String(config.brand||'');model=String(config.model||'');query=String(config.query||'');
   const expansion=viewExpansionConfig(config);
@@ -378,6 +386,7 @@ async function restoreInitialView(){
   showShangjie=readBrowserPreference(shangjiePreferenceKey)==='true';
   showCommitteeLevels=readCommitteeVisibility();
   brandCommitteeLevels=readBrandLevels();
+  versionCommitteeLevels=readVersionLevels();
   hiddenRows={};
   await fetchTableViews();
   restoreDefaultView();
@@ -969,6 +978,13 @@ function canEditProduct(p,month) {
 }
 function yearMonths(year=planYear) { return Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`); }
 function planYears() { return [...new Set([state.current_month,...planMonths(),...(state.model_sales||[]).map(s=>s.month)].filter(Boolean).map(m=>m.slice(0,4)))].sort(); }
+function sopCalendarYears(){
+  const current=Number(state.current_month.slice(0,4));
+  // July and August only extend M+6. The next full year opens in September.
+  const last=current+(Number(state.current_month.slice(5,7))>=9?1:0);
+  const first=2022;
+  return Array.from({length:last-first+1},(_,i)=>String(first+i));
+}
 function selectPlanYear(year) {
   planYear=year;
 }
@@ -1360,21 +1376,24 @@ function renderPlanning() {
   if(generationViewError)return showGenerationError(generationViewError);
   normalizePlanningFilters();
   syncProductScope();
-  const years=planYears();selectPlanYear(years.includes(planYear)?planYear:state.current_month.slice(0,4));
+  const years=sopCalendarYears();selectPlanYear(years.includes(planYear)?planYear:state.current_month.slice(0,4));
   const ps=products(),visible=months(),editable=visible.filter(isPlanMonthOpen),rolling=range==='rolling';
   if(!editable.includes(target))target=editable.find(m=>m===state.current_month)||editable[0]||'';
-  const metricChoices=[['','到车型'],['version-','到版本']];
-  const metricToggles='<div class="view-matrix metric-matrix"><div class="view-heading"><strong>指标显示</strong><span>到车型</span><span>到版本</span></div>'+
-    [['锁单','locks',showLocks],['要货计划','demand',showDemand],['库存','stock',showStock]].map(([label,key,on])=>{
-      const selected=versionDisplay[key]?'version-':'';
-      return `<div class="view-choice" role="group" aria-label="${label}"><span>${label}</span>${metricChoices.map(([prefix,text])=>
-        `<label><input type="checkbox" data-action="toggle-${prefix}${key}" aria-label="${label}${text}"${on&&selected===prefix?' checked':''}${gridLocked()?' disabled':''}></label>`).join('')}</div>`;
-    }).join('')+'</div>';
-  const committeeToggles=state.committee?'<div class="view-matrix"><div class="view-heading"><strong>上期计委</strong><span>一级</span><span>二级</span><span>三级</span></div>'+['brand','detail'].map((scope,i)=>{
-    const label=i?'车型/版本':'品牌合计',flags=i?showCommitteeLevels:brandCommitteeLevels;
-    return `<div class="view-choice" role="group" aria-label="上期计委 · ${label}"><span>${label}</span>${[1,2,3].map(level=>
-      `<label><input type="checkbox" data-action="toggle-committee" data-committee-scope="${scope}" data-committee-level="${level}" aria-label="${label}显示上期${committeeLevels[level]}"${flags[level-1]?' checked':''}${gridLocked()?' disabled':''}></label>`).join('')}</div>`;
-  }).join('')+'</div>':'';
+  const metrics=[['锁单','locks',showLocks],['要货计划','demand',showDemand],['库存','stock',showStock]];
+  const disabled=gridLocked()?' disabled':'';
+  const committeeChecks=(scope,label,flags)=>[1,2,3].map(level=>
+    `<label><input type="checkbox" data-action="toggle-committee" data-committee-scope="${scope}" data-committee-level="${level}" aria-label="${label}显示上期${committeeLevels[level]}"${flags[level-1]?' checked':''}${disabled}></label>`).join('');
+  const metricToggles=`<div class="view-matrix metric-matrix${state.committee?' with-committee':''}">
+    ${state.committee?'<div class="metric-groups"><strong>指标显示</strong><strong>上期计委</strong></div>':''}
+    <div class="view-heading"><strong>层级</strong>${metrics.map(([name])=>`<span>${name}</span>`).join('')}${state.committee?'<span>一级</span><span>二级</span><span>三级</span>':''}</div>
+    ${['到车型','到版本'].map((label,i)=>{
+      const versions=!!i;
+      const checks=metrics.map(([name,key,on])=>`<label><input type="checkbox" data-action="toggle-${versions?'version-':''}${key}" aria-label="${name}${label}"${on&&versionDisplay[key]===versions?' checked':''}${disabled}></label>`).join('');
+      const flags=showCommitteeLevels.map((on,j)=>on&&versionCommitteeLevels[j]===versions);
+      return `<div class="view-choice" role="group" aria-label="${label}"><span>${label}</span>${checks}${state.committee?committeeChecks(versions?'version':'model',label,flags):''}</div>`;
+    }).join('')}
+    ${state.committee?`<div class="view-choice brand-committee" role="group" aria-label="上期计委品牌合计"><span>品牌合计</span>${committeeChecks('brand','品牌合计',brandCommitteeLevels)}</div>`:''}
+  </div>`;
   const displayToggles=[
     ['问界','toggle-wenjie',showWenjie],['尚界','toggle-shangjie',showShangjie],
   ].map(([label,action,on])=>button(label,action,'small lock-toggle',`aria-pressed="${on}" aria-label="显示${label}"`));
@@ -1412,7 +1431,7 @@ function renderPlanning() {
   if (tools) tools.innerHTML = `
     <button type="button" class="button" popovertarget="plan-options"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>视图设置</button>
     ${!gridDraft ? `<div class="toolbar plan-actions">${secondary}</div>` : ''}`;
-  if (options) options.innerHTML = `${viewControls()}<div class="display-toggles">${metricToggles}${committeeToggles}<div class="view-matrix"><span class="plan-toggle-group" role="group" aria-label="品牌显示"><span class="toggle-label">品牌显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开明细"><span class="toggle-label">展开明细</span>${expansionButtons.join('')}</span></div></div>`;
+  if (options) options.innerHTML = `${viewControls()}<div class="display-toggles">${metricToggles}<div class="view-matrix"><span class="plan-toggle-group" role="group" aria-label="品牌显示"><span class="toggle-label">品牌显示</span>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="展开明细"><span class="toggle-label">展开明细</span>${expansionButtons.join('')}</span></div></div>`;
   $('#app').innerHTML=`${pageHeading('planning')}
     ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear,ps)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;
   if(gridDraft)updateGridTotals();
@@ -2039,10 +2058,17 @@ async function handleAction(action,el) {
     const level=Number(el.dataset.committeeLevel);
     if(![1,2,3].includes(level))return;
     const scope=el.dataset.committeeScope;
-    const flags=scope==='brand'?brandCommitteeLevels:showCommitteeLevels;
-    flags[level-1]=!flags[level-1];
-    if(!scope)brandCommitteeLevels[level-1]=flags[level-1];
+    const i=level-1;
+    if(scope==='brand')brandCommitteeLevels[i]=!brandCommitteeLevels[i];
+    else{
+      const versions=scope==='version'||!scope;
+      showCommitteeLevels[i]=!showCommitteeLevels[i]||versionCommitteeLevels[i]!==versions;
+      versionCommitteeLevels[i]=versions;
+      if(!scope)brandCommitteeLevels[i]=showCommitteeLevels[i];
+      if(scope==='version'&&showCommitteeLevels[i])setPlanExpansion('versions',true);
+    }
     writeBrowserPreference(brandLevelsKey,JSON.stringify(brandCommitteeLevels));
+    writeBrowserPreference(versionLevelsKey,JSON.stringify(versionCommitteeLevels));
     writeBrowserPreference(committeeLevelsPreferenceKey,JSON.stringify(showCommitteeLevels));
     gridRender();
     $(`[data-committee-scope="${scope}"][data-committee-level="${level}"]`)?.focus({preventScroll:true});

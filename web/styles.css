@@ -578,7 +578,19 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .view-choice label { display: grid; place-items: center; height: 25px; border-radius: 6px; cursor: pointer; }
 .view-choice label:hover { background: var(--blue-soft); }
 .view-choice input { width: 15px; height: 15px; min-height: 0; margin: 0; padding: 0; accent-color: var(--primary); cursor: pointer; }
-.metric-matrix > div, .plan-toggle-group { grid-template-columns: 5.6em repeat(2, minmax(0, 1fr)); }
+.metric-matrix.with-committee > div {
+  display: grid; grid-template-columns: 4.6em 1fr 1.55fr repeat(4, 1fr); align-items: center;
+}
+.metric-groups { min-height: 24px; color: var(--text); }
+.metric-groups strong:first-child, .brand-committee > span { grid-column: span 4; }
+.metric-groups strong:last-child { grid-column: span 3; text-align: center; }
+.metric-matrix.with-committee :is(.view-heading,.view-choice:not(.brand-committee)) > :nth-child(5),
+.brand-committee > label:first-of-type, .metric-groups strong:last-child { border-left: 1px solid var(--border); border-radius: 0; }
+.metric-matrix .view-heading strong { font-weight: 500; color: inherit; }
+@media (max-width: 380px) {
+  .metric-matrix.with-committee > div { font-size: 12px; grid-template-columns: 4.2em 1fr 1.65fr repeat(4, 1fr); }
+}
+.plan-toggle-group { grid-template-columns: 5.6em repeat(2, minmax(0, 1fr)); }
 .view-field > label { flex: 0 0 4em; font-size: inherit; font-weight: 500; }
 .button.lock-toggle { flex: 1 1 0; gap: 5px; padding: 4px; border: 0; background: transparent; font-weight: 500; }
 .lock-toggle:hover { background: var(--blue-soft); color: var(--primary-hover); }

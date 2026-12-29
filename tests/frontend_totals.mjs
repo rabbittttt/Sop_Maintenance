@@ -145,6 +145,12 @@ vm.runInContext(`
   state.months=['2027-07','2028-01'];state.plan_end='2028-01';
   state.plans=[{product_id:'a',month:'2025-12',sop:0},{product_id:'a',month:'2028-04',sop:5}];
 `,context);
+assert.deepEqual(get('sopCalendarYears()'),['2022','2023','2024','2025','2026','2027']);
+vm.runInContext("state.current_month='2027-08'",context);
+assert.equal(get('sopCalendarYears().at(-1)'),'2027');
+vm.runInContext("state.current_month='2027-09'",context);
+assert.equal(get('sopCalendarYears().at(-1)'),'2028');
+vm.runInContext("state.current_month='2026-10'",context);
 assert.deepEqual(get('planYears()'),['2025','2026','2027','2028']);
 assert.equal(get("isPlanMonthOpen('2025-12')"),true);
 assert.equal(get("isPlanMonthOpen('2026-01')"),true);
@@ -197,17 +203,17 @@ assert.match(exportDownloads[0],/2026-05_2027-04_12个月_版本明细\.xlsx$/);
 
 // Annual view remains available; past styling never changes editability.
 vm.runInContext(`
-  range='annual';state.months.push('2028-01');state.plan_end='2028-01';
-  selectPlanYear('2028');planning();
+  range='annual';state.months.push('2027-01');state.plan_end='2027-12';
+  selectPlanYear('2027');planning();
 `,context);
 rendered=app.innerHTML;
 const headers=[...rendered.match(/<thead>[^]*?<\/thead>/)[0].matchAll(/<th\b[^]*?<\/th>/g)];
 assert.equal(headers.length,15);
 assert.doesNotMatch(rendered,/<h1>|annual-heading/);
-assert.match(periodControl.innerHTML,/value="2028" selected>2028全年/);
-assert.match(rendered,/2028总计/);
+assert.match(periodControl.innerHTML,/value="2027" selected>2027全年/);
+assert.match(rendered,/2027总计/);
 assert.doesNotMatch(rendered,/class="stats"|历史锁单参考|品牌维护进度/);
-assert.equal(get('target'),'2028-01');
+assert.equal(get('target'),'2027-01');
 vm.runInContext("selectPlanYear('2026');planning()",context);
 const annualHeaders=[...app.innerHTML.match(/<thead>[^]*?<\/thead>/)[0].matchAll(/<th\b[^]*?<\/th>/g)].map(m=>m[0]);
 assert.equal(annualHeaders.filter(h=>h.includes('past-month')).length,9);
@@ -394,7 +400,7 @@ vm.runInContext(`
   range='rolling';planYear='';brand='';model='';query='';gridDraft=null;
   rowExpansion.set('智界|R7 2026款',true);
   brandCommitteeLevels=[true,false,false];
-  showCommitteeLevels=[false,true,false];
+  showCommitteeLevels=[false,true,false];versionCommitteeLevels=[false,true,false];
   indexData();planning();
 `,controlsContext);
 assert.doesNotMatch(controlsPrimary.innerHTML,/data-action="import-plan"|data-action="plan-template"/);
