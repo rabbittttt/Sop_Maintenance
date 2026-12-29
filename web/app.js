@@ -1363,12 +1363,12 @@ function renderPlanning() {
   const years=planYears();selectPlanYear(years.includes(planYear)?planYear:state.current_month.slice(0,4));
   const ps=products(),visible=months(),editable=visible.filter(isPlanMonthOpen),rolling=range==='rolling';
   if(!editable.includes(target))target=editable.find(m=>m===state.current_month)||editable[0]||'';
-  const metricChoices=[['hide-','不显示'],['','到车型'],['version-','到版本']];
-  const metricToggles='<div class="view-matrix"><div class="view-heading"><strong>指标显示</strong><span>不显示</span><span>到车型</span><span>到版本</span></div>'+
+  const metricChoices=[['','到车型'],['version-','到版本']];
+  const metricToggles='<div class="view-matrix metric-matrix"><div class="view-heading"><strong>指标显示</strong><span>到车型</span><span>到版本</span></div>'+
     [['锁单','locks',showLocks],['要货计划','demand',showDemand],['库存','stock',showStock]].map(([label,key,on])=>{
-      const selected=!on?0:versionDisplay[key]?2:1;
-      return `<div class="view-choice" role="radiogroup" aria-label="${label}"><span>${label}</span>${metricChoices.map(([prefix,text],i)=>
-        `<label><input type="radio" name="metric-${key}" data-action="toggle-${prefix}${key}" aria-label="${label}${text}"${selected===i?' checked':''}${gridLocked()?' disabled':''}></label>`).join('')}</div>`;
+      const selected=versionDisplay[key]?'version-':'';
+      return `<div class="view-choice" role="group" aria-label="${label}"><span>${label}</span>${metricChoices.map(([prefix,text])=>
+        `<label><input type="checkbox" data-action="toggle-${prefix}${key}" aria-label="${label}${text}"${on&&selected===prefix?' checked':''}${gridLocked()?' disabled':''}></label>`).join('')}</div>`;
     }).join('')+'</div>';
   const committeeToggles=state.committee?'<div class="view-matrix"><div class="view-heading"><strong>上期计委</strong><span>一级</span><span>二级</span><span>三级</span></div>'+['brand','detail'].map((scope,i)=>{
     const label=i?'车型/版本':'品牌合计',flags=i?showCommitteeLevels:brandCommitteeLevels;
@@ -2048,12 +2048,12 @@ async function handleAction(action,el) {
     $(`[data-committee-scope="${scope}"][data-committee-level="${level}"]`)?.focus({preventScroll:true});
     return;
   }
-  const metricToggle=/^toggle-(hide-|version-)?(locks|demand|stock)$/.exec(action);
+  const metricToggle=/^toggle-(version-)?(locks|demand|stock)$/.exec(action);
   if(metricToggle){
     const key=metricToggle[2],versions=metricToggle[1]==='version-';
     const current={locks:showLocks,demand:showDemand,stock:showStock};
     const preferences={locks:lockPreferenceKey,demand:demandPreferenceKey,stock:stockPreferenceKey};
-    const enabled=metricToggle[1]!=='hide-';
+    const enabled=!current[key]||versionDisplay[key]!==versions;
     versionDisplay[key]=versions;
     if(enabled&&versions)setPlanExpansion('versions',true);
     current[key]=enabled;
