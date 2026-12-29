@@ -660,6 +660,7 @@ await page.load();
 const occurrences = text => markup.replace(/<[^>]+>/g, '').split(text).length - 1;
 assert.equal(occurrences('取数口径'), 1);
 assert.equal(occurrences('车型 SOP 合计 − 计委结论量'), 1);
+assert.match(markup, /id="rec-basis-detail" hidden><dl><dt>计算公式<\/dt><dd>[^<]*车型 SOP 合计 − 计委结论量/);
 assert.match(markup, /取数时 SOP 计划页的最新值/);
 assert.doesNotMatch(markup, /正式/);
 assert.doesNotMatch(markup, /rec-tag|<small class="rec-basis"/);

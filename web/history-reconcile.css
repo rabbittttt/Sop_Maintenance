@@ -394,7 +394,6 @@ dialog:has(.adjustment-detail) { width: min(1140px, calc(100vw - 24px)); }
 .rec-basis-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: -1px; }
 .rec-basis-toggle .rec-basis-label { flex: none; white-space: nowrap; color: var(--primary); font-weight: 550; }
 .rec-basis-toggle[aria-expanded="true"] .rec-basis-label::before { transform: rotate(45deg); }
-.rec-basis-formula { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rec-result-meta .rec-capture {
   flex: none; white-space: nowrap; color: var(--muted);
   padding-left: 12px; border-left: 1px solid var(--border);
@@ -558,7 +557,6 @@ dialog:has(#rec-form .rec-rule-group) { width: min(780px, calc(100vw - 32px)); }
     flex-wrap: wrap; gap: 4px 10px; padding-top: 6px; border-top: 1px solid var(--border);
   }
   .rec-basis-toggle { padding-inline: 2px; }
-  .rec-basis-formula { white-space: normal; }
   .rec-result-meta .rec-capture { padding-left: 0; border-left: 0; }
   .rec-steps[role="tablist"] { order: 1; width: 100%; }
   .rec-steps .rec-step { padding: 6px; gap: 4px; font-size: var(--type-table); }

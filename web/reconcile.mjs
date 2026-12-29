@@ -169,9 +169,8 @@ export function createReconcilePage({
     if (pageToggle) pageToggle.textContent = checks.length && checks.every(check => check.checked) ? '取消本页' : '全选本页';
   }
 
-  function emptyState(label, control = '', hint = '') {
-    return '<div class="empty-state rec-empty"><strong>' + esc(label) + '</strong>' +
-      (hint ? '<span>' + esc(hint) + '</span>' : '') + control + '</div>';
+  function emptyState(label, control = '') {
+    return '<div class="empty-state rec-empty"><strong>' + esc(label) + '</strong>' + control + '</div>';
   }
 
   async function download(url, fallbackName, control) {
@@ -258,8 +257,7 @@ export function createReconcilePage({
   }
 
   function inbox(scope) {
-    return {content:detail?.sources.length ? sourcesTable(scope) : emptyState('暂无导入资料', '',
-      '点击右上角「资料导入」，可导入 Excel、消息、截图或旧版备份；识别出的记录先进入待确认。')};
+    return {content:detail?.sources.length ? sourcesTable(scope) : emptyState('暂无导入资料')};
   }
 
   function modelScope() {
@@ -560,8 +558,7 @@ export function createReconcilePage({
       liveGroups.map(g => '<dt>' + esc([byTarget.get(g.target_id) || g.model, g.period, g.location].filter(Boolean).join(' · ')) +
         '</dt><dd>' + chips(liveByGroup.get(g.key)) + '</dd>').join('') + '</dl></details>' : '';
     if (!matched.length && !orphans.length) {
-      return {meta:'', basisDetail:'', body: liveList || emptyState(onlyIssues ? '当前筛选下暂无异常' : '当前筛选下暂无对账数据', '',
-        onlyIssues ? '取消「仅看异常」可查看全部对账数据。' : '调整月份、车型或对账项目，或先导入并确认资料。')};
+      return {meta:'', basisDetail:'', body: liveList || emptyState(onlyIssues ? '当前筛选下暂无异常' : '当前筛选下暂无对账数据')};
     }
     const periods = [...new Set(matched.map(entry => entry.group.period))].sort();
     if (comparesLocks()) {
@@ -711,9 +708,9 @@ export function createReconcilePage({
       '<button type="button" class="rec-basis-toggle" data-rec="toggle-basis" aria-expanded="' + basisOpen +
       '" aria-controls="rec-basis-detail" title="' + esc(formula) + '">' +
       '<span class="rec-basis-label">取数口径</span>' +
-      (formula ? '<span class="rec-basis-formula">' + esc(formula) + '</span>' : '') +
       '</button><span class="rec-capture">' + esc(captureTime()) + '</span></div>' : '';
     const basisDetail = blocks.length ? '<div class="rec-basis-detail" id="rec-basis-detail"' + (basisOpen ? '' : ' hidden') + '><dl>' +
+      (formula ? '<dt>计算公式</dt><dd>' + esc(formula) + '</dd>' : '') +
       [...basis].map(([text, names]) => '<dt>' + esc(names.join('、')) + '</dt><dd>' + esc(text) + '</dd>').join('') +
       '</dl></div>' : '';
     const cutoffs = new Map(groups.filter(g => frozen && !latestPlan && g.opening?.cutoff).map(g => [g.period,
