@@ -302,15 +302,15 @@ body:has(.grid-editing) #refresh-btn { display: none; }
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 120px; }
 .field > label, .field-label { display: block; font-size: var(--type-note); color: var(--muted); font-weight: 550; }
 .field.inline-field { flex-direction: row; align-items: center; gap: 7px; min-width: 0; font-size: var(--type-table); color: #596572; white-space: nowrap; }
-.control, .field input, .field select, .field textarea {
+.control, .field input:not([type="checkbox"]), .field select, .field textarea {
   border: 1px solid var(--control-border); border-radius: var(--radius-control);
   min-height: var(--control-height); padding: 5px 12px; color: var(--text); background: var(--surface);
   outline-offset: 2px; font-size: var(--type-body); font-weight: 400; width: 100%;
 }
-.inline-field select, .inline-field input { width: auto; }
+.inline-field select, .inline-field input:not([type="checkbox"]) { width: auto; }
 .inline-field select { max-width: 210px; }
 @media (hover: hover) {
-  :where(.button, .control, .field input, .field select, .field textarea, .scope-model-input, .view-combobox, .match-year):hover:where(:not(:disabled, :focus-visible, table *)) {
+  :where(.button, .control, .field input:not([type="checkbox"]), .field select, .field textarea, .scope-model-input, .view-combobox, .match-year):hover:where(:not(:disabled, :focus-visible, table *)) {
     --control-border: var(--control-hover);
   }
 }
@@ -330,8 +330,33 @@ input[aria-readonly="true"] { background: #f1f4f8; color: #4c5e73; }
 .form-help { color: #66778f; font-size: var(--type-note); line-height: 1.7; margin: 12px 0 14px; }
 .checkbox-label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--type-note); cursor: pointer; }
 .checkbox-field { display: flex; align-items: flex-start; gap: 8px; font-size: var(--type-table); line-height: 1.7; cursor: pointer; }
-.checkbox-field input { flex: 0 0 auto; margin: 4px 0 0; }
-input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px; }
+input[type="checkbox"], .lock-toggle::before {
+  appearance: none; -webkit-appearance: none;
+  box-sizing: border-box;
+  display: inline-grid; place-items: center;
+  width: 14px; height: 14px; min-width: 14px; min-height: 14px; flex: 0 0 14px;
+  margin: 0; padding: 0;
+  border: 1px solid #8b98a8; border-radius: 3px; background: var(--surface);
+  vertical-align: middle; cursor: pointer;
+}
+.lock-toggle::before { content: ''; }
+input[type="checkbox"]:is(:checked, :indeterminate),
+.lock-toggle[aria-pressed="true"]::before {
+  background: var(--primary); border-color: var(--primary); color: #fff;
+}
+input[type="checkbox"]:checked::before,
+.lock-toggle[aria-pressed="true"]::before {
+  content: '✓'; content: '✓' / '';
+  font-size: 10px; font-weight: 600; line-height: 1; text-align: center;
+}
+input[type="checkbox"]:indeterminate::before {
+  content: ''; width: 8px; height: 1.6px; border-radius: 1px; background: #fff;
+}
+input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .48; }
+@media (forced-colors: active) {
+  input[type="checkbox"] { appearance: auto; }
+}
+.checkbox-field input[type="checkbox"] { flex: 0 0 14px; margin: 4px 0 0; }
 .divider { height: 1px; background: var(--border); border: 0; margin: 16px 0; }
 
 .card {
@@ -475,7 +500,6 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .export-content-options legend, .export-month-year legend { color: var(--navy); font-weight: 650; font-size: var(--type-body); padding: 0; }
 .export-check { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 7px; cursor: pointer; border-radius: 5px; font-size: var(--type-body); }
 .export-check:hover { background: var(--blue-soft); }
-.export-check input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: var(--primary); cursor: pointer; flex-shrink: 0; }
 .export-check:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .export-month-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; }
 .export-month-heading h3 { margin: 0; font-size: 15px; }
@@ -523,7 +547,7 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 #page-tools[popover] > .inline-field, #page-tools[popover] > .toolbar { width: 100%; }
 #page-tools[popover] > .inline-field { display: grid; grid-template-columns: 4em minmax(0, 1fr); }
 #page-tools[popover] > .snapshot-filter { grid-template-columns: minmax(0, 1fr); }
-#page-tools[popover] > .inline-field :is(select, input) { width: 100%; min-width: 0; max-width: none; }
+#page-tools[popover] > .inline-field :is(select, input:not([type="checkbox"])) { width: 100%; min-width: 0; max-width: none; }
 #page-tools[popover] > .toolbar .button { flex: 1; }
 .plan-actions, #primary-actions { flex-wrap: nowrap; }
 #page-tools:not([popover]) .plan-actions { padding-left: 8px; border-left: 1px solid var(--border); }
@@ -577,7 +601,6 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .view-heading strong { color: var(--text); }
 .view-choice label { display: grid; place-items: center; height: 25px; border-radius: 6px; cursor: pointer; }
 .view-choice label:hover { background: var(--blue-soft); }
-.view-choice input { width: 15px; height: 15px; min-height: 0; margin: 0; padding: 0; accent-color: var(--primary); cursor: pointer; }
 .metric-matrix.with-committee > div {
   display: grid; grid-template-columns: 4.6em 1fr 1.55fr repeat(4, 1fr); align-items: center;
 }
@@ -595,15 +618,7 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .view-field > label { flex: 0 0 4em; font-size: inherit; font-weight: 500; }
 .button.lock-toggle { flex: 1 1 0; gap: 5px; padding: 4px; border: 0; background: transparent; font-weight: 500; }
 .lock-toggle:hover { background: var(--blue-soft); color: var(--primary-hover); }
-.lock-toggle::before {
-  content: ''; display: inline-block; width: 14px; height: 14px; flex: 0 0 14px;
-  border: 1px solid #8b98a8; border-radius: 3px; background: var(--surface);
-}
 .lock-toggle[aria-pressed="true"] { color: var(--primary-hover); font-weight: 600; }
-.lock-toggle[aria-pressed="true"]::before {
-  content: '✓'; content: '✓' / ''; background: var(--primary); border-color: var(--primary);
-  color: #fff; font-size: 10px; line-height: 13px; text-align: center;
-}
 
 .sheet-meta { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; color: #64707e; font-size: var(--type-note); }
 .sheet-meta strong { font-weight: 550; color: #344152; }
@@ -619,7 +634,7 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 }
 .grid-toolbar .toolbar { flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .grid-toolbar .field { min-width: 0; max-width: none; gap: 4px; }
-.grid-toolbar .field input { width: 112px; }
+.grid-toolbar .field input:not([type="checkbox"]) { width: 112px; }
 .grid-toolbar #grid-reason { width: 158px; }
 .grid-toolbar #grid-committee-period { width: 142px; }
 .grid-toolbar .inline-error:empty { display: none; }
@@ -1196,7 +1211,7 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
 #operation-tag-form .tag-fields label:has(#grid-committee-scope) { grid-column: span 2; }
 #operation-tag-form .field input[type=date], #operation-tag-form .field input[type=month] { padding-inline: 6px; }
 #operation-tag-form .field.inline-field { flex-direction: column; align-items: stretch; gap: 4px; }
-#operation-tag-form .field :is(input,select) { width: 100%; max-width: none; min-width: 0; }
+#operation-tag-form .field :is(input:not([type="checkbox"]),select) { width: 100%; max-width: none; min-width: 0; }
 #operation-tag-form .table-scroll { margin-top: 12px; max-height: 32vh; }
 #operation-tag-form .detail-table :is(th,td) { padding: 7px 10px; white-space: nowrap; }
 #operation-tag-form tbody th { font-weight: 500; text-align: left; }
@@ -1383,8 +1398,8 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
   #primary-actions .button.small { min-width: 44px; padding-inline: 6px; }
   .saved-view-strip .text-action { padding-inline: 3px; }
   .button.lock-toggle { padding-inline: 2px; gap: 3px; }
-  .lock-toggle::before { box-sizing: border-box; flex-basis: 12px; width: 12px; height: 12px; }
-  .lock-toggle[aria-pressed="true"]::before { line-height: 10px; }
+  .lock-toggle::before, .view-choice input[type="checkbox"] { box-sizing: border-box; flex-basis: 12px; width: 12px; height: 12px; min-width: 12px; min-height: 12px; }
+  .lock-toggle[aria-pressed="true"]::before, .view-choice input[type="checkbox"]:checked::before { line-height: 10px; }
 }
 
 @media (pointer: coarse) {
