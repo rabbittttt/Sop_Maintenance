@@ -10,6 +10,16 @@ const root = path.resolve(__dirname, '..');
 const out = path.join(root, 'output_file/grid-check');
 const origin = process.argv[3]?.startsWith('--') ? 'http://127.0.0.1:18877' : process.argv[3] || 'http://127.0.0.1:18877';
 
+async function openPage(page, key) {
+  if (key === 'matching' || key === 'adjustments') {
+    const subNav = page.locator('#sub-nav');
+    if (!await subNav.isVisible()) await page.locator('.top-nav [data-page="history"]').click();
+    await subNav.locator(`[data-page="${key}"]`).click();
+    return;
+  }
+  await page.locator(`.top-nav [data-page="${key}"]`).click();
+}
+
 function fixture(mode='detail') {
   const product=(id,brand,model,version)=>({id,brand,model,version,catalog_model:model.replace(/ 20\d\d款$/,''),
     generation:brand+' '+model,source_generation:brand+' '+model,source_generations:[brand+' '+model],
@@ -417,7 +427,7 @@ async function checkCommitteeSupplement(page,state){
     await page.locator('.top-nav [data-page="history"]').click();
     await page.locator('[data-committee-decision="11"]').click();
     await page.getByText('暂无已填写的计委量').waitFor();
-    await page.locator('.top-nav [data-page="matching"]').click();
+    await page.locator('.sub-nav [data-page="matching"]').click();
     await page.locator('main .empty-state, .match-scores').first().waitFor();
     const edit=page.locator('#page-tools [data-action="edit-receipts"]');
     if(!await edit.isVisible()&&await page.locator('#tools-btn').isVisible())await page.locator('#tools-btn').click();
@@ -771,9 +781,10 @@ async function checkModuleControls(page) {
   assert.deepEqual(await page.locator('.option-model-row').evaluateAll(rows=>rows.map(r=>r.dataset.optionGeneration)),['智界 R7 2026款']);
   await capture('option','#option-range');
 
+  await tab('历史分析').click();
   const matchRequest=()=>page.waitForRequest(req=>new URL(req.url()).pathname==='/api/matching');
   const initial=matchRequest();
-  await tab('计划匹配率').click();
+  await page.locator('.sub-nav [data-page="matching"]').click();
   const matchScope=new URL((await initial).url()).searchParams;
   assert.equal(matchScope.get('brand'),'智界');
   assert.equal(matchScope.get('model'),'R7 2026款');
@@ -814,7 +825,7 @@ async function checkModuleControls(page) {
   assert.equal(await header.locator('[data-rec-change="result-month"]').count(),0);
   await header.locator('[data-rec-change="report"]').waitFor();
 
-  await tab('历史快照').click();
+  await tab('历史分析').click();
   await page.getByRole('button',{name:'保存临时计划快照',exact:true}).waitFor();
   assert.equal(await scope.isVisible(),false);
   assert.equal(await page.locator('#snapshot-left').isVisible(),false);
@@ -846,7 +857,7 @@ async function checkAnnualMatching(page) {
     const [file]=await Promise.all([page.waitForEvent('download'),page.locator(selector).click()]);
     return fs.readFile(await file.path(),'utf8');
   };
-  await page.locator('[data-page="matching"]').click();
+  await openPage(page,'matching');
   await page.getByText('2027年',{exact:true}).waitFor();
   await page.getByRole('button',{name:'上一年'}).click();
   for(const width of [1440,390]) {
@@ -994,7 +1005,7 @@ async function checkHistoryEntry(page,state) {
   });
   await page.setViewportSize({width:1440,height:900});
   await page.reload();
-  await page.locator('[data-page="matching"]').click();
+  await openPage(page,'matching');
   await page.getByText('2027年',{exact:true}).waitFor();
   await page.getByRole('button',{name:'上一年'}).click();
   await page.locator('[data-match-metric="actuals"]').click();
@@ -1299,7 +1310,7 @@ async function checkHistoryEntry(page,state) {
   assert.ok(await page.locator('#receipt-save').isDisabled());
   await page.locator('#receipt-cancel').click();
   batch_amounts.pop();
-  await page.locator('[data-page="history"]').click();
+  await openPage(page,'history');
   await page.locator('[data-committee-decision="15"]').waitFor();
   assert.match(await page.locator('[data-committee-decision="15"]').getAttribute('title'),/按车型 · 计划月份 2025-09—2027-01/);
 }
@@ -1330,8 +1341,8 @@ async function checkLegacyMatching(page,state) {
   }}));
   await page.reload();
   await page.locator('#brand-filter').selectOption(brand);
-  const tab=page.locator('[data-page="matching"]');
-  await tab.click();
+  await openPage(page,'matching');
+  const tab=page.locator('.sub-nav [data-page="matching"]');
   await page.getByText('2027年',{exact:true}).waitFor();
   await page.getByRole('button',{name:'上一年'}).click();
   const january=page.locator('.match-scores [data-month="2026-01"]');
@@ -1384,7 +1395,7 @@ async function checkStickyHeaders(page, state) {
   for(const width of [1440,390]) {
     await page.setViewportSize({width,height:760});
     for(const [key,selector] of [['matching','.match-weeks'],['planning','.plan-table'],['option-split','.option-sheet .plan-table']]) {
-      await page.locator('[data-page="'+key+'"]').click();
+      await openPage(page,key);
       if(key==='matching')await page.locator('[data-match-metric="weeks"]').click();
       const table=page.locator('#app '+selector).first();
       await table.waitFor();
@@ -1432,7 +1443,7 @@ async function checkStickyHeaders(page, state) {
     }
   }
   // The narrow archive stacks the selector and the table, below the viewport edge.
-  await page.locator('[data-page="history"]').click();
+  await openPage(page,'history');
   const archive=page.locator('#snapshot-detail .table-scroll').first();
   await archive.waitFor();
   await page.waitForFunction(()=>{
@@ -2082,7 +2093,7 @@ async function main() {
     assert.equal(await page.locator('#primary-actions button').allTextContents().then(labels=>labels.join(',')),'保存修改,取消');
     assert.equal(await page.locator('#plan-options .display-toggles').count(),1);
     await page.evaluate(()=>pollDataStatus());
-    await page.locator('[data-page="history"]').click();
+    await openPage(page,'history');
     assert.equal(stateRequests,requestsBefore,'Refreshing or polling cannot replace an active draft');
     assert.equal(await cell('a','2026-10').inputValue(),'0');
     assert.equal(await page.locator('[data-grid-id="b"][data-grid-field="version"]').inputValue(),'Ultra改名');

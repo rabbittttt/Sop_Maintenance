@@ -138,7 +138,7 @@ strong { font-weight: 650; }
 .app-icon-defs { position: absolute; }
 .app-icon-fill { flood-color: var(--primary); }
 .app-brand > strong { font-size: inherit; font-weight: inherit; }
-.app-brand, .top-nav .nav-item, .segmented button, .rec-segmented button {
+.app-brand, .top-nav .nav-item, .sub-nav .sub-nav-item, .segmented button, .rec-segmented button {
   font-family: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
 }
 
@@ -186,6 +186,35 @@ strong { font-weight: 650; }
 }
 .top-nav .nav-item[aria-current="page"] svg { opacity: 1; }
 .top-nav .nav-item:focus-visible { outline: 2px solid var(--primary); outline-offset: -3px; }
+
+.sub-nav {
+  grid-column: 1 / -1;
+  display: flex; align-items: center; gap: 4px;
+  min-width: 0; height: 40px;
+  margin-inline: calc(-1 * var(--gutter));
+  padding-inline: 32px var(--gutter);
+  background: var(--surface-soft);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+}
+.sub-nav::-webkit-scrollbar { display: none; }
+.sub-nav .sub-nav-item {
+  display: inline-grid; place-items: center; flex: 0 0 auto;
+  height: 40px; min-height: 40px; padding: 0 14px;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: transparent; color: var(--muted);
+  font-size: var(--type-table); font-weight: 400; line-height: 1.4;
+  white-space: nowrap; cursor: pointer;
+  transition: color .16s ease, border-color .16s ease, background-color .16s ease;
+}
+.sub-nav .sub-nav-item::after {
+  content: attr(aria-label); font-weight: 600; visibility: hidden; height: 0; overflow: hidden;
+}
+.sub-nav .sub-nav-item:not(:disabled):hover { color: var(--primary-hover); }
+.sub-nav .sub-nav-item[aria-current="page"]:not(:disabled) {
+  color: var(--primary-hover); border-bottom-color: var(--primary); font-weight: 600;
+}
+.sub-nav .sub-nav-item:focus-visible { outline: 2px solid var(--primary); outline-offset: -3px; }
 
 .header-meta, .scope-filters {
   display: flex; align-items: center; justify-content: flex-end;
@@ -1294,7 +1323,7 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
 @media (max-width: 700px) {
   :root { --gutter: 12px; }
   .app-header { column-gap: 8px; }
-  .navigation-row { padding-inline: var(--gutter); }
+  .navigation-row, .sub-nav { padding-inline: var(--gutter); }
   .header-actions:has(.scope-filters:not([hidden])) #tools-btn { min-width: var(--control-height); padding-inline: 0; }
   .header-actions:has(.scope-filters:not([hidden])) #tools-btn span { display: none; }
   .annual-sheet.grid-editing { --plan-name-width: 232px; --plan-metric-width: 65px; }

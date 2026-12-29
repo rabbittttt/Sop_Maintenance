@@ -115,7 +115,23 @@ const conflictValue = c => v => c.kind==='catalog' ? esc(typeof v==='boolean'?(v
 const conflictField = c => c.kind==='catalog' ? ({brand:'品牌',model:'车型',version:'版本名称',active:'启用状态'})[c.field]||'目录' : c.month||'';
 const pct = v => v == null ? '—' : `${Number(v).toFixed(1)}%`;
 const brands = ['智界','享界','尊界','尚界','问界'];
-const titles = {planning:'SOP计划表', 'option-split':'选配拆分', reconcile:'资料对账', history:'历史快照', matching:'计划匹配率', adjustments:'计委调整复盘', 'operation-log':'操作记录'};
+const titles = {planning:'SOP计划表', 'option-split':'选配拆分', reconcile:'资料对账', history:'快照与计委', matching:'计划匹配率', adjustments:'计委调整复盘', 'operation-log':'操作记录'};
+const historyAnalysisPages = ['history', 'matching', 'adjustments'];
+function topNavPage(name = page) {
+  return historyAnalysisPages.includes(name) ? 'history' : name;
+}
+function syncSubNav() {
+  const subNav = $('#sub-nav');
+  if (!subNav) return;
+  const inGroup = historyAnalysisPages.includes(page);
+  subNav.hidden = !inGroup || entryEditing;
+  if (!inGroup) return;
+  $$('[data-page]', subNav).forEach(b => {
+    const current = b.dataset.page === page;
+    b.classList.toggle('active', current);
+    b.setAttribute('aria-current', current ? 'page' : 'false');
+  });
+}
 const statusText = v => ({official:'正式成绩',incomplete:'数据未齐全',missing:'实绩待维护',pending:'待结算',in_progress:'考核月未结束',settled:'已结算',corrected:'已结算',future:'未到取数日',missing_decision:'缺少计委结论',missing_plan:'计委确认量缺失',undefined_zero:'双零口径待确认',zero_weight:'实际入库总量为 0',complete:'可计分'})[v] || v;
 let state, page = 'planning', brand = '', model = '', query = '', target = '', metric = '', range = 'rolling';
 let historyRange = 'recent';
@@ -1966,7 +1982,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   const targets=models.filter(p=>p.brand===receiptBrand && p.model===receiptModel);
   if(receiptModel&&!targets.length)return toast('该车型为只读汇总，请按单代际维护',true);
   const context={base_revision:state.committee?.base_revision,generation_signature:state.generation_view?.signature};
-  const exit=()=>{entryEditing=false;clearPageTools();};
+  const exit=()=>{entryEditing=false;clearPageTools();syncSubNav();};
   if($('#edit-dialog').open) {
     closeDialog();
     $('#dialog-content').replaceChildren();
@@ -1976,6 +1992,7 @@ async function editReceipts(month,receiptBrand,receiptModel) {
   $('#app').innerHTML=pageHeading('matching')+'<div id="receipt-entry"></div>';
   document.scrollingElement.scrollTo(0,0);
   entryEditing=true;
+  syncSubNav();
   openReceiptEditor({host:$('#receipt-entry'),actions:$('#primary-actions'),models,initial:targets.length===1?targets[0]:null,
     records:state.receipt_actuals||[],month,yearMonths,shift,today:state.now.slice(0,10),
     kind:initialKind,icon:planToolIcon,api,committeeBatchTitle,committeeBatchKey,committeeLevelLabel,committeeSelectionControls,canCorrectRecord,
@@ -2020,7 +2037,9 @@ async function renderReconcilePage(showResults) {
 async function renderPage({showResults = false} = {}) {
   if ($('#page-title').textContent !== titles[page]) clearPageTools();
   $('#page-title').textContent=titles[page];
-  $$('.top-nav [data-page]').forEach(b=>{b.classList.toggle('active',b.dataset.page===page);b.setAttribute('aria-current',b.dataset.page===page?'page':'false');});
+  const activeNav = topNavPage(page);
+  $$('.top-nav [data-page]').forEach(b=>{b.classList.toggle('active',b.dataset.page===activeNav);b.setAttribute('aria-current',b.dataset.page===activeNav?'page':'false');});
+  syncSubNav();
   if(!['planning','matching'].includes(page)||!state||generationViewError)syncProductScope();
   if (!state) return; // The selected tab will render when the initial state arrives.
   if(page==='operation-log')return operationLogPage();
@@ -2245,7 +2264,7 @@ document.addEventListener('click',async e=>{
       const previousPage=page;
       page=el.dataset.page;
       if(page!==previousPage)document.scrollingElement?.scrollTo(0,0);
-      if(!el.closest('.top-nav'))$('.top-nav [data-page="'+page+'"]')?.focus();
+      if(!el.closest('.top-nav, .sub-nav'))($('.sub-nav:not([hidden]) [data-page="'+page+'"]')||$('.top-nav [data-page="'+topNavPage(page)+'"]'))?.focus();
       clearTimeout(scopeRefreshTimer);
       if(productScopeControl)productScopeControl.close();
       if(page==='planning'&&previousPage!=='planning'&&!brandIncluded(brand,showWenjie,showShangjie))setOptionalBrandVisibility(brand,true);
