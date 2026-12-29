@@ -566,7 +566,7 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 #plan-options .view-field { width: 100%; }
 #plan-options .view-combobox { flex: 1; }
 #plan-options { padding: 10px 12px; }
-#plan-options .display-toggles { margin-top: 5px; }
+#plan-options .display-toggles { margin-top: 5px; font-size: var(--type-note); }
 .view-matrix { padding-block: 4px; border-top: 1px solid var(--border); }
 .view-matrix:last-child { padding-bottom: 0; }
 .view-heading, .view-choice, .plan-toggle-group {
@@ -589,7 +589,7 @@ dialog.export-dialog { width: min(720px, calc(100vw - 32px)); padding: 22px; }
 .metric-groups strong:last-child { border-left: 1px solid var(--border); border-radius: 0; }
 .metric-matrix .view-heading strong { font-weight: 500; color: inherit; }
 @media (max-width: 380px) {
-  .metric-matrix.with-committee > div { font-size: 12px; grid-template-columns: 4.2em 1fr 1.65fr repeat(4, 1fr); }
+  .metric-matrix.with-committee > div { grid-template-columns: 4.2em 1fr 1.65fr repeat(4, 1fr); }
 }
 .plan-toggle-group { grid-template-columns: 5.6em repeat(2, minmax(0, 1fr)); }
 .view-field > label { flex: 0 0 4em; font-size: inherit; font-weight: 500; }
