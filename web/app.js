@@ -143,17 +143,31 @@ const lockPreferenceKey = 'sop-show-locks-v2';
 let showLocks = readBrowserPreference(lockPreferenceKey) !== 'false';
 const stockPreferenceKey='sop-stock';
 let showStock=readBrowserPreference(stockPreferenceKey)==='true';
-const versionMetricKey='sop-version-metrics';
+const demandPreferenceKey = 'sop-show-demand';
+let showDemand = readBrowserPreference(demandPreferenceKey) === 'true';
+const versionMetricKey='sop-version-metrics-v2';
+const legacyVersionMetricKey='sop-version-metrics';
 function versionMetrics(config){
   return {locks:config?.locks!==false,demand:config?.demand===true,stock:config?.stock===true};
 }
+function intersectVersionMetrics(metrics,modelFlags){
+  return {
+    locks:modelFlags.locks&&metrics.locks,
+    demand:modelFlags.demand&&metrics.demand,
+    stock:modelFlags.stock&&metrics.stock,
+  };
+}
 function readVersionMetrics(){
-  try{return versionMetrics(JSON.parse(readBrowserPreference(versionMetricKey)||'null'));}
-  catch{return versionMetrics();}
+  const raw=readBrowserPreference(versionMetricKey);
+  if(raw!==null){
+    try{return versionMetrics(JSON.parse(raw));}
+    catch{return versionMetrics();}
+  }
+  const modelFlags={locks:showLocks,demand:showDemand,stock:showStock};
+  try{return intersectVersionMetrics(versionMetrics(JSON.parse(readBrowserPreference(legacyVersionMetricKey)||'null')),modelFlags);}
+  catch{return intersectVersionMetrics(versionMetrics(),modelFlags);}
 }
 let versionDisplay=readVersionMetrics();
-const demandPreferenceKey = 'sop-show-demand';
-let showDemand = readBrowserPreference(demandPreferenceKey) === 'true';
 const brandMetricKey='sop-brand-metrics';
 function brandMetrics(config){
   const saved=config.brandDisplay;
@@ -200,13 +214,24 @@ function readBrandLevels(){
   catch{return [...showCommitteeLevels];}
 }
 let brandCommitteeLevels=readBrandLevels();
-const versionLevelsKey='sop-show-committee-version-levels';
+const versionLevelsKey='sop-show-committee-version-levels-v2';
+const legacyVersionLevelsKey='sop-show-committee-version-levels';
 function readVersionLevels(){
-  try{return committeeVisibilityFromConfig({showCommitteeLevels:JSON.parse(readBrowserPreference(versionLevelsKey))},showCommitteeLevels);}
+  const raw=readBrowserPreference(versionLevelsKey);
+  if(raw!==null){
+    try{return committeeVisibilityFromConfig({showCommitteeLevels:JSON.parse(raw)},showCommitteeLevels);}
+    catch{return [...showCommitteeLevels];}
+  }
+  try{
+    return committeeVisibilityFromConfig({showCommitteeLevels:JSON.parse(readBrowserPreference(legacyVersionLevelsKey))},showCommitteeLevels)
+      .map((on,i)=>showCommitteeLevels[i]&&on);
+  }
   catch{return [...showCommitteeLevels];}
 }
 let versionCommitteeLevels=readVersionLevels();
-const visibleCommitteeLevels=scope=>[1,2,3].filter(level=>(scope==='brand'||scope==='total'?brandCommitteeLevels:showCommitteeLevels)[level-1] && (scope!=='version'||versionCommitteeLevels[level-1]));
+const visibleCommitteeLevels=scope=>[1,2,3].filter(level=>
+  (scope==='brand'||scope==='total'?brandCommitteeLevels:scope==='version'?versionCommitteeLevels:showCommitteeLevels)[level-1]
+);
 const committeeLevels = ['普通保存','一级计委','二级计委','三级计委'];
 function committeeLevelLabel(level,brand=''){
   const base=committeeLevels[Number(level)]||'计委';
@@ -315,7 +340,7 @@ function rowHidden(level,id){return Object.hasOwn(hiddenRows,rowViewKey(level,id
 function productHidden(p){return rowHidden('brand',p.brand)||rowHidden('model',modelGroupKey(p))||rowHidden('version',p.id);}
 function hideRow(level,id,label){hiddenRows[rowViewKey(level,id)]=label;refreshHiddenRows(label);}
 function hiddenControl(level,id,label){return `<button class="row-visibility" type="button" data-hide-level="${level}" data-hide-id="${esc(id)}" data-hide-label="${esc(label)}" aria-label="隐藏${esc(label)}" title="隐藏此组行，不改变合计">${planToolIcon('hide')}</button>`;}
-function viewConfig(){return {generation_mode:generationMode(),hidden:{...hiddenRows},range,planYear,brand,model,query,showLocks,showDemand,showStock,brandDisplay:{...brandDisplay},versionDisplay:{...versionDisplay},showWenjie,showShangjie,bulkExpansion:{...bulkExpansion},rowExpansion:[...rowExpansion],showCommitteeLevels:[...showCommitteeLevels],brandCommitteeLevels:[...brandCommitteeLevels],versionCommitteeLevels:[...versionCommitteeLevels]};}
+function viewConfig(){return {generation_mode:generationMode(),hidden:{...hiddenRows},range,planYear,brand,model,query,showLocks,showDemand,showStock,brandDisplay:{...brandDisplay},versionDisplay:{...versionDisplay},showWenjie,showShangjie,bulkExpansion:{...bulkExpansion},rowExpansion:[...rowExpansion],showCommitteeLevels:[...showCommitteeLevels],brandCommitteeLevels:[...brandCommitteeLevels],versionCommitteeLevels:[...versionCommitteeLevels],independentDisplayLevels:true};}
 function viewExpansionConfig(config){
   const legacy=config.allExpanded===true?true:null;
   const bulk={versions:config.bulkExpansion?.versions??legacy,generations:config.bulkExpansion?.generations??legacy};
@@ -338,15 +363,25 @@ function compatibleHiddenRows(saved){
   return result;
 }
 function savedDisplayOptions(config){
+  const locks=config.showLocks!==false;
+  const demand=config.showDemand===true;
+  const stock=config.showStock??hasStock();
+  const committee=committeeVisibilityFromConfig(config);
+  const independent=config.independentDisplayLevels===true;
+  const rawVersion=versionMetrics(config.versionDisplay);
+  const rawVersionCommittee=committeeVisibilityFromConfig({showCommitteeLevels:config.versionCommitteeLevels},committee);
   return {
-    showLocks:config.showLocks!==false,
-    showDemand:config.showDemand===true,
-    showStock:config.showStock??hasStock(),brandDisplay:brandMetrics(config),versionDisplay:versionMetrics(config.versionDisplay),
+    showLocks:locks,
+    showDemand:demand,
+    showStock:stock,
+    brandDisplay:brandMetrics(config),
+    versionDisplay:independent?rawVersion:intersectVersionMetrics(rawVersion,{locks,demand,stock}),
     showWenjie:config.showWenjie??(config.brand==='问界'),
     showShangjie:config.showShangjie??(config.brand==='尚界'),
-    showCommitteeLevels:committeeVisibilityFromConfig(config),
-    versionCommitteeLevels:committeeVisibilityFromConfig({showCommitteeLevels:config.versionCommitteeLevels},committeeVisibilityFromConfig(config)),
-    brandCommitteeLevels:committeeVisibilityFromConfig({showCommitteeLevels:config.brandCommitteeLevels},committeeVisibilityFromConfig(config))
+    showCommitteeLevels:committee,
+    versionCommitteeLevels:independent?rawVersionCommittee:rawVersionCommittee.map((on,i)=>committee[i]&&on),
+    brandCommitteeLevels:committeeVisibilityFromConfig({showCommitteeLevels:config.brandCommitteeLevels},committee),
+    independentDisplayLevels:true,
   };
 }
 function restoreViewConfig(config){
@@ -409,8 +444,8 @@ async function restoreInitialView(){
   viewsRestored=true;
   showLocks=readBrowserPreference(lockPreferenceKey)!=='false';
   showStock=(readBrowserPreference(stockPreferenceKey)??String(hasStock()))==='true';
-  versionDisplay=readVersionMetrics();
   showDemand=readBrowserPreference(demandPreferenceKey)==='true';
+  versionDisplay=readVersionMetrics();
   brandDisplay=readBrandMetrics();
   showWenjie=readBrowserPreference(wenjiePreferenceKey)==='true';
   showShangjie=readBrowserPreference(shangjiePreferenceKey)==='true';
@@ -1349,10 +1384,10 @@ function planVersionRows(ps,visibleMonths) {
   const levels=visibleCommitteeLevels('version');
   const period=range==='rolling'?[...new Set([...visibleMonths,...visibleMonths.filter(m=>m.endsWith('-12')).flatMap(m=>yearMonths(m.slice(0,4)))])]:visibleMonths;
   const fields=[];
-  if(showLocks&&versionDisplay.locks)fields.push('locks');
-  if(showDemand&&versionDisplay.demand)fields.push('demand');
+  if(versionDisplay.locks)fields.push('locks');
+  if(versionDisplay.demand)fields.push('demand');
   fields.push('sop');
-  if(showStock&&versionDisplay.stock)fields.push('stock');
+  if(versionDisplay.stock)fields.push('stock');
   return fields.map(field=>ps.filter(p=>!isModelPlan(p)&&!productHidden(p)).map((p,i)=>{
     const rows=field==='sop'?levels.filter(level=>period.some(m=>
       committeeIndex.get(committeeKey(level,modelGroupKey(p),m))?.versions?.[p.id]!=null)):[];
@@ -1421,10 +1456,10 @@ function renderPlanning() {
       const byBrand=scope==='brand',versions=scope==='version';
       const prefix=byBrand?'brand-':versions?'version-':'';
       const checks=metrics.map(([name,key,on])=>{
-        const checked=byBrand?brandDisplay[key]:on&&versionDisplay[key]===versions;
+        const checked=byBrand?brandDisplay[key]:versions?versionDisplay[key]:on;
         return `<label><input type="checkbox" data-action="toggle-${prefix}${key}" aria-label="${name}${label}"${checked?' checked':''}${disabled}></label>`;
       }).join('');
-      const flags=byBrand?brandCommitteeLevels:showCommitteeLevels.map((on,j)=>on&&versionCommitteeLevels[j]===versions);
+      const flags=byBrand?brandCommitteeLevels:versions?versionCommitteeLevels:showCommitteeLevels;
       return `<div class="view-choice" role="group" aria-label="${label}"><span>${label}</span>${checks}${state.committee?committeeChecks(scope,label,flags):''}</div>`;
     }).join('')}
   </div>`;
@@ -1467,7 +1502,7 @@ function renderPlanning() {
     ${!gridDraft ? `<div class="toolbar plan-actions">${secondary}</div>` : ''}`;
   if (options) options.innerHTML = `${viewControls()}<div class="display-toggles"><div class="view-matrix"><span class="plan-toggle-group" role="group" aria-label="品牌显示"><strong>品牌显示</strong>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="明细层级"><strong>明细层级</strong>${expansionButtons.join('')}</span></div>${metricToggles}</div>`;
   $('#app').innerHTML=`${pageHeading('planning')}
-    ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear,ps)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;
+    ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks||brandDisplay.locks||versionDisplay.locks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear,ps)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;
   if(gridDraft)updateGridTotals();
   if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand]').forEach(el=>el.disabled=true);}
 }
@@ -2097,18 +2132,21 @@ async function handleAction(action,el) {
     const scope=el.dataset.committeeScope;
     const i=level-1;
     if(scope==='brand')brandCommitteeLevels[i]=!brandCommitteeLevels[i];
-    else{
-      const versions=scope==='version'||!scope;
-      showCommitteeLevels[i]=!showCommitteeLevels[i]||versionCommitteeLevels[i]!==versions;
-      versionCommitteeLevels[i]=versions;
-      if(!scope)brandCommitteeLevels[i]=showCommitteeLevels[i];
-      if(scope==='version'&&showCommitteeLevels[i])setPlanExpansion('versions',true);
+    else if(scope==='model')showCommitteeLevels[i]=!showCommitteeLevels[i];
+    else if(scope==='version'){
+      versionCommitteeLevels[i]=!versionCommitteeLevels[i];
+      if(versionCommitteeLevels[i])setPlanExpansion('versions',true);
+    }else{
+      const next=!showCommitteeLevels[i];
+      showCommitteeLevels[i]=next;
+      brandCommitteeLevels[i]=next;
+      versionCommitteeLevels[i]=next;
     }
     writeBrowserPreference(brandLevelsKey,JSON.stringify(brandCommitteeLevels));
     writeBrowserPreference(versionLevelsKey,JSON.stringify(versionCommitteeLevels));
     writeBrowserPreference(committeeLevelsPreferenceKey,JSON.stringify(showCommitteeLevels));
     gridRender();
-    $(`[data-committee-scope="${scope}"][data-committee-level="${level}"]`)?.focus({preventScroll:true});
+    $(scope?`[data-committee-scope="${scope}"][data-committee-level="${level}"]`:`[data-committee-level="${level}"]`)?.focus({preventScroll:true});
     return;
   }
   const brandToggle=/^toggle-brand-(locks|demand|stock)$/.exec(action);
@@ -2123,15 +2161,18 @@ async function handleAction(action,el) {
   const metricToggle=/^toggle-(version-)?(locks|demand|stock)$/.exec(action);
   if(metricToggle){
     const key=metricToggle[2],versions=metricToggle[1]==='version-';
-    const current={locks:showLocks,demand:showDemand,stock:showStock};
-    const preferences={locks:lockPreferenceKey,demand:demandPreferenceKey,stock:stockPreferenceKey};
-    const enabled=!current[key]||versionDisplay[key]!==versions;
-    versionDisplay[key]=versions;
-    if(enabled&&versions)setPlanExpansion('versions',true);
-    current[key]=enabled;
-    ({locks:showLocks,demand:showDemand,stock:showStock}=current);
-    writeBrowserPreference(preferences[key],String(enabled));
-    writeBrowserPreference(versionMetricKey,JSON.stringify(versionDisplay));
+    if(versions){
+      versionDisplay[key]=!versionDisplay[key];
+      if(versionDisplay[key])setPlanExpansion('versions',true);
+      writeBrowserPreference(versionMetricKey,JSON.stringify(versionDisplay));
+    }else{
+      const current={locks:showLocks,demand:showDemand,stock:showStock};
+      const preferences={locks:lockPreferenceKey,demand:demandPreferenceKey,stock:stockPreferenceKey};
+      current[key]=!current[key];
+      ({locks:showLocks,demand:showDemand,stock:showStock}=current);
+      writeBrowserPreference(preferences[key],String(current[key]));
+      writeBrowserPreference(versionMetricKey,JSON.stringify(versionDisplay));
+    }
     gridRender();
     $(`[data-action="${action}"]`)?.focus({preventScroll:true});
     return;
@@ -2250,8 +2291,7 @@ document.addEventListener('click',async e=>{
     if(el.dataset.expand){if(!gridLocked())toggleModel(el.dataset.expand);return;}
     if (el.hasAttribute('popovertarget')) return;
     const canChangeDisplay=Object.hasOwn(expansionActions,el.dataset.action);
-    if(el.closest('#edit-dialog')&&!el.dataset.action)return;
-    if(gridDraft&&!canChangeDisplay&&!['grid-save','grid-cancel','plan-template','import-plan','close-dialog'].includes(el.dataset.action)){toast('请先保存或取消表内修改，再进行其他操作',true);return;}
+    if(gridDraft&&!canChangeDisplay&&!(el.closest('#edit-dialog')&&!el.dataset.action)&&!['grid-save','grid-cancel','plan-template','import-plan','close-dialog'].includes(el.dataset.action)){toast('请先保存或取消表内修改，再进行其他操作',true);return;}
     if(gridLocked()&&canChangeDisplay)return;
     if(el.dataset.hideLevel){hideRow(el.dataset.hideLevel,el.dataset.hideId,el.dataset.hideLabel);return;}
     if(el.dataset.restoreRow){delete hiddenRows[el.dataset.restoreRow];refreshHiddenRows();return;}

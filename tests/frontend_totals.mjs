@@ -362,7 +362,8 @@ vm.runInContext(`
 assert.doesNotMatch(options.innerHTML,/toggle-hide-|不显示/);
 assert.doesNotMatch(options.innerHTML,/data-action="toggle-(?:version-)?locks"[^>]* checked/);
 assert.doesNotMatch(screen.innerHTML,/data-version="a"[^>]*data-plan-metric="locks"/);
-vm.runInContext("showLocks=true;rowExpansion.set('问界|M5',true);planning()",screenContext);
+vm.runInContext("showLocks=true;versionDisplay.locks=true;rowExpansion.set('问界|M5',true);planning()",screenContext);
+assert.match(options.innerHTML,/data-action="toggle-locks" aria-label="锁单到车型" checked/);
 assert.match(options.innerHTML,/data-action="toggle-version-locks" aria-label="锁单到版本" checked/);
 assert.match(vm.runInContext('sourceDates()',screenContext),/版本锁单来源月 <strong>2026\.08<\/strong>/);
 assert.match(screen.innerHTML,/data-plan-metric="locks" data-version="a"[^]*?版本原值">33<\/td>/);
@@ -416,4 +417,142 @@ assert.match(controlsApp.innerHTML,/data-committee-level="2" data-committee-vers
 vm.runInContext(`gridDraft={rows:new Map(),modelRows:new Map(),owner:'测试',reason:'维护',mode:'detail',signature:'',saving:false,uncertain:false,request:null,error:'',historicalReceiptCorrection:false,committee:null};planning();`,controlsContext);
 assert.match(controlsPrimary.innerHTML,/data-action="plan-template"[^]*?模板/);
 assert.match(controlsPrimary.innerHTML,/data-action="import-plan"[^]*?导入/);
+
+// Verify 到品牌 / 到车型 / 到版本 toggles are fully independent for both metrics and committee levels.
+const indApp={innerHTML:''},indTools={innerHTML:''},indPeriod={innerHTML:''},indPrimary={innerHTML:''},indOptions={innerHTML:''};
+const indStorage=new Map();
+const indContext=vm.createContext({
+  localStorage:{getItem:k=>indStorage.get(k)??null,setItem:(k,v)=>indStorage.set(k,String(v))},
+  document:{querySelectorAll:()=>[],querySelector:s=>({'#app':indApp,'#page-tools':indTools,'#plan-period':indPeriod,'#primary-actions':indPrimary,'#plan-options':indOptions})[s]||null},
+});
+vm.runInContext(source.split("document.addEventListener('click'")[0],indContext);
+vm.runInContext(`
+  state={current_month:'2026-10',plan_end:'2027-12',plans:[{product_id:'a',month:'2026-10',sop:100},{product_id:'b',month:'2026-10',sop:50}],
+    history_months:['2026-09'],meta:{quality:[]},
+    sales:[{product_id:'a',month:'2026-09',metric:'locked_orders',value:11}],
+    model_sales:[{generation:'智界 R7 2026款',month:'2026-09',metric:'locked_orders',value:22}],
+    demand_plans:[{brand:'智界',model:'R7 2026款',month:'2026-10',quantity:88}],
+    plan_metrics:[
+      {brand:'智界',model:'R7 2026款',month:'2026-10',metric:'demand_plan',quantity:88,versions:{a:33}},
+      {brand:'智界',model:'R7 2026款',month:'2026-10',metric:'monthly_stock',quantity:44,versions:{a:15}},
+    ],
+    products:[
+      {id:'a',brand:'智界',model:'R7 2026款',version:'Pro',generation:'智界 R7 2026款',active:true},
+      {id:'b',brand:'智界',model:'R7 2026款',version:'Max',generation:'智界 R7 2026款',active:true}
+    ],
+    committee:{current_period:'2026-09',base_revision:'1',plan_months:['2026-10'],amounts:[
+      {level:1,model_key:'智界|R7 2026款',brand:'智界',model:'R7 2026款',month:'2026-10',sop:150,versions:{a:100,b:50}},
+      {level:2,model_key:'智界|R7 2026款',brand:'智界',model:'R7 2026款',month:'2026-10',sop:160,versions:{a:110,b:50}}
+    ]}
+  };
+  range='rolling';planYear='';brand='';model='';query='';gridDraft=null;metric='locked_orders';
+  showLocks=true;showDemand=true;showStock=true;
+  brandDisplay={locks:true,demand:true,stock:true};
+  versionDisplay={locks:false,demand:false,stock:false};
+  brandCommitteeLevels=[false,false,false];
+  showCommitteeLevels=[true,false,false];
+  versionCommitteeLevels=[false,false,false];
+  rowExpansion.set('智界|R7 2026款',true);
+  indexData();planning();
+`,indContext);
+// 1. Metric checkboxes: checking 到版本 keeps 到车型 checked, and unchecking 到车型 keeps 到版本 checked and rendered.
+for(const key of ['locks','demand','stock']){
+  await vm.runInContext(`handleAction('toggle-version-${key}',{})`,indContext);
+  assert.equal(vm.runInContext(`versionDisplay.${key}`,indContext),true,`${key} 到版本 should turn on`);
+  assert.equal(vm.runInContext(`show${key[0].toUpperCase()+key.slice(1)}`,indContext),true,`${key} 到车型 must stay on`);
+}
+assert.match(indOptions.innerHTML,/data-action="toggle-locks"[^>]* checked/);
+assert.match(indOptions.innerHTML,/data-action="toggle-version-locks"[^>]* checked/);
+assert.match(indOptions.innerHTML,/data-action="toggle-demand"[^>]* checked/);
+assert.match(indOptions.innerHTML,/data-action="toggle-version-demand"[^>]* checked/);
+assert.match(indOptions.innerHTML,/data-action="toggle-stock"[^>]* checked/);
+assert.match(indOptions.innerHTML,/data-action="toggle-version-stock"[^>]* checked/);
+for(const key of ['locks','demand','stock']){
+  await vm.runInContext(`handleAction('toggle-${key}',{})`,indContext);
+  assert.equal(vm.runInContext(`show${key[0].toUpperCase()+key.slice(1)}`,indContext),false,`${key} 到车型 should turn off`);
+  assert.equal(vm.runInContext(`versionDisplay.${key}`,indContext),true,`${key} 到版本 must stay on`);
+  assert.equal(vm.runInContext(`brandDisplay.${key}`,indContext),true,`${key} 到品牌 must stay on`);
+}
+assert.match(indApp.innerHTML,/data-plan-metric="locks" data-version="a"/);
+assert.match(indApp.innerHTML,/data-plan-metric="demand" data-version="a"/);
+assert.match(indApp.innerHTML,/data-plan-metric="stock" data-version="a"/);
+assert.doesNotMatch(indApp.innerHTML,/<tr class="model-row metric-(?:lock|demand|stock)-row"/);
+assert.match(indApp.innerHTML,/<tr class="group-row metric-(?:lock|demand|stock)-row"/);
+// 2. Committee checkboxes: 到品牌 / 到车型 / 到版本 are all independent.
+await vm.runInContext(`handleAction('toggle-committee',{dataset:{committeeScope:'version',committeeLevel:'1'}})`,indContext);
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify([brandCommitteeLevels,showCommitteeLevels,versionCommitteeLevels])',indContext)),[[false,false,false],[true,false,false],[true,false,false]]);
+await vm.runInContext(`handleAction('toggle-committee',{dataset:{committeeScope:'brand',committeeLevel:'2'}})`,indContext);
+await vm.runInContext(`handleAction('toggle-committee',{dataset:{committeeScope:'model',committeeLevel:'1'}})`,indContext);
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify([brandCommitteeLevels,showCommitteeLevels,versionCommitteeLevels])',indContext)),[[false,true,false],[false,false,false],[true,false,false]]);
+assert.doesNotMatch(indApp.innerHTML,/data-committee-level="1" data-committee-model="智界\|R7 2026款"/);
+assert.match(indApp.innerHTML,/data-committee-level="1" data-committee-version="a"[^]*?100/);
+assert.match(indApp.innerHTML,/data-committee-level="2" data-committee-brand="智界"/);
+// 3. Saved views: independentDisplayLevels preserves independent flags; legacy configs intersect safely.
+const savedInd=JSON.parse(vm.runInContext('JSON.stringify(savedDisplayOptions(viewConfig()))',indContext));
+assert.equal(savedInd.showLocks,false);
+assert.equal(savedInd.versionDisplay.locks,true);
+assert.deepEqual(savedInd.showCommitteeLevels,[false,false,false]);
+assert.deepEqual(savedInd.versionCommitteeLevels,[true,false,false]);
+assert.deepEqual(savedInd.brandCommitteeLevels,[false,true,false]);
+const legacyInd=JSON.parse(vm.runInContext("JSON.stringify(savedDisplayOptions({showLocks:false,showDemand:true,showStock:false,versionDisplay:{locks:true,demand:true,stock:true},showCommitteeLevels:[false,true,false],versionCommitteeLevels:[true,true,false]}))",indContext));
+assert.deepEqual(legacyInd.versionDisplay,{locks:false,demand:true,stock:false});
+assert.deepEqual(legacyInd.versionCommitteeLevels,[false,true,false]);
+// 4. Legacy localStorage migration vs v2 independent persistence.
+const migrateLegacy=vm.createContext({localStorage:{getItem:k=>({
+  'sop-show-locks-v2':'false',
+  'sop-version-metrics':JSON.stringify({locks:true,demand:false,stock:false}),
+  'sop-show-committee-levels':'[false,true,false]',
+  'sop-show-committee-version-levels':'[true,true,false]',
+})[k]??null}});
+vm.runInContext(source.split("document.addEventListener('click'")[0],migrateLegacy);
+assert.equal(vm.runInContext('versionDisplay.locks',migrateLegacy),false);
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(versionCommitteeLevels)',migrateLegacy)),[false,true,false]);
+const keepV2=vm.createContext({localStorage:{getItem:k=>({
+  'sop-show-locks-v2':'false',
+  'sop-version-metrics-v2':JSON.stringify({locks:true,demand:false,stock:true}),
+  'sop-show-committee-levels':'[false,false,false]',
+  'sop-show-committee-version-levels-v2':'[true,false,false]',
+})[k]??null}});
+vm.runInContext(source.split("document.addEventListener('click'")[0],keepV2);
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(versionDisplay)',keepV2)),{locks:true,demand:false,stock:true});
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(versionCommitteeLevels)',keepV2)),[true,false,false]);
+
+// Verify #edit-dialog catalog buttons (维护/关联来源/停用车型/删除车型) dispatch normally, while gridDraft still blocks outside actions.
+let clickHandler=null;
+const clickContext=vm.createContext({
+  localStorage:{getItem:()=>null,setItem:()=>{}},
+  document:{
+    querySelectorAll:()=>[],
+    querySelector:()=>null,
+    addEventListener:(type,fn)=>{if(type==='click')clickHandler=fn;},
+  },
+});
+vm.runInContext(source.split("document.addEventListener('change'")[0],clickContext);
+assert.equal(typeof clickHandler,'function');
+vm.runInContext(`
+  var catalogCalls=[],dialogToasts=[];
+  editProduct=id=>catalogCalls.push(['edit',id]);
+  bindProductSource=id=>catalogCalls.push(['bind',id]);
+  retireCatalogModel=id=>catalogCalls.push(['retire',id]);
+  deleteCatalogModel=id=>catalogCalls.push(['delete',id]);
+  toast=(msg,isErr)=>dialogToasts.push([msg,!!isErr]);
+  access.canWrite=true;gridDraft=null;
+`,clickContext);
+const makeBtn=(dataset,inDialog)=>{
+  const btn={dataset,hasAttribute:()=>false,closest:s=>s==='button'?btn:s==='#edit-dialog'&&inDialog?{}:null};
+  return btn;
+};
+for(const [attr,expected] of [['catalogEdit','edit'],['catalogBind','bind'],['catalogRetire','retire'],['catalogDelete','delete']]){
+  await clickHandler({target:makeBtn({[attr]:'p1'},true)});
+}
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(catalogCalls)',clickContext)),[
+  ['edit','p1'],['bind','p1'],['retire','p1'],['delete','p1'],
+]);
+assert.equal(vm.runInContext('dialogToasts.length',clickContext),0);
+vm.runInContext('gridDraft={}',clickContext);
+await clickHandler({target:makeBtn({},true)});
+assert.equal(vm.runInContext('dialogToasts.length',clickContext),0,'Dialog submit/choice buttons stay allowed during gridDraft.');
+await clickHandler({target:makeBtn({action:'manage-products'},false)});
+assert.match(vm.runInContext('dialogToasts[0][0]',clickContext),/请先保存或取消表内修改/);
+
 console.log('PASS: dynamic catalog, product lifetimes, model locks, annual/rolling totals, aliases, export, and row alignment.');

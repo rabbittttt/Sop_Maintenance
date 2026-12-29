@@ -199,7 +199,7 @@ assert.equal(tableRows.length, 2);
 assert.match(tableRows[0], /rowspan="2"/);
 assert.deepEqual(tableRows.map(row => row.match(/data-plan-metric="([^"]+)"/)[1]), ['locks','sop']);
 assert.equal(tableRows.filter(row => row.includes('class="sticky-name"')).length, 1);
-run('showLocks=false');
+run('showLocks=false;versionDisplay.locks=false');
 tableRows = trRows(get("planRow(modelProducts,'M5','model','问界|M5',['2026-01','2026-02'])"));
 assert.equal(tableRows.length, 1);
 assert.doesNotMatch(tableRows[0], /rowspan="2"|data-plan-metric="locks"/);
@@ -212,7 +212,7 @@ assert.match(versionRows[1], /history-plan" title="已过去月份，当前显�
 assert.ok(versionRows.every(row => !/data-edit="[^"]+" data-month="2026-0[12]"/.test(row)));
 assert.match(versionRows[0], /data-edit="a1" data-month="2026-10"/);
 assert.match(versionRows[1], /data-edit="a2" data-month="2026-11"/);
-run('showLocks=true');
+run('showLocks=true;versionDisplay.locks=true');
 versionRows = trRows(get("planVersionRows(modelProducts,['2026-01','2026-02'])"));
 assert.deepEqual(versionRows.map(row => row.match(/data-plan-metric="([^"]+)"/)[1]), ['locks','locks','sop','sop']);
 
