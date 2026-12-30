@@ -691,7 +691,7 @@ function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
       <h2>${esc(committeeBatchTitle(decision))}${combined?'':' · '+selected}</h2>
       ${combined?`<span>同次 ${recordIds.size} 条有效记录 · ${calendar.models.size} 个填报车型</span>`:''}
       ${conflicts?`<span class="badge warn">${conflicts} 项冲突</span>`:''}
-      ${canCompare&&amounts.length?`<button type="button" class="button small lock-toggle" id="committee-selected-only">${selectedOnly?'查看合集':'仅看本条'}</button>`:''}
+      ${selectedOnly&&canCompare?'<button type="button" class="button small" id="committee-selected-only">查看合集</button>':''}
       </div><p>${combined?`<strong>已选${selected}</strong> · `:''}${esc(committeeScopeName(decision)+committeeHistoryMonths(decision))} · 决议日期 ${esc(decision.meeting_date||'待补填')} · 录入 ${esc(dateText(decision.recorded_at))} · ${esc(decision.owner)}</p></div>
       <div class="toolbar">${correct}${amounts.length?button(decision.meeting_date?'修改决议日期':'补填决议日期','edit-meeting-date','small'):''}
         ${canDelete?'<button type="button" class="button small danger" id="delete-committee" aria-haspopup="dialog">删除记录</button>':''}
@@ -699,8 +699,8 @@ function renderCommitteeDecision(detail,selectedOnly=false,focusCell=null){
       </div></div>${committeeSheets(calendar,detail,combined)||'<div class="empty-state compact">暂无已填写的计委量</div>'}</section>`;
   const toggle=$('#committee-selected-only');
   if(toggle)toggle.onclick=()=>{
-    renderCommitteeDecision(detail,!selectedOnly);
-    $('#committee-selected-only').focus({preventScroll:true});
+    renderCommitteeDecision(detail,false);
+    $('.committee-batch .active')?.focus({preventScroll:true});
   };
   if(canCompare)$('#open-committee-comparison').onclick=()=>openCommitteeComparison(decision,groups,recordIds);
   if(canDelete)$('#delete-committee').onclick=()=>confirmCommitteeDelete(detail);
