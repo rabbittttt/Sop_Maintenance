@@ -166,4 +166,50 @@ assert.equal(committeeModel.grandTotal,1850,'Summary member must not double coun
 assert.equal(committeeModel.grandBase,1700);
 assert.equal(committeeModel.grandDelta,150);
 
-console.log('PASS: meeting minutes studio entry, zero double-counting, draft/committee baselines, themes, inline/standalone HTML, Markdown, and XSS escaping.');
+// 6. Dual-format modes: Word (三级计委) & PPT (一级计委 16:9 deck preview + pagination + payload serialization).
+const wordMode=plain(run(`buildMinutesModel({source:'planning',mode:'word',brandScope:'brand:智界',monthPreset:'next_3',baseline:'committee:2',period:'2026-10'})`));
+assert.equal(wordMode.mode,'word');
+assert.equal(wordMode.level,3);
+assert.match(wordMode.levelLabel,/智界三级计委/);
+assert.match(wordMode.title,/智界三级计委会议纪要/);
+
+const pptMode=plain(run(`buildMinutesModel({
+  source:'planning',mode:'ppt',brandScope:'all',monthPreset:'next_3',baseline:'committee:2',
+  period:'2026-10',resolutionsText:'通过全盘计划',actionsText:'跟进交付 | 王五 | 2026-11-01',
+})`));
+assert.equal(pptMode.mode,'ppt');
+assert.equal(pptMode.level,1);
+assert.match(pptMode.title,/一级计委会议纪要/);
+const deckHtml=run(`renderMinutesDeck(${JSON.stringify(pptMode)})`);
+assert.match(deckHtml,/class="minutes-deck"/);
+assert.match(deckHtml,/slide-cover-exec/);
+assert.match(deckHtml,/全盘总览与品牌结构/);
+assert.match(deckHtml,/重点调量车型排行/);
+assert.match(deckHtml,/分月SOP计划明细/);
+assert.match(deckHtml,/会议决议与后续待办/);
+
+const deckRedHtml=run(`renderMinutesDeck(${JSON.stringify({...pptMode,theme:'redhead'})})`);
+assert.match(deckRedHtml,/slide-cover-red/);
+
+// Pagination test: 14 models in 1 brand = 15 rows -> splits across 2 monthly slides.
+const manyModels=Array.from({length:14},(_,i)=>({
+  brand:'智界',model:`M${i+1}`,label:`智界 M${i+1}`,isRoot:true,
+  monthly:{'2026-10':100},total:100,baseTotal:100,delta:0,peaks:[],versions:[],
+}));
+const pagedModel={
+  ...pptMode,
+  brandRows:[{brand:'智界',models:manyModels,monthly:{'2026-10':1400},total:1400,baseTotal:1400,delta:0}],
+  modelRows:manyModels,
+  periodMonths:['2026-10'],
+  grandMonths:[1400],
+  grandTotal:1400,
+};
+const pagedDeck=run(`renderMinutesDeck(${JSON.stringify(pagedModel)})`);
+assert.match(pagedDeck,/分月SOP计划明细（续）/);
+
+const serialized=plain(run(`serializeMinutesPayload(${JSON.stringify(pptMode)})`));
+assert.equal(serialized.modelCount,2);
+assert.equal(serialized.grandTotal,5000);
+assert.equal(serialized.brandRows.length,2);
+
+console.log('PASS: meeting minutes studio entry, zero double-counting, draft/committee baselines, Word/PPT modes, 16:9 deck pagination, themes, inline/standalone HTML, Markdown, and XSS escaping.');

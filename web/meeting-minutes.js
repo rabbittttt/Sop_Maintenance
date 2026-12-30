@@ -1,6 +1,7 @@
 // 计委会纪要工作台：基于当前 SOP 计划或历史计委决议一键生成美观纪要，支持富文本/Markdown/HTML/打印导出。
 const minutesThemeKey = 'sop-minutes-theme';
 const minutesHostKey = 'sop-minutes-host';
+const minutesModeKey = 'sop-minutes-mode';
 
 function minutesSigned(value) {
   if (value == null || !Number.isFinite(value)) return '—';
@@ -391,12 +392,17 @@ function minutesBuildFromPlanning(config) {
     }
   }
 
+  const mode = config.mode === 'word' ? 'word' : 'ppt';
+  const effectiveLevel = config.level ?? (mode === 'word' ? 3 : 1);
+  const levelBrand = brandScope.startsWith('brand:') ? brandScope.slice(6) : (brandRows.length === 1 ? brandRows[0].brand : '');
+  const levelLabel = minutesLevelName(effectiveLevel, levelBrand);
   return minutesFinalizeModel({
     source: 'planning',
+    mode,
     theme: config.theme === 'redhead' ? 'redhead' : 'executive',
-    level: config.level ?? 2,
-    levelLabel: minutesLevelName(config.level ?? 2, brandScope.startsWith('brand:') ? brandScope.slice(6) : ''),
-    title: (config.title || '').trim() || `${minutesMonthLabel(config.period || state.current_month)} ${minutesLevelName(config.level ?? 2)}会议纪要`,
+    level: effectiveLevel,
+    levelLabel,
+    title: (config.title || '').trim() || `${minutesMonthLabel(config.period || state.current_month)} ${levelLabel}会议纪要`,
     period: config.period || state.current_month,
     meetingNo: config.meetingNo || 1,
     meetingDate: config.meetingDate || (state?.now?.slice(0, 10) || ''),
@@ -559,10 +565,12 @@ function minutesBuildFromCommittee(config) {
     modelRows.push(...(roots.length ? roots : bModels));
   }
 
-  const level = decision.level || 2;
+  const level = decision.level || (config.mode === 'word' ? 3 : 1);
+  const mode = config.mode === 'word' ? 'word' : config.mode === 'ppt' ? 'ppt' : (Number(level) === 3 ? 'word' : 'ppt');
   const brandName = decision.brand || '';
   return minutesFinalizeModel({
     source: 'committee',
+    mode,
     theme: config.theme === 'redhead' ? 'redhead' : 'executive',
     level,
     levelLabel: minutesLevelName(level, brandName),
@@ -1243,6 +1251,358 @@ async function copyPlainText(text) {
   }
 }
 
+function minutesKpiCards(model) {
+  const months = model.periodMonths;
+  const avgMonth = model.grandTotal != null && months.length ? Math.round(model.grandTotal / months.length) : null;
+  const cards = [
+    {
+      label: 'SOP计划总量',
+      value: model.grandTotal == null ? '—' : fmt(model.grandTotal),
+      unit: model.grandTotal == null ? '' : '辆',
+      tone: model.hasBaseline && model.grandDelta != null ? minutesTone(model.grandDelta) : 'flat',
+      pill: model.hasBaseline && model.grandDelta != null ? `${minutesSigned(model.grandDelta)}${minutesPct(model.grandDelta, model.grandBase) ? ` (${minutesPct(model.grandDelta, model.grandBase)})` : ''}` : '',
+      sub: model.hasBaseline && model.grandDelta != null ? '' : `${months.length}个月累计`,
+    },
+    {
+      label: '覆盖车型 / 品牌',
+      value: `${model.modelRows.length}`,
+      unit: `款 / ${model.brandRows.length} 品牌`,
+      tone: 'flat',
+      pill: '',
+      sub: model.missingModels > 0 ? `${model.missingModels} 款待补填` : '计划覆盖完整',
+    },
+  ];
+  if (model.hasBaseline) {
+    cards.push({
+      label: `较${model.baselineLabel}`,
+      value: model.grandDelta == null ? '—' : minutesSigned(model.grandDelta),
+      unit: model.grandDelta == null ? '' : '辆',
+      tone: minutesTone(model.grandDelta),
+      pill: `↑${model.upCount} ↓${model.downCount}`,
+      sub: `持平 ${model.flatCount} 款`,
+    });
+  } else {
+    cards.push({
+      label: '月均计划量',
+      value: avgMonth == null ? '—' : fmt(avgMonth),
+      unit: avgMonth == null ? '' : '辆/月',
+      tone: 'flat',
+      pill: '',
+      sub: `${minutesMonthLabel(months[0] || '')} 起`,
+    });
+  }
+  if (model.lockRef) {
+    cards.push({
+      label: '最新月交车锁单',
+      value: fmt(model.lockRef.value),
+      unit: '辆',
+      tone: 'flat',
+      pill: minutesMonthLabel(model.lockRef.month),
+      sub: '锁单参考',
+    });
+  } else {
+    cards.push({
+      label: '重点调量车型',
+      value: `${model.topChanges.length}`,
+      unit: '款',
+      tone: 'flat',
+      pill: '',
+      sub: model.recordId ? `档案 ${model.recordId}` : '本次决议范围',
+    });
+  }
+  return cards;
+}
+
+function renderMinutesDeck(model) {
+  const themeCls = `theme-${model.theme}`;
+  const months = model.periodMonths;
+  const deltaClass = d => `delta-${minutesTone(d)}`;
+  const slides = [];
+  const kpis = minutesKpiCards(model);
+  const denom = model.grandTotal && model.grandTotal > 0 ? model.grandTotal : 0;
+
+  const slideHead = (title, subtitle = '', badge = '') => `
+    <div class="slide-head">
+      <div class="slide-head-left">
+        <h3>${esc(title)}</h3>
+        ${subtitle ? `<p>${esc(subtitle)}</p>` : ''}
+      </div>
+      ${badge ? `<span class="slide-badge">${esc(badge)}</span>` : ''}
+    </div>`;
+
+  // Slide 1: Cover
+  const coverBody = model.theme === 'redhead'
+    ? `<div class="slide-cover-red">
+        <span class="slide-level-pill">${esc(model.levelLabel)}${model.isDraftPreview ? ' · 维护预览稿' : ''}</span>
+        <h1>${esc(model.title)}</h1>
+        <p class="slide-cover-sub">${esc(model.scopeLabel)} · 计划覆盖 ${esc(minutesMonthRangeText(months))}</p>
+        <div class="slide-red-divider"></div>
+        <div class="slide-meta-bar">
+          <div><span>决议日期</span><strong>${esc(model.meetingDate || '待补填')}</strong></div>
+          <div><span>会议期次</span><strong>${esc(model.period)} 第${esc(model.meetingNo)}次</strong></div>
+          <div><span>主持人</span><strong>${esc(model.host || '—')}</strong></div>
+          <div><span>纪要整理</span><strong>${esc(model.author || '—')}</strong></div>
+        </div>
+        <div class="slide-cover-foot">销量截至 ${esc(model.salesThrough)} · 生成时间 ${esc(model.generatedAt)}</div>
+      </div>`
+    : `<div class="slide-cover-exec">
+        <div class="slide-cover-side">
+          <span class="slide-kicker">SOP 计委会</span>
+          <strong>会议纪要<br><small>汇报胶片</small></strong>
+          <div class="slide-side-stat">
+            <span>${model.grandTotal != null ? `总计划 ${fmt(model.grandTotal)} 辆` : '实时计划口径'}</span>
+            <span>${model.brandRows.length} 个品牌 · ${model.modelRows.length} 款车型</span>
+          </div>
+        </div>
+        <div class="slide-cover-main">
+          <span class="slide-level-pill">${esc(model.levelLabel)}${model.isDraftPreview ? ' · 维护预览稿' : ''}</span>
+          <h1>${esc(model.title)}</h1>
+          <p class="slide-cover-sub">${esc(model.scopeLabel)} · 计划覆盖 ${esc(minutesMonthRangeText(months))}</p>
+          <div class="slide-meta-bar">
+            <div><span>决议日期</span><strong>${esc(model.meetingDate || '待补填')}</strong></div>
+            <div><span>会议期次</span><strong>${esc(model.period)} 第${esc(model.meetingNo)}次</strong></div>
+            <div><span>主持人</span><strong>${esc(model.host || '—')}</strong></div>
+            <div><span>纪要整理</span><strong>${esc(model.author || '—')}</strong></div>
+          </div>
+          <div class="slide-cover-foot">销量截至 ${esc(model.salesThrough)} · 生成时间 ${esc(model.generatedAt)}</div>
+        </div>
+      </div>`;
+  slides.push({ kind: 'cover', body: coverBody });
+
+  // Slide 2: Overview KPIs + Highlights + Brand Summary
+  if (model.sections.kpis || model.sections.highlights || model.sections.brandSummary) {
+    const kpiHtml = !model.sections.kpis ? '' : `<div class="slide-kpis">${kpis.map(k => `
+      <div class="slide-kpi">
+        <span class="slide-kpi-label">${esc(k.label)}</span>
+        <div class="slide-kpi-val">${esc(k.value)}${k.unit ? `<small>${esc(k.unit)}</small>` : ''}</div>
+        <div class="slide-kpi-foot">${k.pill ? `<span class="minutes-delta-pill ${k.tone}">${esc(k.pill)}</span>` : ''}${k.sub ? `<span>${esc(k.sub)}</span>` : ''}</div>
+      </div>`).join('')}</div>`;
+    const showHl = model.sections.highlights && model.highlights.length > 0;
+    const showBr = model.sections.brandSummary && model.brandRows.length > 0;
+    const hlHtml = !showHl ? '' : `<div class="slide-callout">
+      <div class="slide-callout-title">核心结论速览</div>
+      <ul>${model.highlights.slice(0, 6).map(item => `<li><span class="minutes-tag${item.warn ? ' warn' : ''}">${esc(item.tag)}</span><span>${esc(item.text)}</span></li>`).join('')}</ul>
+    </div>`;
+    const brHtml = !showBr ? '' : `<div class="slide-table-box"><table class="minutes-table slide-table"><thead><tr>
+      <th>品牌</th><th class="num">车型</th><th class="num">计划合计</th><th class="num">占比</th>
+      ${model.hasBaseline ? '<th class="num">净调整</th><th class="num">增减幅</th>' : ''}
+    </tr></thead><tbody>
+      ${model.brandRows.slice(0, 10).map(b => {
+        const sharePct = denom && b.total != null ? (b.total * 100) / denom : null;
+        return `<tr>
+          <td><strong>${esc(b.brand)}</strong></td>
+          <td class="num">${b.models.filter(m => m.isRoot !== false).length}</td>
+          <td class="num"><strong>${b.total == null ? '<span class="muted">—</span>' : fmt(b.total)}</strong></td>
+          <td class="num">${sharePct == null ? '—' : `${sharePct.toFixed(1)}%`}</td>
+          ${model.hasBaseline ? `<td class="num ${deltaClass(b.delta)}">${minutesSigned(b.delta)}</td><td class="num ${deltaClass(b.delta)}">${minutesPct(b.delta, b.baseTotal) || '—'}</td>` : ''}
+        </tr>`;
+      }).join('')}
+      <tr class="is-total">
+        <td>合计</td><td class="num">${model.modelRows.length}</td>
+        <td class="num">${model.grandTotal == null ? '—' : fmt(model.grandTotal)}</td>
+        <td class="num">${denom ? '100.0%' : '—'}</td>
+        ${model.hasBaseline ? `<td class="num ${deltaClass(model.grandDelta)}">${minutesSigned(model.grandDelta)}</td><td class="num ${deltaClass(model.grandDelta)}">${minutesPct(model.grandDelta, model.grandBase) || '—'}</td>` : ''}
+      </tr>
+    </tbody></table></div>`;
+    slides.push({
+      kind: 'content',
+      body: slideHead('全盘总览与品牌结构', `计划周期：${minutesMonthRangeText(months)}`, '单位：辆')
+        + kpiHtml
+        + ((showHl || showBr) ? `<div class="slide-two-col${showHl && showBr ? '' : ' single'}">${hlHtml}${brHtml}</div>` : ''),
+    });
+  }
+
+  // Slide 3: Top Adjustments
+  if (model.sections.topChanges && model.hasBaseline && model.topChanges.length) {
+    const html = slideHead('重点调量车型排行', `对比基准：${model.baselineLabel}`,
+      `上调${model.upCount} · 下调${model.downCount} · 持平${model.flatCount}`)
+      + `<div class="slide-table-box"><table class="minutes-table slide-table"><thead><tr>
+          <th>车型</th><th class="num">基准合计</th><th class="num">本期合计</th><th class="num">净调整</th><th>主要变动月份</th>
+        </tr></thead><tbody>
+          ${model.topChanges.slice(0, 11).map(m => `<tr>
+            <td><strong>${esc(m.label)}</strong></td>
+            <td class="num">${m.baseTotal == null ? '<span class="muted">—</span>' : fmt(m.baseTotal)}</td>
+            <td class="num"><strong>${m.total == null ? '<span class="muted">—</span>' : fmt(m.total)}</strong></td>
+            <td class="num ${deltaClass(m.delta)}">${minutesSigned(m.delta)}</td>
+            <td class="minutes-peak-list">${esc(m.peaks.map(pk => `${minutesMonthLabel(pk.month)} ${minutesSigned(pk.delta)}`).join('、') || '—')}</td>
+          </tr>`).join('')}
+        </tbody></table></div>`;
+    slides.push({ kind: 'content', body: html });
+  }
+
+  // Slide 4+: Monthly SOP Plan Table (auto-paginated at 11 rows per slide)
+  if (model.sections.monthlyTable && months.length) {
+    const bodyRows = [];
+    for (const b of model.brandRows) {
+      bodyRows.push(`<tr class="is-brand"><td>${esc(b.brand)}</td>${months.map(m => `<td class="num">${b.monthly[m] == null ? '<span class="muted">—</span>' : fmt(b.monthly[m])}</td>`).join('')}<td class="num">${b.total == null ? '—' : fmt(b.total)}</td>${model.hasBaseline ? `<td class="num ${deltaClass(b.delta)}">${minutesSigned(b.delta)}</td>` : ''}</tr>`);
+      for (const m of b.models) {
+        bodyRows.push(`<tr><td class="slide-indent-1">${esc(m.model)}</td>${months.map(mo => `<td class="num">${m.monthly[mo] == null ? '<span class="muted">—</span>' : fmt(m.monthly[mo])}</td>`).join('')}<td class="num"><strong>${m.total == null ? '—' : fmt(m.total)}</strong></td>${model.hasBaseline ? `<td class="num ${deltaClass(m.delta)}">${minutesSigned(m.delta)}</td>` : ''}</tr>`);
+        if (model.includeVersions) {
+          for (const v of m.versions || []) {
+            bodyRows.push(`<tr class="is-version"><td class="slide-indent-2">${esc(v.version)}</td>${months.map(mo => `<td class="num">${v.monthly[mo] == null ? '<span class="muted">—</span>' : fmt(v.monthly[mo])}</td>`).join('')}<td class="num">${v.total == null ? '—' : fmt(v.total)}</td>${model.hasBaseline ? `<td class="num ${deltaClass(v.delta)}">${minutesSigned(v.delta)}</td>` : ''}</tr>`);
+          }
+        }
+      }
+    }
+    const totalRow = `<tr class="is-total"><td>合计</td>${model.grandMonths.map(v => `<td class="num">${v == null ? '—' : fmt(v)}</td>`).join('')}<td class="num">${model.grandTotal == null ? '—' : fmt(model.grandTotal)}</td>${model.hasBaseline ? `<td class="num ${deltaClass(model.grandDelta)}">${minutesSigned(model.grandDelta)}</td>` : ''}</tr>`;
+    const perPage = 11;
+    const chunks = [];
+    for (let i = 0; i < bodyRows.length; i += perPage) chunks.push(bodyRows.slice(i, i + perPage));
+    if (!chunks.length) chunks.push([]);
+    if (chunks.at(-1).length < perPage) chunks.at(-1).push(totalRow);
+    else chunks.push([totalRow]);
+
+    const tHead = `<tr><th>品牌 / 车型${model.includeVersions ? ' / 版本' : ''}</th>${months.map(m => `<th class="num">${esc(minutesMonthLabel(m))}</th>`).join('')}<th class="num">合计</th>${model.hasBaseline ? '<th class="num">较基准</th>' : ''}</tr>`;
+    chunks.forEach((chunk, cIdx) => {
+      slides.push({
+        kind: 'content',
+        body: slideHead('分月SOP计划明细' + (cIdx > 0 ? '（续）' : ''), `覆盖周期：${minutesMonthRangeText(months)}`, `单位：辆 · ${cIdx + 1}/${chunks.length}`)
+          + `<div class="slide-table-box"><table class="minutes-table slide-table slide-monthly-table"><thead>${tHead}</thead><tbody>${chunk.join('')}</tbody></table></div>`,
+      });
+    });
+  }
+
+  // Last Slide: Resolutions & Actions
+  const hasRes = model.sections.resolutions && model.resolutions.length > 0;
+  const hasAct = model.sections.actions && model.actions.length > 0;
+  if (hasRes || hasAct) {
+    const resHtml = !hasRes ? '' : `<div class="slide-callout">
+      <div class="slide-callout-title">会议决议事项</div>
+      <ol class="minutes-resolutions slide-resolutions">${model.resolutions.slice(0, 12).map((line, i) => `<li><span class="minutes-res-index">${i + 1}</span><span>${esc(line)}</span></li>`).join('')}</ol>
+    </div>`;
+    const actHtml = !hasAct ? '' : `<div class="slide-table-box"><table class="minutes-table slide-table"><thead><tr>
+      <th>待办事项</th><th style="width:110px;">责任人</th><th style="width:105px;">截止日期</th>
+    </tr></thead><tbody>
+      ${model.actions.slice(0, 12).map(a => `<tr><td>${esc(a.task)}</td><td>${esc(a.owner)}</td><td>${esc(a.due)}</td></tr>`).join('')}
+    </tbody></table></div>`;
+    slides.push({
+      kind: 'content',
+      body: slideHead('会议决议与后续待办', `${model.period} · 第 ${model.meetingNo} 次`, model.levelLabel)
+        + `<div class="slide-two-col${hasRes && hasAct ? '' : ' single'}">${resHtml}${actHtml}</div>`,
+    });
+  }
+
+  const total = slides.length;
+  const footLeft = [
+    model.salesThrough ? `销量截至 ${model.salesThrough}` : '',
+    model.planEndLabel ? `计划至 ${model.planEndLabel}` : '',
+    model.scopeLabel || '',
+  ].filter(Boolean).join(' · ');
+
+  return `<div class="minutes-deck" role="region" aria-label="PPT 幻灯片预览（共 ${total} 页）">${slides.map((sl, i) => `
+    <section class="minutes-slide ${themeCls} is-${sl.kind}" aria-label="第 ${i + 1} 页，共 ${total} 页">
+      <div class="slide-canvas">${sl.body}</div>
+      ${sl.kind === 'cover' ? '' : `<div class="slide-foot"><span>${esc(footLeft)}</span><strong>${String(i + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}</strong></div>`}
+    </section>`).join('')}</div>`;
+}
+
+function serializeMinutesPayload(model) {
+  return {
+    theme: model.theme,
+    title: model.title,
+    levelLabel: model.levelLabel,
+    period: model.period,
+    meetingNo: model.meetingNo,
+    meetingDate: model.meetingDate,
+    host: model.host,
+    author: model.author,
+    scopeLabel: model.scopeLabel,
+    periodMonths: model.periodMonths,
+    brandRows: model.brandRows.map(b => ({
+      brand: b.brand,
+      monthly: b.monthly,
+      total: b.total,
+      baseTotal: b.baseTotal,
+      delta: b.delta,
+      models: b.models.map(m => ({
+        brand: m.brand,
+        model: m.model,
+        label: m.label,
+        isRoot: m.isRoot !== false,
+        monthly: m.monthly,
+        total: m.total,
+        baseTotal: m.baseTotal,
+        delta: m.delta,
+        peaks: m.peaks || [],
+        versions: (m.versions || []).map(v => ({
+          version: v.version,
+          monthly: v.monthly,
+          total: v.total,
+          delta: v.delta,
+        })),
+      })),
+    })),
+    modelCount: model.modelRows.length,
+    grandMonths: model.grandMonths,
+    grandTotal: model.grandTotal,
+    grandBase: model.grandBase,
+    grandDelta: model.grandDelta,
+    hasBaseline: model.hasBaseline,
+    baselineLabel: model.baselineLabel,
+    upCount: model.upCount,
+    downCount: model.downCount,
+    flatCount: model.flatCount,
+    missingModels: model.missingModels,
+    lockRef: model.lockRef,
+    topChanges: (model.topChanges || []).slice(0, 20).map(m => ({
+      label: m.label,
+      baseTotal: m.baseTotal,
+      total: m.total,
+      delta: m.delta,
+      peaks: m.peaks || [],
+    })),
+    highlights: model.highlights || [],
+    resolutions: model.resolutions || [],
+    actions: model.actions || [],
+    sections: model.sections,
+    includeVersions: model.includeVersions,
+    salesThrough: model.salesThrough,
+    planEndLabel: model.planEndLabel,
+    generatedAt: model.generatedAt,
+    recordId: model.recordId || '',
+    isDraftPreview: Boolean(model.isDraftPreview),
+  };
+}
+
+async function exportMinutesOffice(model, format, btn = null) {
+  const label = format === 'pptx' ? '导出 PPT (.pptx)' : '导出 Word (.docx)';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '正在生成…';
+  }
+  try {
+    const response = await serviceFetch('/api/minutes/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format, model: serializeMinutesPayload(model) }),
+    });
+    if (!response.ok) {
+      let message = `${format === 'pptx' ? 'PPT' : 'Word'} 导出失败，请重试`;
+      try { message = (await response.json()).error || message; } catch { /* ignore */ }
+      throw new Error(message);
+    }
+    const blob = await response.blob();
+    const safeName = (model.title || (format === 'pptx' ? '一级计委会会议纪要' : '三级计委会会议纪要')).replace(/[\\/:*?"<>|]+/g, '_');
+    const filename = `${safeName}.${format}`;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast(`已导出 ${filename}`);
+  } catch (err) {
+    toast(err.message || '导出失败', true);
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  }
+}
+
 async function copyRichMinutes(model) {
   const html = renderMinutesDocument(model, { inlineStyles: true });
   const md = renderMinutesMarkdown(model);
@@ -1277,10 +1637,11 @@ function downloadHtmlMinutes(model) {
   toast(`已导出 ${name}`);
 }
 
-function printMinutes() {
+function printMinutes(isPpt = false) {
   document.body.classList.add('printing-minutes');
+  if (isPpt) document.body.classList.add('printing-minutes-ppt');
   const cleanup = () => {
-    document.body.classList.remove('printing-minutes');
+    document.body.classList.remove('printing-minutes', 'printing-minutes-ppt');
     window.removeEventListener('afterprint', cleanup);
   };
   window.addEventListener('afterprint', cleanup);
@@ -1294,23 +1655,38 @@ function openMeetingMinutes(options = {}) {
   const hasDraftEdits = !isCommittee && typeof gridDraft !== 'undefined' && gridDraft && gridMonthDrafts().size > 0;
   const savedTheme = readBrowserPreference(minutesThemeKey) === 'redhead' ? 'redhead' : 'executive';
   const savedHost = readBrowserPreference(minutesHostKey) || '';
+  const savedMode = readBrowserPreference(minutesModeKey) === 'word' ? 'word' : 'ppt';
 
   const pickCommitteeBaseline = preferred => {
     if (!state?.committee?.amounts?.length) return 'none';
-    const order = [preferred, 2, 1, 3].filter((v, i, arr) => v >= 1 && v <= 3 && arr.indexOf(v) === i);
+    const order = [preferred, 1, 3, 2].filter((v, i, arr) => v >= 1 && v <= 3 && arr.indexOf(v) === i);
     for (const lvl of order) {
       if (state.committee.amounts.some(r => Number(r.level) === lvl)) return `committee:${lvl}`;
     }
     return 'none';
   };
 
+  const brandPool = isCommittee
+    ? [...new Set([...(options.calendar?.models?.keys() || [])].map(k => committeeModelInfo(k).brand))].sort(compareBrands)
+    : [...new Set(products({ applyFilters: false, includeWenjie: true, includeShangjie: true }).map(p => p.brand))].sort(compareBrands);
+
+  const initialMode = isCommittee
+    ? (Number(options.detail?.decision?.level) === 3 ? 'word' : Number(options.detail?.decision?.level) === 1 ? 'ppt' : savedMode)
+    : draftCommittee?.level === 3 || (brand && !draftCommittee?.level)
+      ? 'word'
+      : draftCommittee?.level === 1
+        ? 'ppt'
+        : savedMode;
+
   const defaultLevel = isCommittee
-    ? Number(options.detail?.decision?.level || 2)
+    ? Number(options.detail?.decision?.level || (initialMode === 'word' ? 3 : 1))
     : draftCommittee?.level
       ? Number(draftCommittee.level)
-      : brand
-        ? 3
-        : 2;
+      : (initialMode === 'word' ? 3 : 1);
+
+  const defaultScope = isCommittee
+    ? 'all'
+    : (initialMode === 'word' ? (brand ? `brand:${brand}` : (brandPool[0] ? `brand:${brandPool[0]}` : 'current')) : 'all');
 
   const defaultBaseline = isCommittee
     ? 'none'
@@ -1332,6 +1708,7 @@ function openMeetingMinutes(options = {}) {
 
   const config = {
     source: isCommittee ? 'committee' : 'planning',
+    mode: initialMode,
     detail: options.detail || null,
     combined: Boolean(options.combined),
     calendar: options.calendar || null,
@@ -1342,7 +1719,7 @@ function openMeetingMinutes(options = {}) {
     meetingNo: defaultMeetingNo,
     meetingDate: defaultDate,
     host: savedHost,
-    brandScope: isCommittee ? 'all' : 'current',
+    brandScope: defaultScope,
     monthPreset: isCommittee ? 'm6_future' : (range === 'rolling' ? 'm6_future' : 'visible'),
     baseline: defaultBaseline,
     includeVersions: false,
@@ -1359,9 +1736,6 @@ function openMeetingMinutes(options = {}) {
     actionsText: '',
   };
 
-  const brandPool = isCommittee
-    ? [...new Set([...(options.calendar?.models?.keys() || [])].map(k => committeeModelInfo(k).brand))].sort(compareBrands)
-    : [...new Set(products({ applyFilters: false, includeWenjie: true, includeShangjie: true }).map(p => p.brand))].sort(compareBrands);
   const years = typeof sopCalendarYears === 'function' ? sopCalendarYears().slice(-3) : [state.current_month.slice(0, 4)];
 
   const baselineOptions = isCommittee
@@ -1386,15 +1760,19 @@ function openMeetingMinutes(options = {}) {
     <div class="minutes-topbar">
       <div class="minutes-topbar-title">
         <h2 id="dialog-title">计委会会议纪要</h2>
-        <span class="minutes-studio-badge">${isCommittee ? '历史决议存档' : hasDraftEdits ? '含本次未保存改动' : '实时SOP口径'}</span>
+        <div class="minutes-mode-switch" role="group" aria-label="纪要类型">
+          <button type="button" data-minutes-mode="word" aria-pressed="${config.mode === 'word'}">Word（三级计委）</button>
+          <button type="button" data-minutes-mode="ppt" aria-pressed="${config.mode === 'ppt'}">PPT（一级计委）</button>
+        </div>
+        <span class="minutes-studio-badge">${isCommittee ? '历史决议' : hasDraftEdits ? '含未保存改动' : '实时SOP'}</span>
       </div>
       <div class="minutes-topbar-controls">
         <div class="minutes-theme-switch" role="group" aria-label="纪要版式">
           <button type="button" data-minutes-theme="executive" aria-pressed="${config.theme === 'executive'}">商务蓝白</button>
           <button type="button" data-minutes-theme="redhead" aria-pressed="${config.theme === 'redhead'}">红头公文</button>
         </div>
-        <button type="button" class="button primary small" id="minutes-copy-rich">复制富文本</button>
-        <button type="button" class="button small" id="minutes-copy-md">复制 Markdown</button>
+        <button type="button" class="button primary small" id="minutes-export-file">${config.mode === 'ppt' ? '导出 PPT (.pptx)' : '导出 Word (.docx)'}</button>
+        <button type="button" class="button small" id="minutes-copy-rich">${config.mode === 'ppt' ? '复制摘要' : '复制富文本'}</button>
         <button type="button" class="button small" id="minutes-export-html">导出 HTML</button>
         <button type="button" class="button small" id="minutes-print">打印 / PDF</button>
       </div>
@@ -1439,12 +1817,44 @@ function openMeetingMinutes(options = {}) {
 
   const root = $('#meeting-minutes');
   const preview = $('#minutes-preview', root);
+  const exportBtn = $('#minutes-export-file', root);
+  const copyBtn = $('#minutes-copy-rich', root);
   let latestModel = null;
 
   const render = () => {
     latestModel = buildMinutesModel(config);
-    preview.innerHTML = renderMinutesDocument(latestModel);
+    preview.innerHTML = config.mode === 'ppt' ? renderMinutesDeck(latestModel) : renderMinutesDocument(latestModel);
+    exportBtn.textContent = config.mode === 'ppt' ? '导出 PPT (.pptx)' : '导出 Word (.docx)';
+    copyBtn.textContent = config.mode === 'ppt' ? '复制摘要' : '复制富文本';
   };
+
+  $$('[data-minutes-mode]', root).forEach(btn => {
+    btn.onclick = () => {
+      const next = btn.dataset.minutesMode;
+      if (next === config.mode) return;
+      config.mode = next;
+      writeBrowserPreference(minutesModeKey, next);
+      $$('[data-minutes-mode]', root).forEach(other => other.setAttribute('aria-pressed', String(other === btn)));
+      if (!isCommittee) {
+        if (next === 'word') {
+          config.level = 3;
+          if (!config.brandScope.startsWith('brand:')) {
+            config.brandScope = brand ? `brand:${brand}` : (brandPool[0] ? `brand:${brandPool[0]}` : 'current');
+          }
+          if (!hasDraftEdits && state?.committee?.amounts?.some(r => Number(r.level) === 3)) config.baseline = 'committee:3';
+        } else {
+          config.level = 1;
+          config.brandScope = 'all';
+          if (!hasDraftEdits && state?.committee?.amounts?.some(r => Number(r.level) === 1)) config.baseline = 'committee:1';
+        }
+        $('#min-level', root).value = String(config.level);
+        $('#min-scope', root).value = config.brandScope;
+        $('#min-baseline', root).value = config.baseline;
+      }
+      render();
+      preview.scrollTop = 0;
+    };
+  });
 
   $$('[data-minutes-theme]', root).forEach(btn => {
     btn.onclick = () => {
@@ -1471,13 +1881,17 @@ function openMeetingMinutes(options = {}) {
   $('#min-resolutions', root).oninput = e => { config.resolutionsText = e.target.value; render(); };
   $('#min-actions', root).oninput = e => { config.actionsText = e.target.value; render(); };
 
-  $('#minutes-copy-rich', root).onclick = () => copyRichMinutes(latestModel);
-  $('#minutes-copy-md', root).onclick = async () => {
-    const ok = await copyPlainText(renderMinutesMarkdown(latestModel));
-    toast(ok ? '已复制 Markdown 纪要' : '复制失败，请使用「导出 HTML」', !ok);
+  exportBtn.onclick = () => exportMinutesOffice(latestModel, config.mode === 'ppt' ? 'pptx' : 'docx', exportBtn);
+  copyBtn.onclick = async () => {
+    if (config.mode === 'ppt') {
+      const ok = await copyPlainText(renderMinutesMarkdown(latestModel));
+      toast(ok ? '已复制 PPT 纪要摘要（Markdown）' : '复制失败，请使用「导出 PPT (.pptx)」', !ok);
+    } else {
+      await copyRichMinutes(latestModel);
+    }
   };
   $('#minutes-export-html', root).onclick = () => downloadHtmlMinutes(latestModel);
-  $('#minutes-print', root).onclick = () => printMinutes();
+  $('#minutes-print', root).onclick = () => printMinutes(config.mode === 'ppt');
 
   render();
 }

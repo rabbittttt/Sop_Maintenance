@@ -652,6 +652,19 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                     self.end_headers()
                     self.wfile.write(encoded)
                     return
+                elif path == "/api/minutes/export":
+                    from sop.minutes_export import export_minutes
+                    encoded, filename, media_type = export_minutes(body)
+                    ext = "pptx" if filename.endswith(".pptx") else "docx"
+                    self.send_response(200)
+                    self.send_header("Content-Type", media_type)
+                    self.send_header("Content-Disposition", f"attachment; filename=committee-minutes.{ext}; filename*=UTF-8''{quote(filename, safe='')}")
+                    self.send_header("Content-Length", str(len(encoded)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(encoded)
+                    return
                 elif path == "/api/plans/export-xlsx":
                     if "row_product_ids" not in body:
                         raise ValidationError("当前页面的导出格式较旧，请按Ctrl+F5刷新看板后重试。无需勾选或填写版本明细。")
