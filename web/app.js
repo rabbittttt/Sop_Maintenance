@@ -1438,6 +1438,7 @@ function planToolIcon(name) {
     receipt:'<path d="M3 5h11v12H3zm11 4h4l3 4v4h-7"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/>',
     weeks:'<path d="M4 20V4m0 16h16M8 16v-3m4 3V9m4 7V6"/>',
     calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4m8-4v4"/>',
+    minutes:'<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h5"/>',
     edit:'<path d="m16 3 5 5-12 12H4v-5L16 3Z"/><path d="m13 6 5 5"/>',import:'<path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/>',export:'<path d="M12 16V4m-4 4 4-4 4 4M4 16v5h16v-5"/>',search:'<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',expand:'<path d="M4 5h16M4 19h16m-4-9-4-4-4 4m0 4 4 4 4-4"/>',restore:'<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'};
   return `<svg class="plan-tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
 }
@@ -1528,7 +1529,9 @@ function renderPlanning() {
   const secondary = gridDraft
     ? button(`${planToolIcon('export')}模板`,'plan-template','small',gridLocked()?'disabled':'')
       + button(`${planToolIcon('import')}导入`,'import-plan','small',gridLocked()?'disabled':'')
-    : button(`${planToolIcon('export')}导出`,'export-plan','small')
+      + button(`${planToolIcon('minutes')}生成纪要`,'meeting-minutes','small',gridLocked()?'disabled':'')
+    : button(`${planToolIcon('minutes')}生成纪要`,'meeting-minutes','small')
+      + button(`${planToolIcon('export')}导出`,'export-plan','small')
       + button('车型设置','manage-products','small');
   const tools = $('#page-tools'), options = $('#plan-options'), primary = $('#primary-actions');
   if (primary) primary.innerHTML = (gridDraft?secondary:'')+actions;
@@ -1548,6 +1551,7 @@ function openDialog(html) {
   const dialog=$('#edit-dialog'),content=$('#dialog-content');
   dialog.classList.toggle('catalog-dialog',html.includes('id="catalog-manager"'));
   dialog.classList.toggle('export-dialog',html.includes('id="export-plan-form"')||html.includes('id="import-plan-form"'));
+  dialog.classList.toggle('minutes-dialog',html.includes('id="meeting-minutes"'));
   $('[data-close]',dialog).disabled=false;
   content.innerHTML=html;
   const title=$('h2',content);
@@ -2157,6 +2161,7 @@ async function handleAction(action,el) {
   }
 
   if(action==='close-dialog')return closeDialog();
+  if(action==='meeting-minutes')return openMeetingMinutes({source:'planning'});
   if(action==='manage-products')return productManager();
   if(action==='new-model')return editProduct('',true);
   if(action==='new-product')return editProduct();
@@ -2329,7 +2334,7 @@ document.addEventListener('click',async e=>{
     if(el.dataset.expand){if(!gridLocked())toggleModel(el.dataset.expand);return;}
     if (el.hasAttribute('popovertarget')) return;
     const canChangeDisplay=Object.hasOwn(expansionActions,el.dataset.action);
-    if(gridDraft&&!canChangeDisplay&&!(el.closest('#edit-dialog')&&!el.dataset.action)&&!['grid-save','grid-cancel','plan-template','import-plan','close-dialog'].includes(el.dataset.action)){toast('请先保存或取消表内修改，再进行其他操作',true);return;}
+    if(gridDraft&&!canChangeDisplay&&!(el.closest('#edit-dialog')&&!el.dataset.action)&&!['grid-save','grid-cancel','plan-template','import-plan','close-dialog','meeting-minutes'].includes(el.dataset.action)){toast('请先保存或取消表内修改，再进行其他操作',true);return;}
     if(gridLocked()&&canChangeDisplay)return;
     if(el.dataset.hideLevel){hideRow(el.dataset.hideLevel,el.dataset.hideId,el.dataset.hideLabel);return;}
     if(el.dataset.restoreRow){delete hiddenRows[el.dataset.restoreRow];refreshHiddenRows();return;}
