@@ -19,6 +19,13 @@ import openpyxl
 from scripts.build_release import ROOT, build_release
 
 
+def setUpModule():
+    # These fixtures create workbooks only. Keep the application default independent.
+    from unittest import enterModuleContext
+    from unittest.mock import patch
+    enterModuleContext(patch.dict("os.environ", ORDER_SOURCE_MODE="excel"))
+
+
 class ReleaseSmokeTest(unittest.TestCase):
     def test_packaged_service_can_edit_and_reimport_a_download(self):
         with tempfile.TemporaryDirectory() as temporary:

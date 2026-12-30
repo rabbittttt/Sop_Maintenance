@@ -12,6 +12,13 @@ from sop.refresh import SalesRefresh
 from sop.store import SOPStore, TZ, ValidationError
 
 
+def setUpModule():
+    # These fixtures create workbooks only. Keep the application default independent.
+    from unittest import enterModuleContext
+    from unittest.mock import patch
+    enterModuleContext(patch.dict("os.environ", ORDER_SOURCE_MODE="excel"))
+
+
 class SourceRefreshTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

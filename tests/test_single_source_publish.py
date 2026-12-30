@@ -20,6 +20,13 @@ from sop.store import SOPStore, TZ
 from tests import test_option_mix as option_fixture
 
 
+def setUpModule():
+    # These fixtures create workbooks only. Keep the application default independent.
+    from unittest import enterModuleContext
+    from unittest.mock import patch
+    enterModuleContext(patch.dict("os.environ", ORDER_SOURCE_MODE="excel"))
+
+
 class SingleSourcePublishTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

@@ -29,6 +29,13 @@ def fixture():
              "month": "2026-03", "metric": "locked_orders", "value": 23, "source_id": "locks", "source_cell": "D2"}]
 
 
+def setUpModule():
+    # These fixtures create workbooks only. Keep the application default independent.
+    from unittest import enterModuleContext
+    from unittest.mock import patch
+    enterModuleContext(patch.dict("os.environ", ORDER_SOURCE_MODE="excel"))
+
+
 class SalesMetricSafetyTests(unittest.TestCase):
     def test_model_lock_row_ignores_wrong_version_values_and_removes_confirmation_warning(self):
         source, models = fixture()
