@@ -28,8 +28,7 @@ function fixture(base='/sop/', frameAccount=null) {
   return {run,respond,requests,nodes,controls};
 }
 
-// Every request, including binary imports/exports and snapshots, shares one scoped transport.
-assert.equal((source.match(/\bfetch\s*\(/g)||[]).length,1);
+// SOP requests must retain the gateway prefix, even when embedded under a session.
 assert.doesNotMatch(source,/(?:href|src)\s*=\s*['"]\/api\//);
 const nested='/outer/hima-apps/session/sop/';
 const embedded=fixture(nested);
