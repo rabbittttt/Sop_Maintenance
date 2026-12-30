@@ -85,6 +85,10 @@ class DeploymentPathsTest(unittest.TestCase):
             root = Path(folder).resolve() / 'SOP看板'
             shared = Path(folder).resolve() / '工作台数据' / 'shared'
             self.assertEqual(source_directory(root), root / 'input_file')
+            with patch.dict(os.environ, ORDER_SOURCE_MODE='database'):
+                self.assertEqual(source_directory(root), shared / '订单汇总')
+            with patch.dict(os.environ, ORDER_SOURCE_MODE='excel'):
+                self.assertEqual(source_directory(root), root / 'input_file')
             shared.mkdir(parents=True)
             # A missing category must not silently select stale project inputs.
             self.assertEqual(source_directory(root), shared / '订单汇总')
@@ -102,7 +106,7 @@ class DeploymentPathsTest(unittest.TestCase):
             source.mkdir(); data.mkdir()
             (source / 'source.xlsx').write_bytes(b'not-read')
             (data / 'source_settings.json').write_text(json.dumps({'version_lock_basis': 'model_lock_row'}))
-            with patch.dict(os.environ, {'SOP_SOURCE_DIR': str(source), 'SOP_DATA_DIR': str(data)}):
+            with patch.dict(os.environ, {'SOP_SOURCE_DIR': str(source), 'SOP_DATA_DIR': str(data), 'ORDER_SOURCE_MODE': 'excel'}):
                 self.assertEqual(source_directory(root / 'service'), source)
                 self.assertEqual(runtime_data_directory(root / 'service'), data)
                 self.assertEqual(sop_data._resolve_lock_basis(), 'model_lock_row')
@@ -122,7 +126,7 @@ class DeploymentPathsTest(unittest.TestCase):
                 self.assertEqual(load_merge_rules()['config_path'], str(rules))
 
     def test_explicit_source_argument_keeps_precedence_over_deployment_environment(self):
-        with patch.dict(os.environ, {'SOP_SOURCE_DIR': '/deployment/input'}), \
+        with patch.dict(os.environ, {'SOP_SOURCE_DIR': '/deployment/input', 'ORDER_SOURCE_MODE': 'excel'}), \
              patch.object(sop_data, '_extract_version_reference', return_value={}) as source, \
              patch.object(sop_data, '_model_monthly_locks', return_value=[]), \
              patch.object(sop_data, '_build_lock_data', return_value={'meta': {}}):

@@ -36,7 +36,7 @@ def source_directory(root):
         return shared_root / "订单汇总"
     # A database-only installation need not create an empty Excel directory.
     candidate = project_path(root, os.environ.get("PLANHUB_DATA_ROOT") or "../工作台数据") / "shared" / "订单汇总"
-    if mode() != "excel" and (mode() == "sqlite" or database_path(candidate).exists()):
+    if mode() != "excel" and (mode() == "database" or database_path(candidate).exists()):
         return candidate
     return Path(root) / "input_file"
 
@@ -46,7 +46,7 @@ def order_workbook(directory, name=ORDER_FILES[2]):
     for path in resolve_files(directory, only=(name,), required=(name,)):
         if path.name.casefold() == name.casefold():
             return path
-    if mode() == "sqlite":
+    if mode() == "database":
         raise SourceError(f"缺数据：{name}")
     return Path(directory) / name
 

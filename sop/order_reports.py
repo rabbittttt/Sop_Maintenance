@@ -41,11 +41,11 @@ def _rows(conn, sql, args=()):
 
 
 def catalog(conn):
-    """Return None only for legacy sources. Poll heads without touching history or facts."""
-    if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'op2_*' LIMIT 1").fetchone():
-        return None
+    """Read only published heads. Reject other formats even in explicit auto mode."""
+    if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name='op2_contract'").fetchone():
+        raise ValueError("缺少 op2_contract，仅支持订单预处理契约 2.0")
     if [tuple(row) for row in conn.execute("SELECT major,minor FROM op2_contract")] != [(2, 0)]:
-        raise ValueError("不支持的订单预处理接口版本")
+        raise ValueError("不支持的订单预处理接口版本，仅支持契约 2.0")
     records = {}
     for row in _rows(conn, "SELECT * FROM op2_current"):
         name = row["file_name"]
