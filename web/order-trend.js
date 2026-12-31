@@ -601,11 +601,26 @@ const mountOrderTrend = (() => {
     let showAnnotations = readBrowserPreference(annPref) !== '0';
     let loaded = null;
 
-    const choices = gridDraft
-      ? []
-      : [...new Set(products({ applyFilters: false }).filter(p => p.brand === first.brand && !rowHidden('model', modelGroupKey(p))).map(p => p.model))];
-    const picker = choices.length > 1 && choices.includes(first.model)
-      ? `<select data-trend-model aria-label="切换同品牌车型">${choices.map(name => opt(name, name, first.model)).join('')}</select>`
+    const byBrand = new Map();
+    let totalChoices = 0;
+    if (!gridDraft) {
+      const seenGroups = new Set();
+      for (const p of products({ applyFilters: false })) {
+        const gKey = modelGroupKey(p);
+        if (seenGroups.has(gKey) || rowHidden('model', gKey)) continue;
+        seenGroups.add(gKey);
+        if (!byBrand.has(p.brand)) byBrand.set(p.brand, []);
+        byBrand.get(p.brand).push(p.model);
+        totalChoices++;
+      }
+    }
+    const currentValue = `${first.brand}\t${first.model}`;
+    const hasCurrent = byBrand.get(first.brand)?.includes(first.model);
+    const pickerOptions = byBrand.size > 1
+      ? [...byBrand.entries()].map(([b, models]) => `<optgroup label="${esc(b)}">${models.map(m => opt(`${b}\t${m}`, `${b} ${m}`, currentValue)).join('')}</optgroup>`).join('')
+      : [...byBrand.entries()].flatMap(([b, models]) => models.map(m => opt(`${b}\t${m}`, `${b} ${m}`, currentValue))).join('');
+    const picker = totalChoices > 1 && hasCurrent
+      ? `<select data-trend-model aria-label="切换品牌车型">${pickerOptions}</select>`
       : `<span class="trend-model">${esc(first.brand)} · ${esc(displayModel)}</span>`;
 
     app.insertAdjacentHTML('beforeend', `<div class="model-reports">
@@ -614,7 +629,7 @@ const mountOrderTrend = (() => {
           <strong>${esc(first.brand)} ${esc(displayModel)}</strong>
           ${focusOverride?.label ? '<span class="badge neutral">单代际趋势</span>' : ''}
           ${picker}
-          ${gridDraft ? '' : '<button type="button" class="button small ghost" data-trend-reset>返回全部车型</button>'}
+          ${gridDraft ? '' : '<button type="button" class="button small trend-reset-btn" data-trend-reset>← 返回全部车型</button>'}
         </div>
         <div class="model-reports-controls">
           <button type="button" class="button small ghost trend-ann-toggle" data-trend-annotations aria-pressed="${showAnnotations}">${showAnnotations ? '隐藏批注' : '显示批注'}</button>
@@ -653,7 +668,12 @@ const mountOrderTrend = (() => {
     const annBtn = wrap.querySelector('[data-trend-annotations]');
     const modelSelect = wrap.querySelector('[data-trend-model]');
     const resetBtn = wrap.querySelector('[data-trend-reset]');
-    if (modelSelect) modelSelect.onchange = () => applyScopeChoice({ brand: first.brand, model: modelSelect.value });
+    if (modelSelect) {
+      modelSelect.onchange = () => {
+        const [nextBrand, nextModel] = String(modelSelect.value || '').split('\t');
+        if (nextBrand && nextModel) applyScopeChoice({ brand: nextBrand, model: nextModel });
+      };
+    }
     if (resetBtn) resetBtn.onclick = () => applyScopeChoice({ brand: '', model: '' });
 
     function bindCardInteractions(card) {

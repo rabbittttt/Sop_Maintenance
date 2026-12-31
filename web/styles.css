@@ -1533,7 +1533,19 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
 }
 .model-reports-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .model-reports-title strong { font-size: 15px; color: var(--navy); }
-.model-reports-title select { padding: 2px 6px; min-height: 28px; font-size: 12.5px; }
+.model-reports-title select { min-height: 30px; padding: 3px 8px; font-size: 13px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface); color: var(--text); }
+.trend-reset-btn {
+  background: var(--blue-soft);
+  color: var(--primary);
+  border: 1px solid rgba(40, 89, 245, .32);
+  font-weight: 600;
+  padding: 4px 11px;
+}
+.trend-reset-btn:hover {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
 .model-reports-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-left: auto; }
 .trend-dim-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .trend-dim-field select { padding: 3px 8px; min-height: 30px; font-size: 13px; color: var(--text); border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface); }

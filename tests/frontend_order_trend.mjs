@@ -120,12 +120,14 @@ const makeCard = kind => {
 };
 const orderDimSelect = makeEl('select');
 const lockDimSelect = makeEl('select');
+const modelSelect = makeEl('select');
 const annBtn = makeEl('button', { dataset: { trendAnnotations: '' } });
 const grainBtns = ['day', 'week', 'month'].map(g => makeEl('button', { dataset: { grain: g } }));
 const wrap = makeEl('div');
 wrap.querySelector = s => {
   if (s === '[data-trend-dim="orders"]') return orderDimSelect;
   if (s === '[data-trend-dim="locks"]') return lockDimSelect;
+  if (s === '[data-trend-model]') return modelSelect;
   if (s === '[data-trend-annotations]') return annBtn;
   if (s === '[data-trend-kind="orders"]') return cards.get('orders');
   if (s === '[data-trend-kind="locks"]') return cards.get('locks');
@@ -138,7 +140,12 @@ cards.set('locks', makeCard('locks'));
 appEl.appended = '';
 appEl.querySelector = s => s === '.model-reports' ? wrap : null;
 
+appEl.appended = '';
 run(`
+  state.products.push(
+    { id: 'x1', brand: '享界', model: 'S9&S9T 2026款', version: '汇总', generation: '享界 S9&S9T 2026款', summary_generation: '享界 S9&S9T 2026款', active: true }
+  );
+  indexData();
   api = async path => {
     if (path.startsWith('/api/order-trend')) {
       return {
@@ -199,8 +206,11 @@ run(`
 
 await new Promise(r => setTimeout(r, 20));
 
-// Initial markup includes left orders card, right locks card, separate dimension selectors, annotation toggle, and stock panel.
+// Initial markup includes left orders card, right locks card, cross-brand model picker, prominent reset button, separate dimension selectors, annotation toggle, and stock panel.
 assert.match(appEl.appended, /data-trend-kind="orders"[^]*?留存大定趋势[^]*?data-trend-dim="orders"[^]*?data-trend-kind="locks"[^]*?交车锁单趋势[^]*?data-trend-dim="locks"/);
+assert.match(appEl.appended, /<optgroup label="智界">[^]*?value="智界&#9;R7 2027款"|value="智界\tR7 2027款"/);
+assert.match(appEl.appended, /<optgroup label="享界">[^]*?S9&amp;S9T 2026款/);
+assert.match(appEl.appended, /class="button small trend-reset-btn" data-trend-reset>← 返回全部车型<\/button>/);
 assert.match(appEl.appended, /data-trend-annotations/);
 assert.match(appEl.appended, /隐藏批注/);
 assert.match(appEl.appended, /库存情况/);
@@ -262,12 +272,15 @@ lockDimSelect.onchange();
 assert.match(cards.get('locks')._body.innerHTML, /Pro/);
 assert.match(cards.get('orders')._body.innerHTML, /增程/);
 
+// Cross-brand switcher calls applyScopeChoice with the selected brand and model.
+let switched = null;
+context.applyScopeChoice = choice => { switched = choice; };
+modelSelect.value = '享界\tS9&S9T 2026款';
+modelSelect.onchange();
+assert.deepEqual(JSON.parse(JSON.stringify(switched)), { brand: '享界', model: 'S9&S9T 2026款' });
+
 // Combined/summary generation: orders MUST default to 代际 even though single-generation orders pref was 动力.
 run(`
-  state.products.push(
-    { id: 'x1', brand: '享界', model: 'S9&S9T 2026款', version: '汇总', generation: '享界 S9&S9T 2026款', summary_generation: '享界 S9&S9T 2026款', active: true }
-  );
-  indexData();
   api = async path => {
     if (path.startsWith('/api/order-trend')) {
       return {
