@@ -245,7 +245,7 @@
   padding: 38px 46px 32px;
   color: #000000;
   font-family: SimSun, "宋体", serif;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
 }
 .official-running-header {
@@ -260,8 +260,8 @@
   margin: 0 0 20px;
   text-align: center;
   font-family: SimSun, "宋体", serif;
-  font-size: 24px;
-  font-weight: 700;
+  font-size: 26px;
+  font-weight: 400;
   color: #000000;
   line-height: 1.45;
   letter-spacing: .04em;
@@ -270,9 +270,9 @@
   width: 100%;
   border-collapse: collapse;
   border: 1px solid #000000;
-  border-top: 2px solid #000000;
-  margin-bottom: 18px;
-  font-size: 13px;
+  border-top: 2.5px solid #000000;
+  margin-bottom: 16px;
+  font-size: 14px;
   background: #ffffff;
 }
 .official-meta-table th,
@@ -285,42 +285,53 @@
 }
 .official-meta-table th {
   width: 18%;
-  text-align: center;
-  font-family: SimHei, "黑体", sans-serif;
+  padding: 7px 14px;
+  text-align: justify;
+  text-align-last: justify;
+  font-family: SimSun, "宋体", serif;
   font-weight: 700;
   white-space: nowrap;
+}
+.official-meta-table tr.tall-row th,
+.official-meta-table tr.tall-row td {
+  height: 52px;
 }
 .official-agenda {
   margin: 0;
   padding-left: 18px;
-  line-height: 1.7;
+  line-height: 1.65;
 }
 .official-h1 {
-  margin: 20px 0 8px;
-  font-family: SimHei, "黑体", sans-serif;
-  font-size: 15px;
+  margin: 16px 0 8px;
+  font-family: SimSun, "宋体", serif;
+  font-size: 16px;
   font-weight: 700;
   color: #000000;
 }
 .official-h2 {
-  margin: 12px 0 6px;
-  font-family: FangSong, "仿宋", serif;
+  margin: 10px 0 6px;
+  font-family: SimSun, "宋体", serif;
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 400;
   color: #000000;
 }
 .official-p {
-  margin: 4px 0 8px;
-  font-family: FangSong, "仿宋", serif;
+  margin: 4px 0 7px;
+  font-family: SimSun, "宋体", serif;
   font-size: 14px;
   color: #000000;
   text-indent: 2em;
-  line-height: 1.75;
+  line-height: 1.65;
+}
+.official-p.flush {
+  text-indent: 0;
 }
 .official-table {
   width: 100%;
   border-collapse: collapse;
   border: 1px solid #000000;
+  border-top: 1.5px solid #000000;
+  border-bottom: 1.5px solid #000000;
   margin: 6px 0 12px;
   font-size: 12px;
   font-family: SimSun, "宋体", serif;
@@ -334,29 +345,40 @@
   padding: 5px 4px;
   text-align: center;
   vertical-align: middle;
-  background: #ffffff;
   color: #000000;
 }
 .official-table th {
   font-weight: 700;
+  background: #ffffff;
 }
-.official-signoff {
-  margin-top: 26px;
-  font-family: FangSong, "仿宋", serif;
+.official-signoff-table {
+  width: 100%;
+  border-collapse: collapse;
+  border-top: 1px solid #000000;
+  border-bottom: 1px solid #000000;
+  margin-top: 24px;
+  font-family: SimSun, "宋体", serif;
   font-size: 14px;
   color: #000000;
 }
-.official-signoff .signoff-row {
-  border-top: 1px solid #000000;
-  padding: 7px 0;
-  min-height: 34px;
-}
-.official-signoff .signoff-row.last {
+.official-signoff-table td {
   border-bottom: 1px solid #000000;
+  padding: 7px 2px;
+  background: #ffffff;
 }
-.official-signoff .signoff-date {
+.official-signoff-table tr.main-to-row td {
+  height: 54px;
+  vertical-align: top;
+}
+.official-signoff-table tr:last-child td {
+  border-bottom: 0;
+}
+.signoff-date {
   text-align: right;
-  margin-top: 16px;
+  margin-top: 14px;
+  font-family: SimSun, "宋体", serif;
+  font-size: 14px;
+  color: #000000;
 }
 .official-running-footer {
   margin-top: 24px;
@@ -466,6 +488,42 @@
 .hw-blue { color: #0070c0 !important; }
 .hw-muted { color: #595959 !important; }
 .hw-white { background: #ffffff !important; }
+.hw-sky { background: #ddebf7 !important; }
+.hw-pink { background: #fce4e4 !important; }
+.hw-gray-past { background: #e7e6e6 !important; color: #1f1f1f !important; }
+.hw-gray-prev { background: #f2f2f2 !important; color: #1f1f1f !important; }
+.hw-gray-total { background: #d9d9d9 !important; color: #1f1f1f !important; }
+.hw-lead-red { margin: -6px 0 8px; font-size: 11px; font-weight: 700; color: #c00000; line-height: 1.3; }
+.hw-line-blue { margin: 0; font-size: 11px; font-weight: 700; color: #0070c0; line-height: 1.38; }
+.hw-line-red { margin: 0; font-size: 11px; font-weight: 700; color: #c00000; line-height: 1.38; }
+
+/* Slide 2 Small-Multiples Mini Charts (2x4 grid) */
+.hw-mini-grid {
+  flex: 1;
+  min-height: 0;
+  margin-top: 8px;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.hw-mini-grid.cols-1 { grid-template-columns: 1fr; }
+.hw-mini-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.hw-mini-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.hw-mini-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.hw-mini-card {
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  padding: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+}
+.hw-mini-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
 
 /* Chart Box (single thin light-gray frame) */
 .hw-chart-box {
@@ -521,8 +579,8 @@
 }
 .hw-table th,
 .hw-table td {
-  border: 1px solid #bfbfbf;
-  padding: 4px 3px;
+  border: 1px solid #595959;
+  padding: 3.5px 2.5px;
   text-align: center;
   vertical-align: middle;
   color: #1f1f1f;

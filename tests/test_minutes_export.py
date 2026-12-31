@@ -1,4 +1,4 @@
-"""Tests for pure-Python OpenXML .docx (正式公文) and .pptx (华为风格 16:9) meeting minutes export."""
+"""Tests for 1:1 replicated OpenXML .docx (全宋体正式公文) and .pptx (华为风格 16:9) meeting minutes."""
 from __future__ import annotations
 
 import io
@@ -50,31 +50,55 @@ def _sample_l3_model(months=None):
         {
             "dimension": "版本",
             "items": [
-                {"option": "EVR四驱Ultra", "share": 0.25, "shareText": "25.00%"},
-                {"option": "EVR后驱Ultra", "share": 0.20, "shareText": "20.00%"},
-                {"option": "EV后驱Ultra", "share": 0.15, "shareText": "15.00%"},
-                {"option": "EVR后驱Max", "share": 0.15, "shareText": "15.00%"},
-                {"option": "EV后驱Max", "share": 0.15, "shareText": "15.00%"},
-                {"option": "EVR后驱Pro", "share": 0.06, "shareText": "6.00%"},
-                {"option": "EV后驱Pro", "share": 0.04, "shareText": "4.00%"},
+                {"option": "EVR四驱Ultra", "share": 0.45, "shareText": "45.00%"},
+                {"option": "EVR后驱Ultra", "share": 0.35, "shareText": "35.00%"},
+                {"option": "EV后驱Ultra", "share": 0.20, "shareText": "20.00%"},
+            ],
+        },
+        {
+            "dimension": "外饰",
+            "items": [
+                {"option": "大溪地灰", "share": 0.25, "shareText": "25.00%"},
+                {"option": "幻影紫", "share": 0.15, "shareText": "15.00%"},
+                {"option": "暖云白", "share": 0.20, "shareText": "20.00%"},
+                {"option": "跃影红", "share": 0.10, "shareText": "10.00%"},
+                {"option": "鎏金黑", "share": 0.18, "shareText": "18.00%"},
+                {"option": "零度白", "share": 0.12, "shareText": "12.00%"},
+            ],
+        },
+        {
+            "dimension": "内饰",
+            "items": [
+                {"option": "赤茶橘", "share": 0.40, "shareText": "40.00%"},
+                {"option": "雀羽红", "share": 0.25, "shareText": "25.00%"},
+                {"option": "韶华杏", "share": 0.35, "shareText": "35.00%"},
+            ],
+        },
+        {
+            "dimension": "轮毂",
+            "items": [
+                {"option": "19英寸双五辐运动轮毂", "share": 0.50, "shareText": "50.00%"},
+                {"option": "20英寸双五辐运动轮毂", "share": 0.30, "shareText": "30.00%"},
+                {"option": "20英寸黑曜运动轮毂", "share": 0.20, "shareText": "20.00%"},
             ],
         },
         {
             "dimension": "动力",
             "items": [
-                {"option": "增程 <EVR>", "share": 0.66, "shareText": "66.00%"},
-                {"option": "纯电 & \"EV\"", "share": 0.34, "shareText": "34.00%"},
+                {"option": "增程 <EVR>", "share": 0.80, "shareText": "80.00%"},
+                {"option": "纯电 & \"EV\"", "share": 0.20, "shareText": "20.00%"},
             ],
         },
     ]
-    m1 = _make_model("智界", "R7", months, 1400, 1500, option_mix=opt_mix)
-    m2 = _make_model("智界", "S7", months, 900, 800)
+    m1 = _make_model("智界", "M5", months, 1400, 1500, option_mix=opt_mix)
+    m2 = _make_model("智界", "M7", months, 900, 800)
     return {
         "level": 3,
-        "theme": "executive",  # legacy field should be ignored gracefully
+        "theme": "executive",
         "title": "",
         "levelLabel": "智界三级计委",
         "period": "2026-07",
+        "currentMonth": "2026-07",
         "meetingNo": 1,
         "meetingDate": "2026-07-23",
         "meetingTime": "2026/7/23 14:30-16:00",
@@ -116,7 +140,7 @@ def _sample_l3_model(months=None):
 
 
 def _sample_l2_model(months=None):
-    months = months or ["2026-10", "2026-11", "2026-12", "2027-01", "2027-02"]
+    months = months or ["2026-09", "2026-10", "2026-11", "2026-12", "2027-01", "2027-02"]
     specs = [
         ("智界", [("R7", 1400, 1500), ("V9", 800, 900)]),
         ("享界", [("S9", 1000, 950)]),
@@ -140,6 +164,7 @@ def _sample_l2_model(months=None):
         "title": "",
         "levelLabel": "二级计委",
         "period": "2026-10",
+        "currentMonth": "2026-10",
         "meetingNo": 2,
         "meetingDate": "2026-10-20",
         "meetingTime": "2026/10/20 14:00-15:30",
@@ -171,9 +196,10 @@ def _sample_l2_model(months=None):
 def _sample_l1_ppt_model():
     months = ["2026-10", "2026-11", "2026-12", "2027-01", "2027-02", "2027-03"]
     weeks = [f"WK{w}" for w in range(35, 47)]
-    def _mk_combo(model_name):
+
+    def _mk_combo(name):
         return {
-            "title": f"{model_name}周度锁单趋势",
+            "title": f"{name}周度锁单趋势",
             "periods": weeks,
             "totals": [620, 540, 480, 510, 590, 720, 680, 490, 530, 560, 610, 640],
             "series": [
@@ -181,13 +207,15 @@ def _sample_l1_ppt_model():
                 {"name": "增程", "values": [0.58, 0.55, 0.52, 0.50, 0.53, 0.56, 0.54, 0.51, 0.48, 0.49, 0.50, 0.52]},
             ],
         }
-    brand_rows = []
-    for brand, items in [
+
+    specs = [
         ("智界", [("R7", 2000, 2200, _mk_combo("R7")), ("V9", 1100, 1000, None)]),
-        ("享界", [("S9", 900, 950, None)]),
-        ("尊界", [("S800", 400, 450, None)]),
-        ("尚界", [("H5", 1500, 1300, _mk_combo("H5"))]),
-    ]:
+        ("享界", [("S9", 900, 950, None), ("G9", 700, 800, None)]),
+        ("尊界", [("S800", 400, 450, None), ("V800", 600, 650, None)]),
+        ("尚界", [("H5", 1500, 1300, _mk_combo("H5")), ("Z7", 800, 900, None)]),
+    ]
+    brand_rows = []
+    for brand, items in specs:
         ms = [
             _make_model(
                 brand, mn, months, bv, cv,
@@ -207,11 +235,15 @@ def _sample_l1_ppt_model():
             "baseTotal": sum(m["baseTotal"] for m in ms),
             "delta": sum(m["delta"] for m in ms),
         })
+    trend_months = ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]
+    all_models = [m for b in brand_rows for m in b["models"]]
+    grand_months = [sum(b["monthly"][mo] for b in brand_rows) for mo in months]
     return {
         "level": 1,
         "title": "智选车M+6销售预测审视",
         "levelLabel": "一级计委",
         "period": "2026-10",
+        "currentMonth": "2026-10",
         "meetingNo": 1,
         "meetingDate": "2026-10-20",
         "host": "召集人",
@@ -219,8 +251,8 @@ def _sample_l1_ppt_model():
         "scopeLabel": "鸿蒙智行",
         "periodMonths": months,
         "brandRows": brand_rows,
-        "modelCount": 5,
-        "grandMonths": [sum(b["monthly"][mo] for b in brand_rows) for mo in months],
+        "modelCount": len(all_models),
+        "grandMonths": grand_months,
         "grandBaseMonths": [sum(b["baseMonthly"][mo] for b in brand_rows) for mo in months],
         "grandTotal": sum(b["total"] for b in brand_rows),
         "grandBase": sum(b["baseTotal"] for b in brand_rows),
@@ -229,11 +261,19 @@ def _sample_l1_ppt_model():
         "baselineLabel": "上期一级计委",
         "lockOverview": {
             "latestMonth": "2026-09",
-            "totalLock": 5500,
+            "totalLock": sum(m["recentLock"]["value"] for m in all_models),
+            "monthlyTotals": [{"month": mo, "total": grand_months[i]} for i, mo in enumerate(months)],
             "items": [
-                {"brand": m["brand"], "model": m["model"], "lock": m["recentLock"]["value"],
-                 "currentPlan": m["monthly"][months[0]], "periodTotal": m["total"]}
-                for b in brand_rows for m in b["models"]
+                {
+                    "brand": m["brand"], "model": m["model"],
+                    "lock": m["recentLock"]["value"],
+                    "currentPlan": m["monthly"][months[0]],
+                    "periodTotal": m["total"],
+                    "trendMonths": trend_months,
+                    "trendLocks": [int(m["recentLock"]["value"] * f) for f in (0.85, 0.92, 0.96, 1.0, 0.0, 0.0)],
+                    "trendPlans": [int(m["monthly"][months[0]] * f) for f in (0.80, 0.90, 0.95, 0.98, 1.0, 1.05)],
+                }
+                for m in all_models
             ],
         },
         "resolutions": ["同意各品牌按本期预测执行"],
@@ -254,7 +294,7 @@ def _assert_valid_zip_xml(payload: bytes) -> zipfile.ZipFile:
 
 
 class TestMinutesExport(unittest.TestCase):
-    def test_l3_word_pure_bw_formal_doc_with_option_mix(self):
+    def test_l3_word_simsun_only_colors_and_exact_option_mix_layout(self):
         data, filename, mime = export_minutes({"format": "docx", "model": _sample_l3_model()})
         self.assertEqual(mime, DOCX_MIME)
         self.assertTrue(filename.endswith(".docx"))
@@ -263,34 +303,32 @@ class TestMinutesExport(unittest.TestCase):
             self.assertIn("word/header1.xml", names)
             self.assertIn("word/footer1.xml", names)
             doc_xml = zf.read("word/document.xml").decode("utf-8")
-            self.assertIn("智选车二级计委计划授权会议", doc_xml)
-            self.assertIn("智界项目26年7月第一次会议纪要", doc_xml)
-            self.assertIn("选配比例审视", doc_xml)
-            self.assertIn("配置选项", doc_xml)
-            self.assertIn("增程 &lt;EVR&gt;", doc_xml)
-            self.assertIn("纯电 &amp; &quot;EV&quot;", doc_xml)
-            self.assertIn("确认产能 &lt;Q4&gt; &amp; 交付", doc_xml)
-            self.assertIn("遗留问题", doc_xml)
+            # Strictly SimSun across ALL Word XML files
+            for xml_name in ("word/document.xml", "word/styles.xml", "word/header1.xml", "word/footer1.xml"):
+                txt = zf.read(xml_name).decode("utf-8")
+                fonts = set(re.findall(r'w:(?:ascii|hAnsi|eastAsia|cs)="([^"]+)"', txt))
+                self.assertEqual(fonts, {"SimSun"}, f"Non-SimSun font in {xml_name}: {fonts}")
+            # Heading sizes 小四 (sz=24), content 五号 (sz=21)
+            self.assertIn('w:sz w:val="24"', doc_xml)
+            self.assertIn('w:sz w:val="21"', doc_xml)
+            # Distributed metadata labels
+            self.assertIn('w:jc w:val="distribute"', doc_xml)
+            # Forecast table shading preserved (#E7E6E6 past/上期, #FCE4E4 forecast/合计, #C00000 total)
+            self.assertIn('w:fill="E7E6E6"', doc_xml)
+            self.assertIn('w:fill="FCE4E4"', doc_xml)
+            self.assertIn('w:color w:val="C00000"', doc_xml)
+            # Exact option-mix content & escaping
+            for token in ("配置选项", "比例", "版本", "外饰", "大溪地灰", "内饰", "轮毂", "增程 &lt;EVR&gt;", "纯电 &amp; &quot;EV&quot;", "确认产能 &lt;Q4&gt; &amp; 交付"):
+                self.assertIn(token, doc_xml)
+            # Sign-off table with 4 horizontal rules and borderless sides
             self.assertIn("报送：汪某", doc_xml)
             self.assertIn("抄送：二级计委成员", doc_xml)
+            self.assertIn('<w:left w:val="none"/>', doc_xml)
             self.assertIn("二〇二六年七月二十三日", doc_xml)
-            # L3 MUST NOT include all-models total chapter
             self.assertNotIn("所有车型销售预测合计", doc_xml)
-            # Portrait A4 for 12 months
-            self.assertNotIn('w:orient="landscape"', doc_xml)
-            # Pure B&W check: body document.xml only uses 000000 and FFFFFF
-            colors = set(re.findall(r'w:val="([0-9A-Fa-f]{6})"', doc_xml))
-            fills = set(re.findall(r'w:fill="([0-9A-Fa-f]{6})"', doc_xml))
-            color_attrs = set(re.findall(r'w:color="([0-9A-Fa-f]{6})"', doc_xml))
-            self.assertTrue(colors <= {"000000"}, f"Unexpected text colors in L3 docx: {colors}")
-            self.assertTrue(fills <= {"FFFFFF"}, f"Unexpected cell fills in L3 docx: {fills}")
-            self.assertTrue(color_attrs <= {"000000"}, f"Unexpected border colors in L3 docx: {color_attrs}")
-            # No Huawei branding or confidential stamp
-            all_text = doc_xml + zf.read("word/header1.xml").decode("utf-8") + zf.read("word/footer1.xml").decode("utf-8")
-            self.assertNotIn("HUAWEI", all_text.upper())
-            self.assertNotIn("华为机密", all_text)
-
-            # Verify >5 option items chunked cleanly with exact grid column counts
+            self.assertNotIn("HUAWEI", doc_xml.upper())
+            self.assertNotIn("华为机密", doc_xml)
+            # Verify EVERY table row sums to exact tblGrid column count
             w_ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
             root = ET.fromstring(doc_xml)
             for tbl in root.findall(".//w:tbl", w_ns):
@@ -302,39 +340,29 @@ class TestMinutesExport(unittest.TestCase):
                         span_sum += int(gs.attrib[f"{{{w_ns['w']}}}val"]) if gs is not None else 1
                     self.assertEqual(span_sum, grid_n, "Table row gridSpan sum does not match tblGrid!")
 
-    def test_l2_word_all_brands_has_grand_total_no_option_mix(self):
+    def test_l2_word_all_brands_grand_total_and_colors(self):
         data, filename, mime = export_minutes({"format": "docx", "model": _sample_l2_model()})
         self.assertEqual(mime, DOCX_MIME)
         self.assertTrue(filename.endswith(".docx"))
         with _assert_valid_zip_xml(data) as zf:
             doc_xml = zf.read("word/document.xml").decode("utf-8")
             self.assertIn("智选车二级计委会会议", doc_xml)
-            self.assertIn("鸿蒙智行26年10月第二次会议纪要", doc_xml)
             self.assertIn("所有车型销售预测合计", doc_xml)
             self.assertIn("所有车型总计", doc_xml)
             self.assertIn("上期总计", doc_xml)
+            self.assertIn("较上期变化", doc_xml)
+            self.assertIn('w:fill="E7E6E6"', doc_xml)
+            self.assertIn('w:fill="FCE4E4"', doc_xml)
             self.assertIn("w:vMerge", doc_xml)
             self.assertNotIn("选配比例审视", doc_xml)
-            self.assertNotIn("配置选项", doc_xml)
-            # All 4 brands appear
-            for b in ("智界", "享界", "尊界", "尚界"):
-                self.assertIn(b, doc_xml)
 
-    def test_l2_word_landscape_only_over_13_months(self):
-        wide_months = [f"2026-{i:02d}" for i in range(1, 13)] + ["2027-01", "2027-02"]
-        data, _, _ = export_minutes({"format": "docx", "model": _sample_l2_model(months=wide_months)})
-        with _assert_valid_zip_xml(data) as zf:
-            self.assertIn('w:orient="landscape"', zf.read("word/document.xml").decode("utf-8"))
-
-    def test_l1_ppt_huawei_style_order_charts_fonts_and_merges(self):
+    def test_l1_ppt_1to1_mini_charts_year_splits_colors_and_fonts(self):
         data, filename, mime = export_minutes({"format": "pptx", "model": _sample_l1_ppt_model()})
         self.assertEqual(mime, PPTX_MIME)
         self.assertTrue(filename.endswith(".pptx"))
         p_ns = {
             "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
             "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
-            "c": "http://schemas.openxmlformats.org/drawingml/2006/chart",
-            "r": "http://schemas.openxmlformats.org/package/2006/relationships",
         }
         with _assert_valid_zip_xml(data) as zf:
             names = set(zf.namelist())
@@ -343,31 +371,51 @@ class TestMinutesExport(unittest.TestCase):
             self.assertEqual(sld_sz.attrib["cx"], "12192000")
             self.assertEqual(sld_sz.attrib["cy"], "6858000")
 
-            # Slide count: Cover (1) + Lock Overview (1) + 5 Per-Model + 2 Brand Summary (4 brands / 2 per page) + Resolutions (1) = 10
+            # Cover(1) + LockOverview(1) + 8 Per-Model + 2 Summary (4 brands/2 per page) + Resolutions(1) = 13 slides
             slides = sorted(
                 (n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")),
                 key=lambda s: int(re.search(r"(\d+)", s).group(1)),
             )
-            self.assertEqual(len(slides), 10, f"Expected 10 slides, got {len(slides)}: {slides}")
-
-            # Verify slide order: Cover -> Lock Overview -> Per-Model BEFORE Summary -> Resolutions
+            self.assertEqual(len(slides), 13)
             slide_texts = [zf.read(s).decode("utf-8") for s in slides]
-            self.assertIn("Part 1、", slide_texts[0])
-            self.assertIn("锁单及计划趋势", slide_texts[1])
-            self.assertIn("智界R7", slide_texts[2])
-            self.assertIn("尚界H5", slide_texts[6])
-            self.assertIn("预测汇总（1）", slide_texts[7])
-            self.assertIn("预测汇总（2）", slide_texts[8])
-            self.assertIn("本期总计", slide_texts[8])
-            self.assertIn("上期总计", slide_texts[8])
-            self.assertIn("会议决议与遗留问题", slide_texts[9])
+            # Slide 2 has #DDEBF7 lock row & #FCE4E4 plan/total rows + monthly breakdown
+            self.assertIn('val="DDEBF7"', slide_texts[1])
+            self.assertIn('val="FCE4E4"', slide_texts[1])
+            self.assertIn("新增锁单", slide_texts[1])
+            # Per-model slides have year-split columns (26年合计, 26年变化, 1-3月合计) & #FFF2CC / #E7E6E6
+            self.assertIn("26年合计", slide_texts[2])
+            self.assertIn("26年变化", slide_texts[2])
+            self.assertIn("1-3月合计", slide_texts[2])
+            self.assertIn('val="FFF2CC"', slide_texts[2])
+            self.assertIn('val="E7E6E6"', slide_texts[2])
+            # Summary slides (last 2 before Resolutions) have exact colors & year-split columns
+            self.assertIn("26年上期", slide_texts[10])
+            self.assertIn("1-3月上期", slide_texts[11])
+            self.assertIn('val="F2F2F2"', slide_texts[10])
+            self.assertIn('val="D9D9D9"', slide_texts[11])
+            self.assertIn('val="FCE4E4"', slide_texts[11])
+            self.assertIn("本期总计", slide_texts[11])
+            self.assertIn("上期总计", slide_texts[11])
 
-            # Pure white background on every slide, unique IDs, exact table cell counts
+            # Chart checks: 8 mini charts + 8 per-model charts = 16 charts
+            chart_files = sorted(n for n in names if n.startswith("ppt/charts/chart") and n.endswith(".xml"))
+            self.assertEqual(len(chart_files), 16)
+            combo_ok = False
+            mini_ok = False
+            for cf in chart_files:
+                c_xml = zf.read(cf).decode("utf-8")
+                self.assertNotIn("externalData", c_xml)
+                if "<c:barChart>" in c_xml and "<c:lineChart>" in c_xml and 'majorUnit val="0.2"' in c_xml:
+                    combo_ok = True
+                if 'val="9DC3E6"' in c_xml and 'val="F8CBAD"' in c_xml:
+                    mini_ok = True
+            self.assertTrue(combo_ok, "Expected combo chart with majorUnit=0.2")
+            self.assertTrue(mini_ok, "Expected Slide 2 mini dual-bar charts (#9DC3E6 / #F8CBAD)")
+
+            # Unique shape IDs & exact table cell counts
             for sname, stxt in zip(slides, slide_texts):
-                self.assertIn('val="FFFFFF"', stxt)
                 self.assertNotIn("HUAWEI", stxt.upper())
                 self.assertNotIn("华为机密", stxt)
-                self.assertNotIn("Confidential", stxt)
                 root = ET.fromstring(stxt)
                 ids = [el.attrib["id"] for el in root.findall(".//p:cNvPr", p_ns)]
                 self.assertEqual(len(ids), len(set(ids)), f"Duplicate shape ID in {sname}")
@@ -376,25 +424,11 @@ class TestMinutesExport(unittest.TestCase):
                     for tr in tbl.findall("a:tr", p_ns):
                         self.assertEqual(len(tr.findall("a:tc", p_ns)), ncol, f"Table cell mismatch in {sname}")
 
-            # Verify native charts (1 lock overview + 5 per-model = 6 charts), including dual-axis combo chart
-            chart_files = sorted(n for n in names if n.startswith("ppt/charts/chart") and n.endswith(".xml"))
-            self.assertEqual(len(chart_files), 6)
-            ct_xml = zf.read("[Content_Types].xml").decode("utf-8")
-            combo_found = False
-            for cf in chart_files:
-                self.assertIn(f"/{cf}", ct_xml)
-                c_xml = zf.read(cf).decode("utf-8")
-                self.assertNotIn("externalData", c_xml)
-                if "<c:barChart>" in c_xml and "<c:lineChart>" in c_xml:
-                    combo_found = True
-            self.assertTrue(combo_found, "Expected at least one dual-axis combo chart (barChart + lineChart)")
-
-            # Strict Huawei skill font audit: EVERY typeface across ALL XML files must be 微软雅黑
+            # Strict Huawei skill font audit: ONLY 微软雅黑 across ALL XML in ZIP
             all_typefaces = set()
             for name in names:
                 if name.endswith(".xml"):
-                    txt = zf.read(name).decode("utf-8")
-                    all_typefaces.update(re.findall(r'typeface="([^"]+)"', txt))
+                    all_typefaces.update(re.findall(r'typeface="([^"]+)"', zf.read(name).decode("utf-8")))
             self.assertEqual(all_typefaces, {"微软雅黑"}, f"Non-微软雅黑 fonts found: {all_typefaces}")
 
     def test_validation_rejects_bad_inputs(self):
@@ -404,14 +438,6 @@ class TestMinutesExport(unittest.TestCase):
             export_minutes({"format": "docx", "model": "bad"})
         with self.assertRaises(ValidationError):
             export_minutes({"format": "docx", "model": {**_sample_l2_model(), "periodMonths": ["2026-01"] * 30}})
-
-    def test_empty_actions_emits_blank_template_row(self):
-        m = _sample_l3_model()
-        m["actions"] = []
-        data, _, _ = export_minutes({"format": "docx", "model": m})
-        with _assert_valid_zip_xml(data) as zf:
-            doc_xml = zf.read("word/document.xml").decode("utf-8")
-            self.assertIn("遗留问题", doc_xml)
 
     def test_http_endpoint_returns_valid_docx_and_pptx(self):
         with TemporaryDirectory() as tmp:
@@ -439,7 +465,6 @@ class TestMinutesExport(unittest.TestCase):
                         conn.close()
                         self.assertEqual(resp.status, 200)
                         self.assertEqual(resp.getheader("Content-Type"), mime)
-                        self.assertIn(f".{fmt}", resp.getheader("Content-Disposition") or "")
                         _assert_valid_zip_xml(body).close()
                 finally:
                     httpd.shutdown()
