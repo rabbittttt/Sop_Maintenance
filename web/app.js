@@ -271,7 +271,7 @@ function syncCommitteeModelBrandLock(root,draft){
   for(const input of inputs)input.disabled=!!lockedBrand&&input.dataset.committeeBrand!==lockedBrand;
 }
 let bulkExpansion = {versions:null,generations:null}, rowExpansion = new Map();
-let selected = null, snapshotList = [], currentSnapshot = null;
+let selected = null, trendFocusOverride = null, snapshotList = [], currentSnapshot = null;
 const expansionActions = {'expand-versions':'versions','expand-generations':'generations'};
 let planIndex = new Map(), salesIndex = new Map();
 let modelReceipts = new Map(), versionReceipts = new Map();
@@ -1289,14 +1289,29 @@ function planMetricRow(ps,label,level,id,visibleMonths,field,{isOpen=false,showN
   if(one){
     labelContent=`<button class="row-link" data-detail="${esc(p.id)}">${esc(label)}</button>${p.read_only?'<small>自动汇总 · 只读</small>':p.active===false?'<small>已停用</small>':''}${p.name_conflict?'<small class="catalog-alert">同名待区分</small>':''}`;
   } else if(showName && level==='model'){
+    const isParentSelected = !ps[0].parent_generation && model===ps[0].model && (!brand||brand===ps[0].brand);
+    const parentProduct = ps[0].parent_generation ? state.products.find(item=>item.summary_generation===ps[0].parent_generation) : null;
+    const targetBrand = parentProduct ? parentProduct.brand : ps[0].brand;
+    const targetModel = parentProduct ? parentProduct.model : ps[0].model;
+    const memberAttr = ps[0].parent_generation
+      ? ` data-select-generation="${esc(ps[0].generation || (ps[0].brand + ' ' + ps[0].model))}" data-select-member-label="${esc(ps[0].model)}"`
+      : '';
+    const isMemberSelected = Boolean(ps[0].parent_generation && trendFocusOverride?.generation === (ps[0].generation || (ps[0].brand + ' ' + ps[0].model)));
     labelContent=`<span class="model-name"><span>${esc(label)}</span></span>`;
     const kind=planChildKind(ps);
     const hasDetails=kind==='generations'
       ? childProducts(ps).some(child=>!rowHidden('model',modelGroupKey(child)))
       : ps.some(product=>!isModelPlan(product)&&!productHidden(product));
-    if(hasDetails){
-      const action=gridDraft?` title="${isOpen?'收起':'展开'}${kind==='generations'?'单代际':'版本'}"${gridLocked()?' disabled':''}`:'';
-      labelContent=`<button type="button" class="model-name row-toggle" data-expand="${esc(id)}" aria-expanded="${isOpen}"${action}><span>${esc(label)}</span></button>`;
+    if(gridDraft){
+      if(hasDetails){
+        const action=` title="${isOpen?'收起':'展开'}${kind==='generations'?'单代际':'版本'}"${gridLocked()?' disabled':''}`;
+        labelContent=`<button type="button" class="model-name row-toggle" data-expand="${esc(id)}" aria-expanded="${isOpen}"${action}><span>${esc(label)}</span></button>`;
+      }
+    }else{
+      const caret=hasDetails
+        ? `<button type="button" class="row-caret" data-expand="${esc(id)}" aria-expanded="${isOpen}" aria-label="${isOpen?'收起':'展开'}${esc(label)}明细" title="${isOpen?'收起':'展开'}明细"></button>`
+        : '<span class="row-caret-spacer" aria-hidden="true"></span>';
+      labelContent=`<span class="model-name-wrap">${caret}<button type="button" class="model-name-link${isParentSelected||isMemberSelected?' is-selected':''}" data-select-brand="${esc(targetBrand)}" data-select-model="${esc(targetModel)}"${memberAttr} title="查看 ${esc(ps[0].brand+' '+ps[0].model)} 大定/锁单趋势与库存">${esc(label)}</button></span>`;
     }
   }
   const modelComplete=level==='model'&&planCatalogGroups.get(id)?.every(pid=>ps.some(item=>item.id===pid));
@@ -1543,7 +1558,7 @@ function renderPlanning() {
   if (options) options.innerHTML = `${viewControls()}<div class="display-toggles"><div class="view-matrix"><span class="plan-toggle-group" role="group" aria-label="品牌显示"><strong>品牌显示</strong>${displayToggles.join('')}</span><span class="plan-toggle-group" role="group" aria-label="明细层级"><strong>明细层级</strong>${expansionButtons.join('')}</span></div>${metricToggles}</div>`;
   $('#app').innerHTML=`${pageHeading('planning')}
     ${state.weekly_maintenance?weeklyNotice(state.weekly_maintenance):''}${gridToolbar()}${generationWarnings()}<section class="card plan-card annual-sheet${gridDraft?' grid-editing':''}${rolling?' rolling-sheet':''}" aria-label="${rolling?'M+6':planYear+'年'}SOP计划表"><div class="table-scroll" tabindex="0" aria-label="${showLocks||brandDisplay.locks||versionDisplay.locks?'锁单和':''}SOP计划表，可横向滚动"><table class="plan-table" style="--plan-month-count:${visible.length}"><thead><tr><th scope="col" class="sticky-name">品牌 / 车型 / 版本</th><th scope="col" class="sticky-metric">指标</th>${planMonthHeaders(visible,rolling,planYear,ps)}</tr></thead><tbody>${ps.length||gridDraft?rows:`<tr><td colspan="${visible.length+3}" class="empty-state">没有符合筛选条件的版本</td></tr>`}</tbody></table></div></section>`;
-  if(model&&ps.length&&typeof mountOrderTrend==='function')mountOrderTrend(ps);
+  if(model&&ps.length&&typeof mountOrderTrend==='function')mountOrderTrend(ps,trendFocusOverride);
   if(gridDraft)updateGridTotals();
   if(gridDraft){$$('#page-tools select,.saved-view-strip input,.saved-view-strip select,.saved-view-strip button,[data-action=toggle-wenjie],[data-action=toggle-shangjie],[data-action=export-plan]').forEach(el=>el.disabled=true);if(gridLocked())$$('[data-expand]').forEach(el=>el.disabled=true);}
 }
@@ -2332,6 +2347,16 @@ document.addEventListener('click',async e=>{
     if(el.dataset.optionFold){const scroll=$('.option-sheet .table-scroll'),left=scroll?.scrollLeft||0,top=scroll?.scrollTop||0,id=el.dataset.optionFold;if(optionCollapsed.has(id))optionCollapsed.delete(id);else optionCollapsed.add(id);optionPageRender();const next=$('.option-sheet .table-scroll');if(next){next.scrollLeft=left;next.scrollTop=top;}$(`[data-option-fold="${CSS.escape(id)}"]`)?.focus({preventScroll:true});return;}
     if(el.dataset.optionExpand){const scroll=$('.option-sheet .table-scroll'),left=scroll?.scrollLeft||0,top=scroll?.scrollTop||0,id=el.dataset.optionExpand;if(optionExpanded.has(id))optionExpanded.delete(id);else optionExpanded.add(id);optionPageRender();const next=$('.option-sheet .table-scroll');if(next){next.scrollLeft=left;next.scrollTop=top;}$(`[data-option-expand="${CSS.escape(id)}"]`)?.focus({preventScroll:true});return;}
     if(el.dataset.expand){if(!gridLocked())toggleModel(el.dataset.expand);return;}
+    if(el.dataset.selectModel){
+      if(gridDraft)return;
+      const focus=el.dataset.selectGeneration
+        ? {brand:el.dataset.selectBrand||'',model:el.dataset.selectModel,generation:el.dataset.selectGeneration,label:el.dataset.selectMemberLabel||el.dataset.selectModel}
+        : null;
+      trendFocusOverride=focus;
+      await applyScopeChoice({brand:el.dataset.selectBrand||'',model:el.dataset.selectModel,keepTrendFocus:true});
+      $('.model-reports')?.scrollIntoView({behavior:'smooth',block:'nearest'});
+      return;
+    }
     if (el.hasAttribute('popovertarget')) return;
     const canChangeDisplay=Object.hasOwn(expansionActions,el.dataset.action);
     if(gridDraft&&!canChangeDisplay&&!(el.closest('#edit-dialog')&&!el.dataset.action)&&!['grid-save','grid-cancel','plan-template','import-plan','close-dialog','meeting-minutes'].includes(el.dataset.action)){toast('请先保存或取消表内修改，再进行其他操作',true);return;}

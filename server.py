@@ -461,6 +461,12 @@ def make_handler(store, web_root, port, *, snapshot_backup=None, plan_export=Non
                         sheets = store._read_source_sales().get("option_mix_sheets") or {}
                         today = store.clock().date()
                     self._json(trend_periods(sheets, query.get("generation"), today))
+                elif path == "/api/order-trend":
+                    from sop.order_trend import read_order_trend
+                    members_raw = query.get("members", "")
+                    members = [m for m in members_raw.split(",") if m.strip()][:20]
+                    src_dir = source_directory(getattr(source_refresh, "root", ROOT))
+                    self._json(read_order_trend(src_dir, query.get("generation", ""), members))
                 elif path == "/api/option-mix":
                     with store.lock:
                         published_sheets = store._read_source_sales().get("option_mix_sheets")

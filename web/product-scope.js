@@ -28,10 +28,6 @@ function scopeChoices(available, term) {
       if (matches(product.brand, product.model))
         options.push({label, brand:product.brand, model:product.model});
     }
-    if (page !== 'planning' || isModelPlan(product)) continue;
-    const versionLabel = label + ' · ' + product.version;
-    if (matches(product.brand, product.model, product.version))
-      options.push({label:versionLabel, brand:product.brand, model:product.model, version:product.version, id:product.id});
   }
   return term.trim() ? options : [{label:'全部车型',brand,model:''}, ...options];
 }
@@ -50,6 +46,7 @@ function applyScopeChoice(choice) {
   query = page === 'planning' ? choice.version || '' : '';
   optionSearch = '';
   selected = null;
+  if (!choice.keepTrendFocus && typeof trendFocusOverride !== 'undefined') trendFocusOverride = null;
   return renderPage();
 }
 
@@ -143,7 +140,7 @@ function mountProductScope(host) {
       e.preventDefault();
       const text = scopeText(input.value);
       const exact = choices.filter(c => c.model && [
-        [c.brand, c.model, c.version], [c.model, c.version]
+        [c.brand, c.model], [c.model]
       ].some(parts => scopeText(parts.filter(Boolean).join(' ')) === text));
       const choice = index >= 0 ? choices[index] : exact.length === 1 ? exact[0] : choices.length === 1 ? choices[0] : null;
       if (choice) choose(choice); else if (page !== 'matching') close();
@@ -174,7 +171,7 @@ function mountProductScope(host) {
     if (brandMarkup !== html) { brandSelect.innerHTML = html; brandMarkup = html; }
     brandSelect.value = brand;
     input.placeholder = '全部车型';
-    input.title = page === 'option-split' ? '全部车型 · 可输入车型或年款' : '全部车型 · 可输入车型或版本';
+    input.title = '全部车型 · 可输入车型或年款';
     const disabled = Boolean(gridDraft || generationSwitchPending || generationViewError);
     for (const control of [brandSelect,input,open,clear]) control.disabled = disabled;
     if (disabled) close();
