@@ -115,7 +115,9 @@ def live_baseline(service, records, current, *, reporting_month=None, forecast_h
     if forecast_history:
         earlier.update(row[0] for row in service.db.execute("""
             SELECT month FROM plans WHERE month < ? AND (sop IS NOT NULL OR forecast IS NOT NULL)
-            UNION SELECT month FROM demand_plans WHERE month < ? AND quantity IS NOT NULL""", (current, current)))
+            UNION SELECT month FROM demand_plans WHERE month < ? AND quantity IS NOT NULL
+            UNION SELECT DISTINCT month FROM valid_committee_amounts WHERE month < ? AND sop IS NOT NULL""",
+            (current, current, current)))
         for data in (sales, sales.get("generation_members", {})):
             for field in ("sales", "model_sales"):
                 earlier.update(r["month"] for r in data.get(field, []) if r.get("metric") == "locked_orders"

@@ -417,6 +417,8 @@ def reconcile(records, labels=METRICS, formulas=FORMULAS, *, frozen_forecasts=No
             group["time_slices"] = versions
         if any(row.get("corrected_plan") for row in baseline):
             group["restored_plan"] = True
+        if any(row.get("committee_plan") for row in baseline):
+            group["restored_plan_source"] = "committee"
         if any(r.get("unknown_cutoff") for r in metrics.get("locked_orders", [])):
             group["unknown_lock_cutoff"] = True
         if alert_inputs:

@@ -5,6 +5,7 @@ from functools import lru_cache
 from hashlib import sha256
 import json
 
+from .committee import _model_key
 from .plan_scope import generation_model_groups, is_model_plan, plan_total
 from .reconcile_committee import _frozen_values
 from .source_rules import (_declared_generations, normalize_generation,
@@ -69,6 +70,7 @@ def _targets(sales, month, plans, *, include_inactive=False):
             "id": target_id, "brand": brand, "model": model,
             "label": f"{brand} {model}".strip() + (" · 汇总" if summary else ""),
             "level": "summary" if summary else "model", "product_ids": [p["id"] for p in contributors],
+            "committee_model_key": _model_key(group[0]),
             "order_subject": any(p.get("subject_id") for p in group),
             "summary_generation": normalize_generation(summary["summary_generation"]) if summary else None,
             "member_generations": sorted({normalize_generation(g) for g in summary["member_generations"]}) if summary else None,

@@ -7,6 +7,7 @@ from .brand import brand_order_key
 from .lock_progress_history import evaluate_history
 from .lock_progress_plans import current_plans, current_scope, historical_plans
 from .lock_progress_source import load_daily_locks, lock_window
+from .reconcile_committee import latest_committee_plans
 from .store import ValidationError, stamp
 
 
@@ -267,6 +268,9 @@ class LockProgress:
             reason = "入库修正前未留存 SOP 计划" if source.get("before_receipt") else "缺少 SOP 计划量"
             row.update(id=key, label=group["model"], plan_as_of=source.get("plan_as_of"),
                        before_receipt=bool(source.get("before_receipt")), plan_reason=reason if plan is None else "")
+            if source.get("plan_source") == "committee":
+                row.update(plan_source="committee", plan_decision_id=source.get("plan_decision_id"),
+                           plan_committee_label=source.get("plan_committee_label"))
             group["plan_difficulty"] = row
             for formula, metric in (("official_forecast_bias", "demand_plan"), ("rep_forecast_bias", "rep_forecast")):
                 forecast = basis["values"].get(metric)
@@ -293,8 +297,21 @@ class LockProgress:
             versions = self._load_versions(now)
             if start < current:
                 final = historical_plans(self.store, {previous_end}, targets)
+                missing_targets = [target for key, target in targets.items() if final[key].get(previous_end) is None]
+                fallback = (latest_committee_plans(
+                    self.store, missing_targets, [month], stamp(now), cutoffs={month: previous_end.isoformat()})
+                    if missing_targets else {})
                 for key, target in targets.items():
                     target["plan"] = final[key].get(previous_end)
+                    if target["plan"] is None and (key, month) in fallback:
+                        decision = fallback[key, month]
+                        target.update(
+                            plan=decision["plan"],
+                            plan_as_of=decision["meeting_date"],
+                            plan_source="committee",
+                            plan_decision_id=decision["decision_id"],
+                            plan_committee_label=decision["label"],
+                        )
                     target["plan_reason"] = "" if target["plan"] is not None else "缺少月末已录入的完整 SOP 计划"
         rows = []
         histories = {}
@@ -304,6 +321,13 @@ class LockProgress:
             if not daily or error:
                 row["reason"] = error or "缺少已发布的交车锁单日量"
             row.update(id=key, label=target["label"], plan_reason=target["plan_reason"], history=None)
+            if target.get("plan_source") == "committee":
+                row.update(
+                    plan_as_of=target["plan_as_of"],
+                    plan_source="committee",
+                    plan_decision_id=target["plan_decision_id"],
+                    plan_committee_label=target["plan_committee_label"],
+                )
             rows.append(row)
             if row["cutoff"] and row["remaining_days"] and start == current:
                 cutoff = date.fromisoformat(row["cutoff"])

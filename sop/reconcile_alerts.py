@@ -59,7 +59,8 @@ def _plan_change(group, rules):
             triggers.append(f"{name}（{ref['meeting_date']}，结论 #{ref['decision_id']}）为 {plan} 辆，"
                             f"本次{movement} {_magnitude(delta, plan)}")
     if triggers:
-        label = "冻结 SOP 计划量" if group.get("restored_plan") else "取数时 SOP 计划量"
+        label = ("计委决策 SOP 计划量" if group.get("restored_plan_source") == "committee"
+                 else "冻结 SOP 计划量" if group.get("restored_plan") else "取数时 SOP 计划量")
         return _issue(group, "plan_change_large", "计划量改动较大", [f"{label} {current} 辆", *triggers], [evidence])
 
 
@@ -147,7 +148,8 @@ def _progress(group, rules, current):
                      [f"锁单数据截至 {end}，较昨日滞后 {row['lag_days']} 天"], view="difficulty", category="missing")
     if not plan or locked is None:
         return
-    label = "入库修正前的最后一版 SOP 计划" if row.get("before_receipt") else "取数时最新 SOP 计划"
+    label = ("计委决策 SOP 计划" if row.get("plan_source") == "committee"
+             else "入库修正前的最后一版 SOP 计划" if row.get("before_receipt") else "取数时最新 SOP 计划")
     detail = [f"{label} {plan} 辆，{row.get('cutoff') or group['period']} 交车锁单 {locked} 辆"]
     if locked > plan and _material(locked - plan, plan, rules):
         yield _issue(group, "locks_over_plan", "锁单超计划较多",

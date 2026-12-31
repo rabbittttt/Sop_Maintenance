@@ -19,7 +19,7 @@ from .order_source import Report, resolve_files
 from .paths import PLAN_WORKBOOK_NAME, project_path, source_directory
 from .reconcile_alerts import DEFAULT_ALERT_THRESHOLDS, add_planning_alerts, forecast_gap, saved_alerts
 from .reconcile_baseline import capture_baseline
-from .reconcile_committee import add_plan_changes
+from .reconcile_committee import add_plan_changes, latest_committee_plans
 from .reconcile_engine import FORMULAS, LEGACY_INVENTORY, MAX_SAFE_INTEGER, METRICS, model_results, reconcile, validate_record
 from .reconcile_forecast import frozen_forecasts, isolate_receipt_corrections, month_openings, opening_for
 from .reconcile_observations import ObservationHistory, VERSIONED_METRICS
@@ -300,10 +300,11 @@ class Reconciliation:
 
     def _weekly_input_revisions(self):
         self._ensure_workspace()
-        event, catalog, sales = self.store.db.execute("""
+        event, catalog, sales, committee = self.store.db.execute("""
             SELECT (SELECT COALESCE(MAX(id),0) FROM events),
                    (SELECT COALESCE(MAX(id),0) FROM catalog_versions),
-                   (SELECT COALESCE(MAX(id),0) FROM sales_versions)
+                   (SELECT COALESCE(MAX(id),0) FROM sales_versions),
+                   (SELECT COALESCE(MAX(id),0) FROM committee_decisions)
         """).fetchone()
         demand = list(self.store.db.execute("""
             SELECT COUNT(*), COALESCE(MAX(revision),0), COALESCE(MAX(updated_at),'')
@@ -320,6 +321,7 @@ class Reconciliation:
             "event": event,
             "catalog": catalog,
             "sales": sales,
+            "committee": committee,
             "demand": demand,
             "workspace_round": workspace_round,
             "workspace_counts": workspace_counts,
@@ -741,7 +743,20 @@ class Reconciliation:
             openings = (month_openings(self.store, baseline["targets"], current, only=reporting_month)
                         if round_id == "workspace" else {})
             if round_id == "workspace":
-                baseline["records"] = list(isolate_receipt_corrections(baseline["records"], openings))
+                historical_months = sorted(
+                    m for m in (
+                        {r["period"] for r in baseline["records"]}
+                        | {m for _, m in baseline["attainment"]}
+                        | {r["period"] for r in records if r.get("granularity") == "month"}
+                        | ({reporting_month} if reporting_month else set())
+                    )
+                    if re.fullmatch(r"\d{4}-\d{2}", m) and m < current
+                )
+                committee_plans = latest_committee_plans(
+                    self.store, baseline["targets"], historical_months, baseline["captured_at"])
+                baseline["records"] = list(isolate_receipt_corrections(
+                    baseline["records"], openings, committee_plans,
+                    targets=baseline["targets"], attainment=baseline["attainment"], current_month=current))
             row["baseline_at"] = baseline["captured_at"]
             sources = [dict(item) for item in self.db.execute("""
                 SELECT id,name,type,created_at,as_of,owner,previous_id,content IS NOT NULL AS has_file

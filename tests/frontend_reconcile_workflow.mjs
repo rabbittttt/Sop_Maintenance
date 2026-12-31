@@ -731,6 +731,29 @@ assert.doesNotMatch(dialog, /2026-11-18 · 2400/);
 assert.doesNotMatch(dialog, /冻结时点|自动快照/);
 await click('cell','0:plan_difficulty');
 assert.match(dialog, /入库修正前最后一版.*2026-11-18.*2,400.*75.0%/);
+// Committee fallback renders meeting date and decision info instead of missing snapshot cutoff.
+historic.restored_plan_source = 'committee';
+historic.time_slices.sop_plan = {as_of:'2026-11-20', record_ids:['committee'],
+  slices:[{as_of:'2026-11-20', record_ids:['committee'], quantity:2400}]};
+historic.plan_difficulty = {...difficulty, plan:2400, plan_source:'committee', plan_as_of:'2026-11-20',
+  plan_decision_id:12, plan_committee_label:'一级计委', gap:600, attainment:.75, required_daily:60};
+await page.load();
+await click('result-filter','supply');
+await click('cell','0:supply_gap');
+assert.match(dialog, /SOP计划量.*2026-11-20.*供应计划.*2026-11-16/);
+assert.doesNotMatch(dialog, /冻结于/);
+await click('result-filter','difficulty');
+await click('cell','0:sop_plan');
+assert.match(dialog, /计委决策（一级计委 · 决议日 2026-11-20 · 结论 #12）/);
+await click('cell','0:plan_difficulty');
+assert.match(dialog, /计委决策（一级计委 · 决议日 2026-11-20 · 结论 #12）/);
+delete historic.restored_plan_source;
+historic.plan_difficulty = {...difficulty, plan:2400, plan_as_of:'2026-11-18', before_receipt:true,
+  gap:600, attainment:.75, required_daily:60};
+historic.time_slices.sop_plan = {as_of:'2026-10-31', record_ids:['frozen'],
+  slices:[{as_of:'2026-10-31', record_ids:['frozen'], quantity:historic.opening.values.sop_plan},
+    {as_of:'2026-11-18', quantity:2400}]};
+await page.load();
 await click('result-filter','forecast');
 assert.match(markup, /上月末 24:00 冻结预测.*预测冻结 2026-10-31 24:00.*缺少月初快照/);
 // The warning names the missing source once, without blaming either forecast.

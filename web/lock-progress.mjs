@@ -46,6 +46,11 @@ export function lockFileTime(row) {
 }
 
 export function planVersion(row) {
+  if (row.plan_source === 'committee') {
+    const info = [row.plan_committee_label, row.plan_as_of && '决议日 ' + row.plan_as_of,
+      row.plan_decision_id && '结论 #' + row.plan_decision_id].filter(Boolean).join(' · ');
+    return info ? '计委决策（' + info + '）' : '计委决策 SOP 计划量';
+  }
   if (row.plan_cutoff) return '计划冻结时点 ' + row.plan_cutoff;
   if (row.plan == null || !Object.hasOwn(row, 'plan_as_of')) return '';
   return (row.before_receipt ? '入库修正前最后一版' : '取数时的 SOP 计划量') +

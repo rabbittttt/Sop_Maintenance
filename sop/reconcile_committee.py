@@ -1,9 +1,10 @@
 """Compare current SOP with scoped, immutable committee plans."""
+from calendar import monthrange
 from collections import defaultdict
 import json
 
 from .correction_ledger import revised_values
-from .committee import _model_groups, decision_brand, model_mapping
+from .committee import _model_groups, _receipt_backed_cells, decision_brand, level_label, model_mapping
 from .plan_scope import effective_products, is_model_plan, plan_value
 from .reconcile_engine import MAX_SAFE_INTEGER
 from .store import month_add
@@ -120,3 +121,83 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
                                           brand=decision_brand(decision["level"], decision["scope"], decision["brands"], decision["model_keys"]),
                                           plan=plan,
                                           delta=current - plan if current is not None and plan is not None else None)
+
+
+def latest_committee_plans(store, targets, months, captured_at, *, cutoffs=None):
+    """Return the latest valid non-receipt committee plan per (target_id, month)."""
+    months = sorted({m for m in months if m})
+    if not months:
+        return {}
+    today = captured_at[:10]
+    cutoff_for = {}
+    for period in months:
+        if cutoffs and period in cutoffs:
+            cutoff_for[period] = cutoffs[period]
+        else:
+            last_day = monthrange(int(period[:4]), int(period[5:]))[1]
+            cutoff_for[period] = min(today, f"{period}-{last_day:02d}")
+    by_key = {t["committee_model_key"]: t["id"] for t in targets if "committee_model_key" in t}
+    catalog = {pid: t["committee_model_key"] for t in targets if "committee_model_key" in t
+               for pid in t.get("product_ids", [])}
+    if not by_key:
+        return {}
+    decisions = store.db.execute("""
+        WITH dated AS (
+            SELECT d.id, d.level, d.period, d.meeting_no, d.scope, d.brands, d.model_keys,
+                   d.recorded_at, COALESCE(h.meeting_date, substr(d.recorded_at, 1, 10)) AS day
+            FROM committee_decisions d LEFT JOIN committee_meeting_dates h ON h.id=(
+                SELECT MAX(id) FROM committee_meeting_dates WHERE decision_id=d.id AND recorded_at<=?)
+            WHERE d.recorded_at<=?
+        ) SELECT id, level, period, meeting_no, scope, brands, model_keys, recorded_at, day
+          FROM dated WHERE day <= ?
+          ORDER BY day DESC, recorded_at DESC, id DESC
+        """, (captured_at, captured_at, max(cutoff_for.values())))
+    selected = {}
+    for decision in decisions:
+        applicable = {m for m in months if decision["day"] <= cutoff_for[m]}
+        if not applicable:
+            continue
+        amounts = list(store.db.execute("""SELECT model_key, month, sop FROM committee_amounts
+            WHERE decision_id=? AND month BETWEEN ? AND ?""",
+            (decision["id"], min(applicable), max(applicable))))
+        if not any(a["month"] in applicable for a in amounts):
+            continue
+        raw = store.db.execute("SELECT payload FROM committee_decisions WHERE id=?", (decision["id"],)).fetchone()
+        payload, amounts = revised_values(store.db, decision["id"], captured_at, raw[0], amounts)
+        frozen = json.loads(payload)
+        models = _model_groups(frozen)
+        resolved = model_mapping(models, catalog)
+        all_products = {p["id"]: p for p in frozen["products"]}
+        plans = {(p["product_id"], p["month"]): p for p in frozen["plans"] if p["month"] in applicable}
+        receipt_cells = (_receipt_backed_cells(store, frozen, decision["recorded_at"])
+                         if any(a["month"] < decision["recorded_at"][:7] for a in amounts if a["month"] in applicable)
+                         else set())
+        scoped = defaultdict(list)
+        for a in amounts:
+            old_key, period = a["model_key"], a["month"]
+            if period not in applicable or a["sop"] is None or (old_key, period) in receipt_cells:
+                continue
+            old_products = models.get(old_key, [])
+            if len({catalog[p["id"]] for p in old_products if p["id"] in catalog}) > 1:
+                continue
+            target = by_key.get(resolved.get(old_key))
+            if target and (target, period) not in selected:
+                scoped[target, period].append((a["sop"], old_products))
+        for (target, period), entries in scoped.items():
+            if len(entries) != 1:
+                continue
+            published, products = entries[0]
+            plan, _ = _frozen_values(products, all_products, plans, period, published)
+            if plan is None:
+                continue
+            brand = decision_brand(decision["level"], decision["scope"], decision["brands"], decision["model_keys"])
+            selected[target, period] = {
+                "plan": plan,
+                "decision_id": decision["id"],
+                "meeting_date": decision["day"],
+                "level": decision["level"],
+                "meeting_no": decision["meeting_no"],
+                "brand": brand,
+                "label": level_label(decision["level"], brand),
+            }
+    return selected

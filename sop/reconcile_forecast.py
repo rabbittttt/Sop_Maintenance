@@ -75,17 +75,56 @@ def opening_for(reports, period, target, location):
     return basis
 
 
-def isolate_receipt_corrections(records, openings):
+def isolate_receipt_corrections(records, openings, committee_plans=None, *, targets=None, attainment=None,
+                                current_month=None):
     """Never compare a corrected receipt (including a rolled-up one) as a plan."""
+    emitted_sop = set()
     for record in records:
         if not record.get("corrected_plan"):
+            if record.get("metric") == "sop_plan":
+                emitted_sop.add((record["target_id"], record["period"]))
             yield record
             continue
         opening = opening_for(openings, record["period"], record["target_id"], "")
         plan = opening["values"].get("sop_plan")
         if plan is not None:
+            emitted_sop.add((record["target_id"], record["period"]))
             yield {**record, "quantity": plan, "partial": False, "as_of": opening["cutoff"][:10],
                    "source_ref": f"SOP 冻结计划 / {opening['cutoff']} / 自动快照 #{opening['snapshot_id']}"}
+            continue
+        decision = (committee_plans or {}).get((record["target_id"], record["period"]))
+        if decision is not None:
+            emitted_sop.add((record["target_id"], record["period"]))
+            yield {**record, "quantity": decision["plan"], "partial": False, "as_of": decision["meeting_date"],
+                   "committee_plan": True,
+                   "source_ref": f"计委决策 / {decision['label']} / {decision['meeting_date']} / 结论 #{decision['decision_id']}"}
+    if not committee_plans:
+        return
+    target_map = {t["id"]: t for t in (targets or [])}
+    for (target_id, period), decision in committee_plans.items():
+        if current_month and period >= current_month:
+            continue
+        if (target_id, period) not in emitted_sop and target_id in target_map:
+            opening = opening_for(openings, period, target_id, "")
+            if opening["values"].get("sop_plan") is None:
+                emitted_sop.add((target_id, period))
+                yield {
+                    "id": f"baseline:{target_id}:{period}:sop_plan", "source_id": "baseline",
+                    "source_ref": f"计委决策 / {decision['label']} / {decision['meeting_date']} / 结论 #{decision['decision_id']}",
+                    "original_text": "", "target_id": target_id, "model": target_map[target_id]["label"],
+                    "period": period, "granularity": "month", "metric": "sop_plan",
+                    "quantity": decision["plan"], "location": "", "batch": "", "scope": "total",
+                    "status": "confirmed", "baseline": True, "partial": False, "committee_plan": True,
+                    "as_of": decision["meeting_date"],
+                }
+        if attainment is not None:
+            existing = attainment.get((target_id, period))
+            if existing is None or existing.get("plan") is None:
+                attainment[target_id, period] = {
+                    "plan": decision["plan"], "plan_as_of": decision["meeting_date"], "before_receipt": False,
+                    "plan_source": "committee", "plan_decision_id": decision["decision_id"],
+                    "plan_committee_label": decision["label"],
+                }
 
 
 def frozen_forecasts(db, months, current_month):

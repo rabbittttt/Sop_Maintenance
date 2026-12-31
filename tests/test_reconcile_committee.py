@@ -140,6 +140,118 @@ class CommitteeReconciliationTest(unittest.TestCase):
             self.assertIsNone(group["current_sop_plan"])
             self.assertIsNone(group["supply_gap"])
             self.assertEqual(group["values"]["inbound_actual"],1800)
+            model = self.model_group(result["groups"])
+            self.assertEqual(model["current_sop_plan"], 3000)
+            self.assertEqual(model["values"]["sop_plan"], 3000)
+            self.assertEqual(model["restored_plan_source"], "committee")
+            self.assertEqual(model["plan_change"]["two_months_prior_l1"]["delta"], 0)
+
+    def _backfill_committee(self, day, period, level, meeting_no, model_key, month, qty):
+        from sop import committee, history_entry
+        sales = self.store.read_sales()
+        return history_entry.save(self.store, {
+            "owner": "补录员",
+            "kind": "committee",
+            "request_id": str(uuid4()),
+            "base_revision": committee.revision(self.store),
+            "generation_signature": sales["generation_view"]["signature"],
+            "committee": {"level": level, "period": period, "meeting_no": meeting_no,
+                          "meeting_date": day, "scope": "models", "model_keys": [model_key]},
+            "plan_start": month, "plan_end": month,
+            "changes": [{"model_key": model_key, "month": month, "quantity": qty}],
+        }, "补录员")["decision_id"]
+
+    def test_backfilled_committee_fills_missing_month_end_snapshot_and_lock_progress(self):
+        from sop.lock_progress import LockProgress
+
+        self.period = "2026-11"
+        self.now = datetime(2026, 12, 10, 9, tzinfo=TZ)
+        self.service.ensure_monthly()
+        # No automatic month-end snapshot and no live plans exist for 2026-11.
+        self._backfill_committee("2026-10-25", "2026-10", 1, 1, "A|M 2026款", "2026-11", 3000)
+        latest_m = self._backfill_committee("2026-11-20", "2026-11", 1, 1, "A|M 2026款", "2026-11", 3200)
+        self._backfill_committee("2026-12-05", "2026-12", 1, 1, "A|M 2026款", "2026-11", 3999)
+        zero_n = self._backfill_committee("2026-11-18", "2026-11", 1, 2, "A|N 2026款", "2026-11", 0)
+        pool = self.service.detail("workspace")
+        m_id = next(t["id"] for t in pool["targets"] if t["label"] == "A M 2026款")
+        added = self.service.import_sources("workspace", {
+            "owner": "测试", "revision": pool["revision"], "past_actuals": "planned",
+            "source": {"type": "text", "name": "核对", "raw_text": "核对", "as_of": "2026-11-30"},
+            "records": [{"model": "M", "target_id": m_id, "period": "2026-11", "quantity": qty,
+                         "granularity": "month", "metric": metric, "scope": "total", "source_ref": metric}
+                        for metric, qty in (("supply_plan", 3100), ("locked_orders", 2800))]})
+        self.service.update_records("workspace", {
+            "owner": "测试", "revision": added["revision"],
+            "changes": [{"id": r["id"], "status": "confirmed"} for r in added["records"]]})
+        for report in (self.service.detail("workspace"), self.service.monthly("2026-11")):
+            result = report["result"]
+            model = self.model_group(result["groups"], "M")
+            self.assertEqual(model["values"]["sop_plan"], 3200)
+            self.assertEqual(model["current_sop_plan"], 3200)
+            self.assertEqual(model["restored_plan_source"], "committee")
+            self.assertEqual(model["supply_gap"], 100)
+            diff = model["plan_difficulty"]
+            self.assertEqual((diff["plan"], diff["plan_source"], diff["plan_as_of"], diff["plan_decision_id"]),
+                             (3200, "committee", "2026-11-20", latest_m))
+            self.assertAlmostEqual(diff["attainment"], 2800 / 3200)
+            self.assertEqual(model["plan_change"]["two_months_prior_l1"]["delta"], 200)
+            self.assertEqual(model["plan_change"]["previous_month_l1"]["delta"], 0)
+            sop_missing = [i for i in result["issues"] if i.get("group_key") == model["key"]
+                           and i["type"] == "missing_data" and "sop_plan" in i.get("missing_metrics", [])]
+            self.assertEqual(sop_missing, [])
+            model_n = self.model_group(result["groups"], "N")
+            self.assertEqual(model_n["values"]["sop_plan"], 0)
+            self.assertEqual(model_n["plan_difficulty"]["plan"], 0)
+            self.assertEqual(model_n["plan_difficulty"]["plan_decision_id"], zero_n)
+        progress = {row["label"]: row for row in LockProgress(self.store).report("2026-11")["rows"]}
+        self.assertEqual((progress["A M 2026款"]["plan"], progress["A M 2026款"]["plan_source"],
+                          progress["A M 2026款"]["plan_reason"]), (3200, "committee", ""))
+        self.assertEqual((progress["A N 2026款"]["plan"], progress["A N 2026款"]["plan_source"]), (0, "committee"))
+
+    def test_committee_fallback_respects_snapshot_precedence_and_skips_voided_or_receipt(self):
+        from sop import corrections
+        from sop.reconcile_committee import latest_committee_plans
+        from sop.reconcile_forecast import isolate_receipt_corrections
+
+        self.period = "2026-11"
+        self.now = datetime(2026, 10, 27, 9, tzinfo=TZ)
+        self.edit(a=3100, b=0)
+        self.now = datetime(2026, 12, 4, 9, tzinfo=TZ)
+        self.store.ensure_daily_snapshots()
+        self.service.ensure_monthly()
+        # Automatic opening snapshot (3100) must take precedence over committee fallback (2900).
+        first = self._backfill_committee("2026-10-25", "2026-10", 1, 1, "A|M 2026款", "2026-11", 2900)
+        voided = self._backfill_committee("2026-11-10", "2026-11", 1, 2, "A|M 2026款", "2026-11", 2700)
+        corrections.edit_committee_cells(
+            self.store, voided, {("A|M 2026款", "2026-11"): (2700, None)}, "管理员", True, "作废错误记录", void=True)
+        # Receipt correction followed by a committee record backed by that receipt must be skipped.
+        view = self.store.generation_view()
+        self.store.save_grid_batch({
+            "request_id": str(uuid4()), "owner": "测试", "generation_mode": view["mode"],
+            "generation_rule_signature": view["rule_signature"], "historical_receipt_correction": "2026-12",
+            "changes": [{"product_id": "a", "month": "2026-11", "sop": 1800, "revision": 1}]})
+        self.decide("2026-11-22", 1, pid="a", label="2026-11", target="2026-11")
+        # Precedence check: live detail uses opening snapshot 3100, not fallback 2900.
+        live = self.service.monthly("2026-11")["result"]
+        model = self.model_group(live["groups"], "M")
+        self.assertEqual(model["values"]["sop_plan"], 3100)
+        # Fallback check when no snapshot exists: skips voided (2700) and receipt-backed (1800), picks 2900.
+        targets = capture_baseline(self.store, "2026-11", "2026-11")["targets"]
+        chosen = latest_committee_plans(self.store, targets, ["2026-11"], "2026-12-04T09:00:00.000000+08:00")
+        target_id = next(t["id"] for t in targets if t["label"] == "A M 2026款")
+        self.assertEqual((chosen[target_id, "2026-11"]["plan"], chosen[target_id, "2026-11"]["decision_id"]),
+                         (2900, first))
+        # Direct isolate_receipt_corrections check: snapshot wins when present, committee fills when absent.
+        rec = {"id": "baseline:m:2026-11:sop_plan", "target_id": target_id, "period": "2026-11",
+               "metric": "sop_plan", "quantity": 1800, "corrected_plan": True}
+        with_snap = list(isolate_receipt_corrections(
+            [rec], {"2026-11": {"snapshot_id": 9, "targets": {target_id: {"values": {"sop_plan": 3100}, "missing": {}}}}},
+            chosen))
+        self.assertEqual(with_snap[0]["quantity"], 3100)
+        self.assertNotIn("committee_plan", with_snap[0])
+        without_snap = list(isolate_receipt_corrections([rec], {}, chosen))
+        self.assertEqual(without_snap[0]["quantity"], 2900)
+        self.assertTrue(without_snap[0]["committee_plan"])
 
     def test_saved_alert_keeps_committee_dates_and_thresholds_in_exports(self):
         self.now = datetime(2026, 11, 24, 9, tzinfo=TZ)

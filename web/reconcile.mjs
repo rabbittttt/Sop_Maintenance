@@ -1,6 +1,6 @@
 import {
   difficultyLabel, difficultySummary, difficultyDialog, difficultyMetrics, difficultyValue, lockDate, lockFileTime, planVersion,
-} from './lock-progress.mjs?v=sop-plan-source-1';
+} from './lock-progress.mjs?v=committee-fallback-1';
 
 const ROOT = '/api/reconcile';
 const PAGE_SIZE = 100;
@@ -54,7 +54,7 @@ function adoptedSlices(series) {
 
 function versionDate(group, key, usePlanPage = false) {
   if (key === 'inbound_actual') return '取数时已确认的实绩，不按资料日期选版';
-  if (key === 'sop_plan' && group.restored_plan && group.opening?.cutoff) return '冻结于 ' + group.opening.cutoff;
+  if (key === 'sop_plan' && group.restored_plan && group.restored_plan_source !== 'committee' && group.opening?.cutoff) return '冻结于 ' + group.opening.cutoff;
   const series = group.time_slices?.[key];
   if (usePlanPage && key === 'sop_plan' && group.current_sop_record_id) {
     const source = series?.slices?.find(item => item.record_ids?.includes(group.current_sop_record_id));
@@ -474,7 +474,7 @@ export function createReconcilePage({
     const planLabel = latestPlan ? latestPlanLabel : frozen ? '上月末 24:00 冻结计划量' : 'SOP 计划量';
     for (const key of metricKeys) {
       if (latestPlan && key === 'sop_plan') {
-        defs.push({key, label:labels[key], latest:true, basis:'取 SOP 计划页的最新值。历史月已按入库量修正时，取修正前最后一版计划',
+        defs.push({key, label:labels[key], latest:true, basis:'取 SOP 计划页的最新值。历史月已按入库量修正或缺少月末快照时，依次取修正前最后一版计划或当时最新的计委决策',
           value:group => group.plan_difficulty?.plan,
           note:group => group.plan_difficulty?.plan_reason || ''});
         continue;
