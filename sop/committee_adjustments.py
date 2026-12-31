@@ -1,14 +1,14 @@
 """Read-only comparison of frozen committee plans against confirmed monthly receipts."""
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import date
 from functools import lru_cache
 import json
 
-from .committee import _model_groups, decision_brand, level_label, mark_supplemented_blanks, model_mapping
+from .committee import _model_groups, decision_brand, level_label, model_mapping
 from .plan_scope import effective_products, plan_total
 from .receipt_actuals import actuals, confirmed_quantity
 from .reconcile_baseline import _restore_legacy_receipts
-from .reconcile_committee import _frozen_values
+from .reconcile_engine import MAX_SAFE_INTEGER
 from . import dated_plans, correction_ledger
 from .snapshot_plans import snapshot_catalog
 from .source_rules import MergeRuleError, _generations, normalize_generation
@@ -36,7 +36,7 @@ class _FrozenPlans:
 
     def quantity(self, key, month, *, snapshot=False, published=None):
         products = self.models.get(key, [])
-        if not products:
+        if not products and snapshot:
             return None, "缺少冻结车型"
         ids = {p["id"] for p in products}
         ids.update(pid for p in products for pid in p.get("summary_member_product_ids", []))
@@ -49,10 +49,9 @@ class _FrozenPlans:
             row = self.plans.get((p["id"], month), {})
             if row.get("actual_receipt") is not None or row.get("reason") == "按实际入库量修正":
                 return None, "历史计划已按入库量修正"
-            if row.get("partial"):
-                return None, "冻结计划不完整"
-        checked, _ = _frozen_values(products, self.products, self.plans, month, published)
-        return (checked, "") if checked is not None else (None, "冻结计划不完整或口径不符")
+        if type(published) is int and 0 <= published <= MAX_SAFE_INTEGER:
+            return published, ""
+        return None, "冻结计划无效"
 
 
 def _ledger(store, cutoff):
@@ -79,7 +78,6 @@ def _ledger(store, cutoff):
 def _collect(store, ledger, catalog_by_id=None):
     series = defaultdict(lambda: defaultdict(list))
     dates = defaultdict(set)
-    pending = {}
     for decision, amounts in ledger:
         brand = decision_brand(decision["level"], decision["scope"], decision["brands"], decision["model_keys"])
         batch = (decision["period"], decision["level"], decision["meeting_no"], brand)
@@ -98,6 +96,8 @@ def _collect(store, ledger, catalog_by_id=None):
         frozen = _FrozenPlans(payload, plans)
         resolved = model_mapping(frozen.models, catalog_by_id) if catalog_by_id else {}
         for amount in amounts:
+            if amount["sop"] is None:
+                continue
             raw_key, month = amount["model_key"], amount["month"]
             key = resolved.get(raw_key, raw_key)
             scope, generations = _scope(frozen.models.get(raw_key, []))
@@ -105,12 +105,7 @@ def _collect(store, ledger, catalog_by_id=None):
             record = {"id": decision["id"], "recorded_at": decision["recorded_at"],
                       "dated_at": decision["dated_at"], "day": day, "plan": plan,
                       "issue": issue, "generations": generations}
-            mark_supplemented_blanks(pending, (batch, key, month, scope), record,
-                                     amount["sop"], decision["is_backfill"])
             series[key, month, scope][batch].append(record)
-    for batches in series.values():
-        for records in batches.values():
-            records[:] = [r for r in records if not r.get("supplemented")]
     return series, dates
 
 
@@ -123,25 +118,35 @@ def _meeting(batch, records, days, month):
         reasons.append("同场确认量冲突")
     if len(days) > 1:
         reasons.append("同场决议日期冲突")
-    if any(not r["day"] for r in records):
-        reasons.append("缺少实际决议日期")
-    day = next(iter(days)) if len(days) == 1 and all(r["day"] for r in records) else None
+    if len(days) == 1:
+        day = next(iter(days))
+        used_recorded_day = False
+    elif not days:
+        day = min(r["recorded_at"][:10] for r in records)
+        used_recorded_day = True
+    else:
+        day = None
+        used_recorded_day = False
     if day and day[:7] > month:
         reasons.append("决议晚于目标月")
-    late = day and any(max(r["recorded_at"], r["dated_at"] or "")[:10] > day for r in records)
+    flags = []
+    if day and not used_recorded_day and any(max(r["recorded_at"], r["dated_at"] or "")[:10] > day for r in records):
+        flags.append("补录")
+    if used_recorded_day:
+        flags.append("按录入日")
     return {"label": label, "day": day, "records": records, "period": period, "level": level, "meeting_no": number,
             "brand": brand, "plan": next(iter(values)) if len(values) == 1 else None,
-            "issue": "、".join(reasons), "flags": ["补录"] if late else []}
+            "issue": "、".join(reasons), "flags": flags}
 
 
 def _baseline(store, day, cutoff):
-    # Meetings have day precision. A same-day manual snapshot could be post-meeting.
-    # A prior business day's automatic 24:00 freeze excludes midnight writes.
+    # Meetings have day precision. A prior business day's automatic 24:00 freeze
+    # excludes midnight writes, including caught-up snapshots created later.
     with store.lock:
         row = store.db.execute("""
             SELECT id, kind, business_date, cutoff_at, created_at, payload FROM snapshots
-            WHERE kind!='backfill' AND business_date < ? AND created_at <= ? AND substr(created_at,1,10) <= ?
-            ORDER BY cutoff_at DESC, id DESC LIMIT 1""", (day, cutoff, day)).fetchone()
+            WHERE kind!='backfill' AND business_date < ? AND created_at <= ?
+            ORDER BY business_date DESC, cutoff_at DESC, id DESC LIMIT 1""", (day, cutoff)).fetchone()
         if not row:
             return None, None
         payload = json.loads(row["payload"])
@@ -153,7 +158,7 @@ def _baseline(store, day, cutoff):
     return row, frozen
 
 
-def _start(snapshot, key, month, identity, catalog_by_id=None):
+def _start(snapshot, key, month, scope, catalog_by_id=None):
     row, frozen = snapshot
     if not row:
         return None
@@ -163,7 +168,7 @@ def _start(snapshot, key, month, identity, catalog_by_id=None):
         matches = [old for old, mapped in resolved.items() if mapped == key]
         if len(matches) == 1:
             target_key = matches[0]
-    if _scope(frozen.models.get(target_key, [])) != identity:
+    if _scope(frozen.models.get(target_key, []))[0] != scope:
         return None
     value, issue = frozen.quantity(target_key, month, snapshot=True)
     if issue:
@@ -187,7 +192,7 @@ def _historical_starts(store, cutoff, catalog_by_id=None):
             for plan in payload["plans"]:
                 raw_key = by_id[plan["product_id"]]
                 key = resolved.get(raw_key, raw_key)
-                starts[key, plan["month"], _scope(groups[raw_key])].append({
+                starts[key, plan["month"], _scope(groups[raw_key])[0]].append({
                     "label": f"会前补录 #{row['id']}", "day": row["business_date"], "records": [],
                     "plan": plan["sop"], "issue": "", "flags": ["会前基准", "补录"],
                     "cutoff_at": row["cutoff_at"], "created_at": row["created_at"]})
@@ -199,14 +204,11 @@ def _receipt_index(store, cutoff):
     sales = store._catalog_sales(store._read_source_sales())
     groups = _model_groups(sales)
     catalog_by_id = {p["id"]: key for key, products in groups.items() for p in products}
-    scopes = {key: _scope(products) for key, products in groups.items()}
     receipts = actuals(store, sales)
 
-    def lookup(key, month, scope, identity):
+    def lookup(key, month, scope):
         if month >= cutoff[:7]:
             return None, "业务月份尚未结束"
-        if not identity or scopes.get(key) != (scope, identity):
-            return None, "入库车型口径不明或已变化"
         record = receipts.get((key, month))
         if not record or record["quantity"] is None:
             return None, "实际入库量缺失或不完整"
@@ -220,37 +222,51 @@ def _receipt_index(store, cutoff):
 
 def _timeline(key, month, scope, batches, dates, lookup, baseline):
     meetings = [_meeting(batch, records, dates[batch], month) for batch, records in batches.items()]
-    meetings.sort(key=lambda item: item["day"] or "")
-    frequencies = Counter(item["day"] for item in meetings)
-    generations = {r["generations"] for records in batches.values() for r in records}
-    identity = next(iter(generations)) if len(generations) == 1 else ()
-    receipt, status = lookup(key, month, scope, identity)
+    meetings.sort(key=lambda item: (
+        item["day"] or "",
+        -item["level"],
+        item["meeting_no"],
+        item["period"],
+        min(r["recorded_at"] for r in item["records"]),
+        min(r["id"] for r in item["records"]),
+    ))
+    receipt, status = lookup(key, month, scope)
     result = {"model_key": key, "month": month, "scope": scope, "status": status, "receipt": receipt,
               "initial": None, "final": None, "net": None, "steps": [], "issues": [],
               "counts": dict.fromkeys(("up", "down", "reversal", "returned", "unchanged"), 0)}
+    conflict_tags = ("同场确认量冲突", "同场决议日期冲突")
     previous = None
-    if meetings[0]["day"] and not meetings[0]["issue"] and frequencies[meetings[0]["day"]] == 1:
-        previous = baseline(meetings[0]["day"], key, month, (scope, identity))
-        if previous:
-            result["steps"].append(previous)
+    first_valid = next((m for m in meetings if m["day"] and not m["issue"]), None)
+    if first_valid:
+        leading_conflict = False
+        for m in meetings:
+            if m is first_valid:
+                break
+            if any(tag in m["issue"] for tag in conflict_tags):
+                leading_conflict = True
+                break
+        if not leading_conflict:
+            previous = baseline(first_valid["day"], key, month, scope)
+            if previous:
+                result["steps"].append(previous)
     seen = set()
     direction = 0
+    has_conflict = False
     for meeting in meetings:
         day = meeting["day"]
         if day:
             meeting["lead_days"] = (date.fromisoformat(month + "-01") - date.fromisoformat(day)).days
-            if frequencies[day] > 1:
-                meeting["issue"] = "、".join(filter(None, (meeting["issue"], "同日会议顺序不明")))
         if meeting["issue"]:
             result["issues"].append(meeting)
-            previous = None
-            seen.clear()
-            direction = 0
+            if any(tag in meeting["issue"] for tag in conflict_tags):
+                has_conflict = True
+                previous = None
+                seen.clear()
+                direction = 0
             continue
         value = meeting["plan"]
-        if not previous or None in frequencies:
-            # An undated meeting cannot be placed on either side of a dated observation.
-            meeting["issue"] = "决议时间不全，前值不明" if None in frequencies else "缺少可核实前值，仅作起点"
+        if not previous:
+            meeting["issue"] = "缺少可核实前值，仅作起点"
         else:
             before = previous["plan"]
             delta = value - before
@@ -278,7 +294,7 @@ def _timeline(key, month, scope, batches, dates, lookup, baseline):
     if result["steps"]:
         result["initial"] = result["steps"][0]["plan"]
         result["final"] = result["steps"][-1]["plan"]
-        if receipt is not None and not result["issues"] and len(result["steps"]) > 1:
+        if receipt is not None and not has_conflict and len(result["steps"]) > 1:
             result["net"] = abs(result["initial"] - receipt) - abs(result["final"] - receipt)
     return result
 
@@ -324,13 +340,13 @@ def adjustment_report(store):
     def historical():
         return _historical_starts(store, cutoff, catalog_by_id)
 
-    def baseline(day, key, month, identity):
-        prior = _start(original(day), key, month, identity, catalog_by_id)
+    def baseline(day, key, month, scope):
+        prior = _start(original(day), key, month, scope, catalog_by_id)
         if prior:
             return prior
-        return next((row for row in historical().get((key, month, identity), ()) if row["day"] < day), None)
+        return next((row for row in historical().get((key, month, scope), ()) if row["day"] < day), None)
 
-    ordered = sorted(series.items(), key=lambda item: min(r["day"] or "" for batch in item[1].values() for r in batch))
+    ordered = sorted(series.items(), key=lambda item: min(r["day"] or r["recorded_at"][:10] for batch in item[1].values() for r in batch))
     rows = [_timeline(*identity, batches, dates, lookup, baseline) for identity, batches in ordered]
     rows.sort(key=lambda row: (row["month"], row["model_key"]), reverse=True)
     return {"series": rows, "summary": _summarize(rows), "as_of": cutoff}

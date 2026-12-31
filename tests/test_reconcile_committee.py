@@ -322,19 +322,40 @@ class CommitteeReconciliationTest(unittest.TestCase):
         self.assertNotEqual(self.groups(), frozen["result"]["groups"])
 
     def test_latest_blank_partial_and_absent_meetings_do_not_fall_back(self):
+        from sop.reconcile_committee import latest_committee_plans
+
         self.now = datetime(2026, 12, 9, 9, tzinfo=TZ)
         self.edit(a=9, b=7, c=3)
         self.decide("2026-12-02", 1)
         self.edit(b=None)
-        latest = self.decide("2026-12-08", 2)
+        partial = self.decide("2026-12-08", 2)
+        # Partial-version committee plan (a=9, b=None) is accepted as 9.
         self.edit(a=12, b=10)
         groups = {g["target_id"]:g for g in self.groups() if g["period"] == self.period}
         model = next(g for g in groups.values() if g["target_id"].startswith("model:") and g["current_sop_plan"] == 22)
         last = model["plan_change"]["current_month_latest"]
-        self.assertEqual((last["decision_id"],last["plan"],last["delta"]), (latest,None,None))
+        self.assertEqual((last["decision_id"],last["plan"],last["delta"]), (partial,9,13))
         previous = model["plan_change"]["previous_month_l1"]
         self.assertEqual((previous["month"],previous["decision_id"],previous["delta"]), ("2026-11",None,None))
         self.assertNotIn("plan_change", groups["a"])
+        # Partial-version live SOP (a=10, b=None) still computes current_sop_plan and delta.
+        self.edit(a=10, b=None)
+        groups = {g["target_id"]:g for g in self.groups() if g["period"] == self.period}
+        model = next(g for g in groups.values() if g["target_id"].startswith("model:") and g["current_sop_plan"] == 10)
+        self.assertEqual(model["plan_change"]["current_month_latest"]["delta"], 1)
+        # Partial-version committee decision is also usable by latest_committee_plans.
+        targets = capture_baseline(self.store, self.period, self.period)["targets"]
+        chosen = latest_committee_plans(self.store, targets, [self.period], "2026-12-09T09:00:00.000000+08:00")
+        m_id = next(t["id"] for t in targets if t["label"] == "A M 2026款")
+        self.assertEqual((chosen[m_id, self.period]["plan"], chosen[m_id, self.period]["decision_id"]), (9, partial))
+        # A truly blank latest meeting (a=None, b=None) still records None and does not fall back.
+        self.edit(a=None, b=None)
+        blank = self.decide("2026-12-09", 3, pid="a")
+        self.edit(a=12, b=10)
+        groups = {g["target_id"]:g for g in self.groups() if g["period"] == self.period}
+        model = next(g for g in groups.values() if g["target_id"].startswith("model:") and g["current_sop_plan"] == 22)
+        last = model["plan_change"]["current_month_latest"]
+        self.assertEqual((last["decision_id"],last["plan"],last["delta"]), (blank,None,None))
 
     def test_catalog_rename_retains_scope_and_a_conflicting_import_blocks_delta(self):
         self.now = datetime(2026, 12, 9, 9, tzinfo=TZ)

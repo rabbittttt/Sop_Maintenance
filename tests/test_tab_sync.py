@@ -64,7 +64,7 @@ class TabSyncTest(unittest.TestCase):
             decisions = store.matching(f.target, brand="享界")["decisions"]
             self.assertEqual(str(did) in decisions, expected is not None)
             rows = adjustment_report(store)["series"]
-            self.assertEqual([r["steps"][0]["day"] for r in rows], [expected] if expected else [])
+            self.assertEqual([s["day"] for r in rows for s in r["steps"] if s.get("level")], [expected] if expected else [])
             self.assertEqual(f.saved_plan("s9"), 75)
 
         verify("2026-11-11")

@@ -161,9 +161,10 @@ class AdjustmentTest(unittest.TestCase):
         report = self.report()
         row, = report["series"]
         self.assertIsNone(row["net"])
-        self.assertEqual(report["summary"], [])
-        self.assertEqual([s["issue"] for s in row["issues"]], ["同场确认量冲突", "同日会议顺序不明", "同日会议顺序不明"])
+        self.assertEqual([s["issue"] for s in row["issues"]], ["同场确认量冲突"])
         self.assertEqual([r["plan"] for r in row["issues"][0]["records"]], [0, 50])
+        same_day = [(s["day"], s["level"], s["plan"], s.get("delta")) for s in row["steps"] if s.get("day") == "2026-10-04"]
+        self.assertEqual(same_day, [("2026-10-04", 3, 80, -10), ("2026-10-04", 2, 70, -10)])
 
     def test_missing_day_and_date_correction_as_known_then(self):
         self.now = self.now.replace(day=10)
@@ -173,11 +174,14 @@ class AdjustmentTest(unittest.TestCase):
         save_meeting_date(self.store, {"id": first, "date_revision": 0, "meeting_date": "2026-10-01", "owner": "test"})
         self.now = self.now.replace(day=15)
         earlier, = adjustment_report(self.store)["series"]
-        self.assertIn("缺少实际决议日期", earlier["issues"][0]["issue"])
-        self.assertEqual(earlier["steps"][0]["plan"], 11000)
+        self.assertEqual(earlier["issues"], [])
+        self.assertEqual([(s["day"], s["plan"], s["flags"]) for s in earlier["steps"]],
+                         [("2026-10-05", 11000, ["补录"]), ("2026-10-10", 10000, ["按录入日"])])
         self.settle()
         current, = self.report()["series"]
         self.assertEqual(current["net"], 1000)
+        self.assertEqual(current["steps"][0]["day"], "2026-10-01")
+        self.assertNotIn("按录入日", current["steps"][0]["flags"])
         self.assertEqual(current["steps"][0]["records"][0]["recorded_at"][:10], "2026-10-10")
 
     def test_weekly_matching_skips_receipts_and_keeps_real_plans(self):
@@ -221,6 +225,7 @@ class AdjustmentTest(unittest.TestCase):
         self.decide(10, 2, M=12000)
         row, = self.report()["series"]
         self.assertEqual(row["initial"], 10000)
+        self.assertEqual(row["final"], 10000)
         self.assertEqual(row["receipt"], 12000)
         self.assertIsNone(row["net"])
         self.assertIn("入库量修正", row["issues"][0]["issue"])
@@ -236,6 +241,55 @@ class AdjustmentTest(unittest.TestCase):
         with patch("sop.committee_adjustments._ledger", return_value=ledger):
             legacy, = self.report()["series"]
         self.assertEqual(legacy, row)
+
+    def test_blank_and_post_month_records_do_not_break_valid_chain(self):
+        self.now = self.now.replace(day=5)
+        self.decide(5, 1, M=10000)
+        self.now = self.now.replace(day=10)
+        self.decide(10, 2, M=None)
+        self.now = self.now.replace(day=15)
+        self.decide(15, 3, M=11500)
+        self.now = datetime(2026, 12, 2, 10, tzinfo=TZ)
+        view = self.store.state()["generation_view"]
+        self.store.save_grid_batch({"owner": "test", "request_id": str(uuid4()), "reason": "按实际入库量修正",
+            "generation_mode": view["mode"], "generation_rule_signature": view["rule_signature"],
+            "historical_receipt_correction": "2026-12", "changes": [self.edit("M", 12000)]})
+        self.decide(2, 1, period="2026-12", M=12000)
+        row, = self.report()["series"]
+        self.assertEqual([(s["day"], s["plan"]) for s in row["steps"]],
+                         [("2026-10-05", 10000), ("2026-10-15", 11500)])
+        self.assertEqual(row["net"], 1500)
+        self.assertEqual(len(row["issues"]), 1)
+        self.assertIn("入库量修正", row["issues"][0]["issue"])
+
+    def test_partial_version_committee_plan_is_accepted(self):
+        self.data["products"].append(
+            {"id": "M2", "brand": "A", "model": "M", "version": "Max", "generation": "A M 2026款"})
+        self.source.write_text(json.dumps(self.data), encoding="utf-8")
+        self.store.state()
+        self.now = self.now.replace(day=5)
+        self.decide(5, 1, M=10000)
+        self.settle()
+        row, = self.report()["series"]
+        self.assertEqual((row["initial"], row["final"], row["issues"]), (10000, 10000, []))
+
+    def test_generation_label_change_still_matches_confirmed_receipt(self):
+        self.now = self.now.replace(day=5)
+        self.decide(5, 1, M=10000)
+        self.now = self.now.replace(day=15)
+        self.decide(15, 2, M=11500)
+        # Rename model through catalog API after decisions were frozen.
+        product = next(p for p in self.store.list_products()["items"] if p["id"] == "M")
+        self.store.save_products(
+            {"owner": "test", "changes": [{"id": "M", "revision": product["revision"], "model": "M改款 2026款"}]},
+            can_manage_models=True,
+        )
+        self.now = datetime(2026, 12, 1, 12, tzinfo=TZ)
+        self.store.save_receipts({"owner": "test", "changes": [
+            {"product_id": "M", "month": self.target, "quantity": 12000, "revision": 0, "status": "settled"}]})
+        row, = self.report()["series"]
+        self.assertEqual((row["model_key"], row["receipt"], row["status"], row["net"]),
+                         ("A|M改款 2026款", 12000, "已结算", 1500))
 
     def test_unfinished_month_and_missing_model_total(self):
         self.now = self.now.replace(day=10)

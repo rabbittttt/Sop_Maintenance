@@ -172,14 +172,14 @@ class HistoricalEntriesTest(unittest.TestCase):
         self.assertIsNone(self.f.amounts()[2, key, self.f.next_target])
 
         def timeline():
-            return next(row for row in adjustment_report(self.store)["series"]
-                        if row["model_key"] == key and row["month"] == self.f.target)
+            return next((row for row in adjustment_report(self.store)["series"]
+                         if row["model_key"] == key and row["month"] == self.f.target), None)
 
         current = timeline()
         self.assertEqual(current["issues"], [])
         self.assertEqual([s["plan"] for s in current["steps"]], [500])
         self.f.now -= timedelta(seconds=30)
-        self.assertIsNone(timeline()["final"])
+        self.assertIsNone(timeline())
 
     def test_supplement_fills_a_blank_confirmation_once_and_preserves_zero(self):
         meeting = dict(level=2, period=self.f.previous, meeting_no=1, meeting_date="2026-10-26", scope="all")

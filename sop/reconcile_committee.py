@@ -10,6 +10,10 @@ from .reconcile_engine import MAX_SAFE_INTEGER
 from .store import month_add
 
 
+def _confirmed_plan(published):
+    return published if type(published) is int and 0 <= published <= MAX_SAFE_INTEGER else None
+
+
 def _frozen_values(products, all_products, plans, month, published):
     """Check that a published total actually covered all applicable inputs."""
     members = {pid for p in products for pid in p.get("summary_member_product_ids", [])}
@@ -57,7 +61,7 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
             slices = g.get("time_slices", {}).get("sop_plan", {}).get("slices", [])
             formal_conflict = any(formal["id"] in s["record_ids"] and s["quantity"] is None for s in slices)
             applicable = g["target_id"] not in version_months or g["period"] in version_months[g["target_id"]]
-            if applicable and not formal["partial"] and not formal_conflict and "sop_plan" not in g["conflicts"]:
+            if applicable and not formal_conflict and "sop_plan" not in g["conflicts"]:
                 current = formal["quantity"]
                 g["current_sop_record_id"] = formal["id"]
         g["current_sop_plan"] = current
@@ -112,8 +116,8 @@ def add_plan_changes(db, groups, targets, records, captured_at, cutoff):
             selected.add((slot, target, period))
             plan = None
             if len(entries) == 1:
-                published, products = entries[0]
-                plan, _ = _frozen_values(products, all_products, plans, period, published)
+                published, _ = entries[0]
+                plan = _confirmed_plan(published)
             g = waiting[target, period]
             current = g["current_sop_plan"]
             g["plan_change"][slot].update(decision_id=decision["id"], meeting_date=decision["day"],
@@ -186,8 +190,8 @@ def latest_committee_plans(store, targets, months, captured_at, *, cutoffs=None)
         for (target, period), entries in scoped.items():
             if len(entries) != 1:
                 continue
-            published, products = entries[0]
-            plan, _ = _frozen_values(products, all_products, plans, period, published)
+            published, _ = entries[0]
+            plan = _confirmed_plan(published)
             if plan is None:
                 continue
             brand = decision_brand(decision["level"], decision["scope"], decision["brands"], decision["model_keys"])
