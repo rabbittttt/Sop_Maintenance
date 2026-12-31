@@ -1,17 +1,57 @@
-// 计委会纪要工作台：基于当前 SOP 计划或历史计委决议一键生成美观纪要，支持富文本/Markdown/HTML/打印导出。
-const minutesThemeKey = 'sop-minutes-theme';
+// 计委会纪要工作台：
+// - 二级/三级（二级授权）Word：纯黑白正式公文；三级仅分品牌且含选配比例，二级鸿蒙智行全盘且含所有车型合计。
+// - 一级 PPT：16:9 华为风格纯白红灰蓝胶片；先分车型（周度锁单趋势双轴组合图 + S&OP表），再分品牌汇总。
 const minutesHostKey = 'sop-minutes-host';
+const minutesLocationKey = 'sop-minutes-location';
+const minutesReviewerKey = 'sop-minutes-reviewer';
+const minutesReportToKey = 'sop-minutes-report-to';
+const minutesMainToKey = 'sop-minutes-main-to';
+const minutesCcToKey = 'sop-minutes-cc-to';
 const minutesPresetKey = 'sop-minutes-preset';
+
 const minutesPresets = {
   'l1-ppt': { mode: 'ppt', level: 1, label: '一级计委 · PPT' },
   'l2-word': { mode: 'word', level: 2, label: '二级计委 · Word' },
-  'l3-word': { mode: 'word', level: 3, label: '三级计委 · Word' },
+  'l3-word': { mode: 'word', level: 3, label: '三级/二级授权 · Word' },
 };
+
+const MINUTES_DIM_ORDER = ['版本', '动力', '电池包', '外观', '内饰', '轮毂'];
+const MINUTES_MIX_PALETTE = ['#FFF2CC', '#E2F0D9', '#C8E8E8', '#A8D8EA', '#A0C1E8', '#DCC5ED', '#F0C8C8', '#F8D8B0'];
+const minutesTrendCache = new Map();
+
 function minutesPresetForLevel(level) {
   const num = Number(level);
   if (num === 1) return 'l1-ppt';
   if (num === 3) return 'l3-word';
   return 'l2-word';
+}
+
+function minutesCnNum(n) {
+  const num = Math.floor(Number(n) || 0);
+  if (num <= 0) return '零';
+  const chars = '零一二三四五六七八九';
+  if (num < 10) return chars[num];
+  if (num === 10) return '十';
+  if (num < 20) return '十' + chars[num % 10];
+  if (num < 100) {
+    const t = Math.floor(num / 10);
+    const o = num % 10;
+    return chars[t] + '十' + (o ? chars[o] : '');
+  }
+  return String(num);
+}
+
+function minutesCnDate(isoDate) {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(String(isoDate || '').trim());
+  if (!m) return '';
+  const digits = '〇一二三四五六七八九';
+  const y = m[1].split('').map(ch => digits[Number(ch)]).join('');
+  return `${y}年${minutesCnNum(Number(m[2]))}月${minutesCnNum(Number(m[3]))}日`;
+}
+
+function minutesDefaultTime(isoDate) {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(String(isoDate || '').trim());
+  return m ? `${Number(m[1])}/${Number(m[2])}/${Number(m[3])}` : String(isoDate || '');
 }
 
 function minutesSigned(value) {
@@ -20,26 +60,88 @@ function minutesSigned(value) {
   return (value > 0 ? '+' : '') + fmt(value);
 }
 
+function minutesFmtWanOrTai(value) {
+  if (value == null || !Number.isFinite(value)) return '—';
+  if (Math.abs(value) >= 10000) {
+    const wan = (value / 10000).toFixed(2).replace(/\.?0+$/, '');
+    return `${wan}万台`;
+  }
+  return `${fmt(value)}台`;
+}
+
 function minutesPct(delta, base) {
   if (delta == null || base == null || base === 0) return null;
   const value = (delta * 100) / base;
   return `${value > 0 ? '+' : ''}${value.toFixed(1)}%`;
 }
 
-function minutesTone(delta) {
-  if (delta == null || delta === 0) return 'flat';
-  return delta > 0 ? 'up' : 'down';
+function minutesBaseShort(label) {
+  const txt = String(label || '上期').trim();
+  return txt.startsWith('上期') ? '上期' : txt.slice(0, 8);
 }
 
 function minutesMonthLabel(month) {
   return /^\d{4}-\d{2}$/.test(month || '') ? `${month.slice(0, 4)}.${month.slice(5)}` : String(month || '');
 }
 
-function minutesMonthRangeText(months) {
-  if (!months.length) return '无';
-  return months.length === 1
-    ? minutesMonthLabel(months[0])
-    : `${minutesMonthLabel(months[0])} — ${minutesMonthLabel(months.at(-1))}（${months.length}个月）`;
+function minutesMonthShortCn(month) {
+  return /^\d{4}-\d{2}$/.test(month || '') ? `${Number(month.slice(5, 7))}月` : String(month || '');
+}
+
+function minutesShortMonthHeaders(list) {
+  const years = new Set(list.filter(m => /^\d{4}-\d{2}$/.test(m || '')).map(m => m.slice(0, 4)));
+  const multi = years.size > 1;
+  let prev = null;
+  return list.map(m => {
+    if (!/^\d{4}-\d{2}$/.test(m || '')) return String(m || '');
+    const yr = m.slice(0, 4);
+    const mo = Number(m.slice(5, 7));
+    const label = multi && (prev === null || yr !== prev) ? `${yr.slice(2)}年${mo}月` : `${mo}月`;
+    prev = yr;
+    return label;
+  });
+}
+
+function minutesMonthRangeShort(list) {
+  if (!list.length) return '';
+  if (list.length === 1) {
+    const m = list[0];
+    return /^\d{4}-\d{2}$/.test(m || '') ? `${m.slice(2, 4)}年${Number(m.slice(5, 7))}月` : String(m || '');
+  }
+  const a = list[0];
+  const b = list.at(-1);
+  if (/^\d{4}-\d{2}$/.test(a || '') && /^\d{4}-\d{2}$/.test(b || '')) {
+    if (a.slice(0, 4) === b.slice(0, 4)) return `${a.slice(2, 4)}年${Number(a.slice(5, 7))}-${Number(b.slice(5, 7))}月`;
+    return `${a.slice(2, 4)}年${Number(a.slice(5, 7))}月-${b.slice(2, 4)}年${Number(b.slice(5, 7))}月`;
+  }
+  return `${a}-${b}`;
+}
+
+function minutesMonthRangeText(list) {
+  if (!list.length) return '无';
+  return list.length === 1
+    ? minutesMonthLabel(list[0])
+    : `${minutesMonthLabel(list[0])}—${minutesMonthLabel(list.at(-1))}（${list.length}个月）`;
+}
+
+function minutesDocTitleLines(model) {
+  const level = Number(model.level);
+  const custom = String(model.title || '').trim();
+  const pm = /^(\d{4})-(\d{1,2})/.exec(model.period || '');
+  const periodCn = pm ? `${pm[1].slice(2)}年${Number(pm[2])}月` : (model.period || '');
+  const noCn = minutesCnNum(model.meetingNo || 1);
+  let line1 = '智选车二级计委会会议';
+  let defaultL2 = `鸿蒙智行${periodCn}第${noCn}次会议纪要`;
+  if (level === 3) {
+    line1 = '智选车二级计委计划授权会议';
+    const bp = model.brandRows?.length === 1 ? model.brandRows[0].brand : (model.scopeLabel || '');
+    defaultL2 = `${bp}项目${periodCn}第${noCn}次会议纪要`;
+  }
+  if (custom) {
+    const parts = custom.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    return parts.length >= 2 ? [parts[0], parts[1]] : [line1, parts[0]];
+  }
+  return [line1, defaultL2];
 }
 
 function minutesLevelName(level, brandName = '') {
@@ -57,8 +159,8 @@ function minutesParseActions(text) {
       const parts = line.split(/[|｜\t]/).map(item => item.trim());
       return {
         task: parts[0] || line,
-        owner: parts[1] || '—',
-        due: parts[2] || '—',
+        owner: parts[1] || '',
+        due: parts[2] || '',
       };
     });
 }
@@ -87,17 +189,18 @@ function minutesCommitteeValue(level, modelKey, month) {
   return rec?.sop ?? null;
 }
 
-function minutesScopeLabel(brandScope, brandList) {
-  if (brandScope === 'all') return '全部品牌';
+function minutesScopeLabel(brandScope, brandList, level = 2) {
+  if (Number(level) === 2) return '鸿蒙智行';
   if (brandScope && brandScope.startsWith('brand:')) return brandScope.slice(6);
+  if (brandScope === 'all') return '全部品牌';
   if (brandList.length === 1) return brandList[0];
   if (brand) return brand;
   const suffix = excludedBrandNote(showWenjie, showShangjie);
-  return showWenjie && showShangjie ? '鸿蒙智行全部品牌' : `当前筛选${suffix}`;
+  return showWenjie && showShangjie ? '鸿蒙智行' : `当前筛选${suffix}`;
 }
 
-function minutesBrandFilter(brandScope, ps) {
-  if (brandScope === 'all') {
+function minutesBrandFilter(brandScope, ps, level = 2) {
+  if (Number(level) === 2 || brandScope === 'all') {
     return products({ applyFilters: false, includeWenjie: true, includeShangjie: true });
   }
   if (brandScope && brandScope.startsWith('brand:')) {
@@ -117,127 +220,238 @@ function minutesResolveMonths(preset) {
   }
   if (preset === 'visible') return months();
   if (typeof preset === 'string' && preset.startsWith('year:')) return yearMonths(preset.slice(5));
-  // Default: current month through M+6 (7 months)
   const list = Array.from({ length: 7 }, (_, i) => shift(current, i)).filter(m => !state?.plan_end || m <= state.plan_end);
   return list.filter(m => available.has(m)).length ? list.filter(m => available.has(m)) : list;
 }
 
-function minutesBaselineLabel(baseline, source = 'planning') {
+function minutesBaselineLabel(baseline) {
   if (baseline === 'draft_baseline') return '保存前计划';
   if (baseline === 'current_sop') return '当前最新SOP';
   if (typeof baseline === 'string' && baseline.startsWith('committee:')) {
     const lvl = Number(baseline.slice(10));
     return `上期${committeeLevels[lvl] || '计委'}`;
   }
-  return source === 'committee' ? '' : '';
+  return '';
 }
 
-function minutesBuildHighlights({
-  months: periodMonths,
-  brandRows,
-  modelRows,
-  grandTotal,
-  grandBase,
-  grandDelta,
-  hasBaseline,
-  baselineLabel,
-  missingModels,
-  pendingModels,
-  upCount,
-  downCount,
-  flatCount,
-  topChanges,
-}) {
-  const items = [];
-  const totalText = grandTotal == null ? '暂无数据' : `${fmt(grandTotal)} 辆`;
-  let overview = `覆盖 ${minutesMonthRangeText(periodMonths)}，共 ${brandRows.length} 个品牌、${modelRows.length} 款车型，SOP 计划合计 ${totalText}`;
-  if (hasBaseline && grandDelta != null) {
-    const pctText = minutesPct(grandDelta, grandBase);
-    const dir = grandDelta > 0 ? '净增' : grandDelta < 0 ? '净减' : '持平';
-    overview += `；较${baselineLabel}${grandDelta === 0 ? '持平' : `${dir} ${fmt(Math.abs(grandDelta))} 辆${pctText ? `（${pctText}）` : ''}`}（上调 ${upCount} 款 / 下调 ${downCount} 款 / 持平 ${flatCount} 款）`;
-  }
-  items.push({ tag: '总体盘子', text: overview + '。', warn: false });
+function minutesNormKey(name) {
+  return String(name || '').normalize('NFKC').replace(/\s+/g, '').replace(/(总计|汇总|合计)$/, '').toLowerCase();
+}
 
-  if (brandRows.length) {
-    const ranked = [...brandRows]
-      .filter(b => b.total != null)
-      .sort((a, b) => (b.total ?? -1) - (a.total ?? -1));
-    if (ranked.length) {
-      const denom = grandTotal && grandTotal > 0 ? grandTotal : ranked.reduce((s, b) => s + (b.total || 0), 0);
-      const parts = ranked.slice(0, 4).map(b => {
-        const share = denom > 0 ? `（${((b.total * 100) / denom).toFixed(1)}%）` : '';
-        const diff = hasBaseline && b.delta != null && b.delta !== 0 ? `，较基准 ${minutesSigned(b.delta)}` : '';
-        return `${b.brand} ${fmt(b.total)} 辆${share}${diff}`;
-      });
-      items.push({ tag: '品牌结构', text: parts.join('；') + (ranked.length > 4 ? ' 等。' : '。'), warn: false });
+function minutesLatestStockFor(brandName, modelName, ps) {
+  const metrics = (state?.plan_metrics || []).filter(r => r.metric === 'monthly_stock');
+  if (!metrics.length) return null;
+  const targets = new Set([JSON.stringify([minutesNormKey(brandName), minutesNormKey(modelName)])]);
+  if (Array.isArray(ps)) {
+    for (const p of ps) targets.add(JSON.stringify([minutesNormKey(p.brand), minutesNormKey(p.model)]));
+    if (ps.some(p => p.summary_generation) && typeof childProducts === 'function') {
+      for (const child of childProducts(ps)) {
+        targets.add(JSON.stringify([minutesNormKey(child.brand), minutesNormKey(child.model)]));
+      }
     }
   }
-
-  if (hasBaseline && topChanges.length) {
-    const maxUp = [...topChanges].filter(m => m.delta > 0).sort((a, b) => b.delta - a.delta)[0];
-    const maxDown = [...topChanges].filter(m => m.delta < 0).sort((a, b) => a.delta - b.delta)[0];
-    const sentences = [];
-    if (maxUp) {
-      const peak = maxUp.peaks.slice(0, 2).map(p => `${minutesMonthLabel(p.month)} ${minutesSigned(p.delta)}`).join('、');
-      sentences.push(`净增最大为 ${maxUp.label}（${minutesSigned(maxUp.delta)} 辆${peak ? `，主要在 ${peak}` : ''}）`);
-    }
-    if (maxDown) {
-      const peak = maxDown.peaks.slice(0, 2).map(p => `${minutesMonthLabel(p.month)} ${minutesSigned(p.delta)}`).join('、');
-      sentences.push(`净减最大为 ${maxDown.label}（${minutesSigned(maxDown.delta)} 辆${peak ? `，主要在 ${peak}` : ''}）`);
-    }
-    if (sentences.length) items.push({ tag: '重点调量', text: sentences.join('；') + '。', warn: false });
+  const byMonth = new Map();
+  for (const row of metrics) {
+    if (!targets.has(JSON.stringify([minutesNormKey(row.brand), minutesNormKey(row.model)]))) continue;
+    if (row.quantity == null || !Number.isFinite(Number(row.quantity))) continue;
+    byMonth.set(row.month, (byMonth.get(row.month) || 0) + Number(row.quantity));
   }
+  if (!byMonth.size) return null;
+  const latestMonth = [...byMonth.keys()].sort().at(-1);
+  return { month: latestMonth, value: Math.round(byMonth.get(latestMonth)) };
+}
 
-  const alerts = [];
-  if (missingModels > 0) alerts.push(`${missingModels} 款车型在所选开放月份内存在未填写计划`);
-  if (pendingModels > 0) alerts.push(`${pendingModels} 款车型在历史月含待确认入库量（未结算）`);
-  if (alerts.length) {
-    items.push({ tag: '关注提示', text: alerts.join('；') + '，建议会后及时核对补齐。', warn: true });
+function minutesResolveOptionMixFor(brandName, modelName, mp) {
+  if (typeof optionMix === 'undefined' || !optionMix?.rows?.length || typeof optionSourceIndex !== 'function') {
+    return [];
   }
-  return items;
+  try {
+    const sourceFor = optionSourceIndex();
+    const generation = optionGeneration({ brand: brandName, model: modelName, products: mp }, sourceFor);
+    const entry = generation ? sourceFor(generation) : null;
+    if (!entry?.groups?.size) return [];
+    const dimNames = [...entry.groups.keys()].sort((a, b) => {
+      const ia = MINUTES_DIM_ORDER.indexOf(a);
+      const ib = MINUTES_DIM_ORDER.indexOf(b);
+      if (ia !== -1 || ib !== -1) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+      return a.localeCompare(b, 'zh-CN');
+    });
+    return dimNames.map(dim => {
+      const rows = entry.groups.get(dim) || [];
+      return {
+        dimension: dim,
+        items: rows
+          .filter(r => r && r.option)
+          .map(r => ({
+            option: String(r.option),
+            share: typeof r.share === 'number' && Number.isFinite(r.share) ? r.share : null,
+            shareText: (typeof optionShareDisplay === 'function' ? optionShareDisplay(r) : '') || (r.share != null ? `${(r.share * 100).toFixed(2)}%` : '—'),
+          })),
+      };
+    }).filter(d => d.items.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function minutesOptionMixBasisLabel() {
+  if (typeof optionMix === 'undefined' || !optionMix) return '';
+  const lbl = optionMix.basis_label || '近28天';
+  const latest = optionMix.latest_date || '';
+  return latest ? `${lbl}，截至 ${latest}` : lbl;
+}
+
+function minutesModelTrendQuery(brandName, modelName, mp) {
+  const summary = mp.find(p => p.summary_generation)?.summary_generation || '';
+  const children = summary && typeof childProducts === 'function' ? childProducts(mp) : [];
+  const members = [...new Set(children.flatMap(p => (typeof productGenerations === 'function' ? productGenerations(p) : (p.generation ? [p.generation] : []))))];
+  const gens = [...new Set(mp.flatMap(p => (typeof productGenerations === 'function' ? productGenerations(p) : (p.generation ? [p.generation] : []))))];
+  const primary = summary || (gens.length ? gens[0] : `${brandName} ${modelName}`);
+  const key = JSON.stringify([primary, members]);
+  return { key, primary, members };
+}
+
+function minutesFormatWeekLabel(period) {
+  const m = /^(?:\d{2}|\d{4})-?W(?:K)?(\d{1,2})$/i.exec(String(period || '').trim());
+  return m ? `WK${m[1].padStart(2, '0')}` : String(period || '');
+}
+
+function minutesExtractWeeklyLockTrend(raw, modelName, periodMonths) {
+  if (!raw || typeof raw !== 'object') return { weeklyLockTrend: null, stageMilestones: [] };
+  const weekBlock = raw.locks?.week;
+  let weeklyLockTrend = null;
+  if (weekBlock?.periods?.length) {
+    const start = Math.max(0, weekBlock.periods.length - 24);
+    const periods = weekBlock.periods.slice(start).map(minutesFormatWeekLabel);
+    const totals = (weekBlock.totals || []).slice(start).map(v => Number(v) || 0);
+    const byDim = weekBlock.by_dimension || {};
+    const dimChoice = raw.locks_default_dimension && byDim[raw.locks_default_dimension]
+      ? raw.locks_default_dimension
+      : (byDim['动力'] ? '动力' : (byDim['版本'] ? '版本' : Object.keys(byDim)[0]));
+    const rawSeries = dimChoice ? (byDim[dimChoice] || []) : [];
+    const series = rawSeries.slice(0, 8).map(s => ({
+      name: String(s.name || ''),
+      values: (s.values || []).slice(start).map(v => Math.max(0, Number(v) || 0)),
+    })).filter(s => s.name && s.values.some(v => v > 0));
+    weeklyLockTrend = {
+      title: `${modelName}周度锁单趋势`,
+      periods,
+      totals,
+      series,
+    };
+  }
+  const monthSet = new Set(periodMonths || []);
+  const seen = new Set();
+  const stageMilestones = [];
+  for (const ann of raw.stage_annotations || []) {
+    const mo = String(ann.date || '').slice(0, 7);
+    const rawText = String(ann.text || '').trim();
+    if (!mo || !monthSet.has(mo) || !rawText) continue;
+    const dedup = `${mo}|${rawText}`;
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    const shortLbl = rawText.length > 14 ? rawText.slice(-10) : rawText;
+    const dayPart = /^\d{4}-(\d{2})-(\d{2})/.exec(ann.date || '');
+    const datePrefix = dayPart ? `${Number(dayPart[1])}/${Number(dayPart[2])}\n` : '';
+    stageMilestones.push({ month: mo, label: `${datePrefix}${shortLbl}` });
+    if (stageMilestones.length >= 2) break;
+  }
+  return { weeklyLockTrend, stageMilestones };
+}
+
+function minutesFetchModelTrend(brandName, modelName, mp) {
+  const { key, primary, members } = minutesModelTrendQuery(brandName, modelName, mp);
+  if (minutesTrendCache.has(key)) return minutesTrendCache.get(key);
+  const qs = new URLSearchParams({ generation: primary });
+  if (members.length) qs.set('members', members.join(','));
+  const entry = { status: 'loading', data: null, promise: null };
+  entry.promise = api('/api/order-trend?' + qs.toString())
+    .then(res => {
+      entry.status = 'done';
+      entry.data = res && typeof res === 'object' ? res : null;
+      return entry.data;
+    })
+    .catch(() => {
+      entry.status = 'error';
+      entry.data = null;
+      return null;
+    });
+  minutesTrendCache.set(key, entry);
+  return entry;
+}
+
+function minutesEnsureTrendDataForModel(model, onReady) {
+  const pending = [];
+  for (const b of model.brandRows || []) {
+    for (const m of b.models || []) {
+      const mp = m._products || [];
+      if (!mp.length) continue;
+      const entry = minutesFetchModelTrend(m.brand, m.model, mp);
+      if (entry.status === 'loading' && entry.promise) pending.push(entry.promise);
+    }
+  }
+  if (!pending.length) return null;
+  const all = Promise.allSettled(pending).then(() => {
+    if (typeof onReady === 'function') onReady();
+  });
+  return all;
+}
+
+function minutesEnsureOptionMix(onReady) {
+  if ((typeof optionMix !== 'undefined' && optionMix) || (typeof optionMixError !== 'undefined' && optionMixError)) {
+    return null;
+  }
+  const reqId = typeof optionRequestId !== 'undefined' ? ++optionRequestId : 0;
+  return api('/api/option-mix')
+    .then(fresh => {
+      if (typeof optionRequestId !== 'undefined' && reqId !== optionRequestId) return;
+      if (typeof optionMix !== 'undefined') optionMix = fresh;
+      if (typeof onReady === 'function') onReady();
+    })
+    .catch(err => {
+      if (typeof optionRequestId !== 'undefined' && reqId !== optionRequestId) return;
+      if (typeof optionMixError !== 'undefined') optionMixError = err.message || '选配数据读取失败';
+      if (typeof onReady === 'function') onReady();
+    });
 }
 
 function minutesFinalizeModel(base) {
-  const { brandRows, modelRows, periodMonths, hasBaseline, baselineLabel } = base;
+  const { brandRows, modelRows, periodMonths, hasBaseline } = base;
   const grandMonths = periodMonths.map(m => minutesSumKnown(brandRows.map(b => b.monthly[m])));
   const grandBaseMonths = periodMonths.map(m => minutesSumKnown(brandRows.map(b => b.baseMonthly[m])));
   const grandTotal = minutesSumKnown(brandRows.map(b => b.total));
   const grandBase = minutesSumKnown(brandRows.map(b => b.baseTotal));
   const grandDelta = hasBaseline && grandTotal != null && grandBase != null ? grandTotal - grandBase : null;
 
-  let upCount = 0;
-  let downCount = 0;
-  let flatCount = 0;
-  const topChanges = [];
-  for (const row of modelRows) {
-    if (!hasBaseline) continue;
-    if (row.delta != null) {
-      if (row.delta > 0) upCount++;
-      else if (row.delta < 0) downCount++;
-      else flatCount++;
+  // Build lockOverview from models that have lock data
+  let lockOverview = null;
+  if (base.mode === 'ppt' && modelRows.some(m => m.recentLock?.value != null)) {
+    const monthCounts = new Map();
+    for (const m of modelRows) {
+      if (m.recentLock?.month) monthCounts.set(m.recentLock.month, (monthCounts.get(m.recentLock.month) || 0) + 1);
     }
-    if ((row.delta != null && row.delta !== 0) || row.absMonthlyChange > 0) {
-      topChanges.push(row);
+    const latestMonth = [...monthCounts.keys()].sort().at(-1) || '';
+    if (latestMonth) {
+      const items = [];
+      let totalLock = 0;
+      let hasAny = false;
+      for (const m of modelRows) {
+        const lockVal = m.lockMonthly?.[latestMonth] ?? (m.recentLock?.month === latestMonth ? m.recentLock.value : null);
+        const curPlan = m.monthly?.[state?.current_month] ?? m.monthly?.[periodMonths[0]] ?? null;
+        if (lockVal != null) { totalLock += lockVal; hasAny = true; }
+        items.push({
+          brand: m.brand,
+          model: m.model,
+          lock: lockVal,
+          currentPlan: curPlan,
+          periodTotal: m.total,
+        });
+      }
+      if (hasAny) {
+        lockOverview = { latestMonth, totalLock, items };
+      }
     }
   }
-  topChanges.sort((a, b) => Math.abs(b.delta || 0) - Math.abs(a.delta || 0) || b.absMonthlyChange - a.absMonthlyChange);
-
-  const highlights = minutesBuildHighlights({
-    months: periodMonths,
-    brandRows,
-    modelRows,
-    grandTotal,
-    grandBase,
-    grandDelta,
-    hasBaseline,
-    baselineLabel,
-    missingModels: base.missingModels || 0,
-    pendingModels: base.pendingModels || 0,
-    upCount,
-    downCount,
-    flatCount,
-    topChanges,
-  });
 
   const meta = state?.meta || {};
   const cutoff = meta.exact_cutoff_date || meta.data_through || meta.latest_month || '';
@@ -251,11 +465,7 @@ function minutesFinalizeModel(base) {
     grandTotal,
     grandBase,
     grandDelta,
-    upCount,
-    downCount,
-    flatCount,
-    topChanges,
-    highlights,
+    lockOverview,
     salesThrough,
     planEndLabel: state?.plan_end ? minutesMonthLabel(state.plan_end) : '',
     generatedAt,
@@ -263,20 +473,21 @@ function minutesFinalizeModel(base) {
 }
 
 function minutesBuildFromPlanning(config) {
-  const brandScope = config.brandScope || 'current';
-  const ps = minutesBrandFilter(brandScope, products());
+  const mode = config.mode === 'word' ? 'word' : 'ppt';
+  const level = Number(config.level) || (mode === 'ppt' ? 1 : 2);
+  const brandScope = level === 2 ? 'all' : (config.brandScope || 'all');
+  const ps = minutesBrandFilter(brandScope, products(), level);
   const periodMonths = minutesResolveMonths(config.monthPreset || 'm6_future');
   const drafts = typeof gridDraft !== 'undefined' && gridDraft ? gridMonthDrafts() : null;
   const baseline = config.baseline || 'none';
   const committeeLevel = baseline.startsWith('committee:') ? Number(baseline.slice(10)) : 0;
   const hasBaseline = baseline === 'draft_baseline' || (committeeLevel >= 1 && committeeLevel <= 3);
-  const baselineLabel = minutesBaselineLabel(baseline, 'planning');
+  const baselineLabel = minutesBaselineLabel(baseline);
 
   const orderedBrands = [...new Set([...brands, ...ps.map(p => p.brand)])];
   const brandRows = [];
   const modelRows = [];
-  let missingModels = 0;
-  let pendingModels = 0;
+  const lockCandidates = [state.current_month, shift(state.current_month, -1), shift(state.current_month, -2)];
 
   for (const b of orderedBrands) {
     const bp = ps.filter(p => p.brand === b);
@@ -287,21 +498,16 @@ function minutesBuildFromPlanning(config) {
       const groupKey = `${b}|${mName}`;
       const monthly = {};
       const baseMonthly = {};
+      const lockMonthly = {};
       const monthDeltas = [];
-      let absMonthlyChange = 0;
-      let hasMissing = false;
-      let hasPending = false;
       for (const month of periodMonths) {
         const draft = drafts?.get(month) || null;
         const q = displayedSop(mp, month, true, draft);
         const val = q.value;
         monthly[month] = val;
-        if (month >= state.current_month && isPlanMonthOpen(month) && val == null && mp.some(p => canEditProduct(p, month))) {
-          hasMissing = true;
-        }
-        if (month < state.current_month && pendingReceiptSummary(mp, month, true).pending) {
-          hasPending = true;
-        }
+        const lq = sumSales(mp, month, salesIndex, true);
+        lockMonthly[month] = lq.value != null ? lq.value : sumSales(mp, month, salesIndex, false).value;
+
         let baseVal = null;
         if (baseline === 'draft_baseline') {
           baseVal = displayedSop(mp, month, true, null).value;
@@ -310,17 +516,25 @@ function minutesBuildFromPlanning(config) {
         }
         baseMonthly[month] = baseVal;
         if (hasBaseline && val != null && baseVal != null && val !== baseVal) {
-          const d = val - baseVal;
-          monthDeltas.push({ month, delta: d, abs: Math.abs(d) });
-          absMonthlyChange += Math.abs(d);
+          monthDeltas.push({ month, delta: val - baseVal, abs: Math.abs(val - baseVal) });
         }
       }
-      if (hasMissing) missingModels++;
-      if (hasPending) pendingModels++;
       const total = minutesSumKnown(periodMonths.map(m => monthly[m]));
       const baseTotal = minutesSumKnown(periodMonths.map(m => baseMonthly[m]));
       const delta = hasBaseline && total != null && baseTotal != null ? total - baseTotal : null;
-      const peaks = monthDeltas.sort((a, b) => b.abs - a.abs).slice(0, 3);
+      const peaks = monthDeltas.sort((a, b2) => b2.abs - a.abs).slice(0, 3);
+
+      let recentLock = null;
+      for (const lm of lockCandidates) {
+        if (!lm) continue;
+        const lq = sumSales(mp, lm, salesIndex, true);
+        const lv = lq.value != null ? lq.value : sumSales(mp, lm, salesIndex, false).value;
+        if (lv != null) {
+          recentLock = { month: lm, value: lv };
+          lockMonthly[lm] = lv;
+          break;
+        }
+      }
 
       const versions = [];
       if (config.includeVersions) {
@@ -354,19 +568,30 @@ function minutesBuildFromPlanning(config) {
         }
       }
 
+      const trendEntry = mode === 'ppt' ? minutesTrendCache.get(minutesModelTrendQuery(b, mName, mp).key) : null;
+      const { weeklyLockTrend, stageMilestones } = trendEntry?.data
+        ? minutesExtractWeeklyLockTrend(trendEntry.data, mName, periodMonths)
+        : { weeklyLockTrend: null, stageMilestones: [] };
+
       const row = {
         brand: b,
         model: mName,
         label: `${b} ${mName}`,
-        modelKey: groupKey,
+        isRoot: true,
         monthly,
         baseMonthly,
+        lockMonthly,
         total,
         baseTotal,
         delta,
         peaks,
-        absMonthlyChange,
         versions,
+        recentLock,
+        latestStock: mode === 'ppt' ? minutesLatestStockFor(b, mName, mp) : null,
+        optionMix: level === 3 ? minutesResolveOptionMixFor(b, mName, mp) : [],
+        weeklyLockTrend,
+        stageMilestones,
+        _products: mp,
       };
       bModels.push(row);
       modelRows.push(row);
@@ -391,55 +616,46 @@ function minutesBuildFromPlanning(config) {
     });
   }
 
-  // Latest lock-order reference for KPI 4
-  const lockCandidates = [state.current_month, shift(state.current_month, -1), shift(state.current_month, -2)];
-  let lockRef = null;
-  for (const m of lockCandidates) {
-    const total = sumSales(ps, m, salesIndex, true);
-    const val = total.value != null ? total.value : sumSales(ps, m, salesIndex, false).value;
-    if (val != null) {
-      lockRef = { month: m, value: val };
-      break;
-    }
-  }
-
-  const mode = config.mode === 'word' ? 'word' : 'ppt';
-  const effectiveLevel = config.level ?? (mode === 'word' ? 3 : 1);
-  const levelBrand = brandScope.startsWith('brand:') ? brandScope.slice(6) : (brandRows.length === 1 ? brandRows[0].brand : '');
-  const levelLabel = minutesLevelName(effectiveLevel, levelBrand);
+  const levelBrand = level === 3 ? (brandRows[0]?.brand || (brandScope.startsWith('brand:') ? brandScope.slice(6) : '')) : '';
+  const levelLabel = minutesLevelName(level, levelBrand);
   return minutesFinalizeModel({
     source: 'planning',
     mode,
-    theme: config.theme === 'redhead' ? 'redhead' : 'executive',
-    level: effectiveLevel,
+    level,
     levelLabel,
-    title: (config.title || '').trim() || `${minutesMonthLabel(config.period || state.current_month)} ${levelLabel}会议纪要`,
+    title: (config.title || '').trim(),
     period: config.period || state.current_month,
     meetingNo: config.meetingNo || 1,
     meetingDate: config.meetingDate || (state?.now?.slice(0, 10) || ''),
+    meetingTime: (config.meetingTime || '').trim(),
+    location: (config.location || '').trim(),
+    attendees: (config.attendees || '').trim(),
     host: (config.host || '').trim(),
-    scopeLabel: minutesScopeLabel(brandScope, brandRows.map(b => b.brand)),
+    author: access?.user || owner || '',
+    reviewer: (config.reviewer || '').trim(),
+    reportTo: (config.reportTo || '').trim(),
+    mainTo: (config.mainTo || '').trim(),
+    ccTo: (config.ccTo ?? '二级计委成员').trim(),
+    scopeLabel: minutesScopeLabel(brandScope, brandRows.map(b => b.brand), level),
     periodMonths,
     brandRows,
     modelRows,
     hasBaseline,
     baselineLabel,
-    missingModels,
-    pendingModels,
-    lockRef,
+    optionMixBasisLabel: level === 3 ? minutesOptionMixBasisLabel() : '',
     sections: {
-      kpis: config.sections?.kpis !== false,
-      highlights: config.sections?.highlights !== false,
-      brandSummary: config.sections?.brandSummary !== false,
-      topChanges: config.sections?.topChanges !== false,
       monthlyTable: config.sections?.monthlyTable !== false,
+      optionMix: level === 3 && config.sections?.optionMix !== false,
+      grandTotal: level === 2 && config.sections?.grandTotal !== false,
+      lockOverview: config.sections?.lockOverview !== false,
+      modelSlides: config.sections?.modelSlides !== false,
+      summarySlides: config.sections?.summarySlides !== false,
       resolutions: config.sections?.resolutions !== false,
       actions: config.sections?.actions !== false,
     },
     includeVersions: Boolean(config.includeVersions),
     resolutions: minutesParseLines(config.resolutionsText),
     actions: minutesParseActions(config.actionsText),
-    author: access?.user || owner || '',
     isDraftPreview: Boolean(drafts && drafts.size),
   });
 }
@@ -447,6 +663,8 @@ function minutesBuildFromPlanning(config) {
 function minutesBuildFromCommittee(config) {
   const detail = config.detail || {};
   const decision = detail.decision || {};
+  const level = Number(config.level) || Number(decision.level) || (config.mode === 'ppt' ? 1 : 2);
+  const mode = config.mode === 'word' ? 'word' : config.mode === 'ppt' ? 'ppt' : (level === 1 ? 'ppt' : 'word');
   const combined = Boolean(config.combined);
   const calendar = config.calendar || { models: new Map(), months: [], columns: [] };
   const monthsHeld = decision.meeting_date ? decision.meeting_date.slice(0, 7) : decision.period;
@@ -456,15 +674,14 @@ function minutesBuildFromCommittee(config) {
     : (rawMonths.length ? rawMonths : [...(calendar.months || [])]);
   const baseline = config.baseline || 'none';
   const hasBaseline = baseline === 'current_sop';
-  const baselineLabel = minutesBaselineLabel(baseline, 'committee');
+  const baselineLabel = minutesBaselineLabel(baseline);
 
-  const brandFilter = config.brandScope && config.brandScope.startsWith('brand:') ? config.brandScope.slice(6) : '';
+  const brandFilter = level === 2 ? '' : (config.brandScope && config.brandScope.startsWith('brand:') ? config.brandScope.slice(6) : (level === 3 ? (decision.brand || '') : ''));
   const summaryModels = detail.summary_models || {};
   const allCalModels = calendar.models || new Map();
   const contributions = typeof archiveContributions === 'function'
     ? archiveContributions(allCalModels, summaryModels)
     : new Map();
-  // Map of modelKey -> per-month counted cells from archiveContributions (zero parent/member double counting).
   const countedByModel = new Map();
   for (const list of contributions.values()) {
     for (const entry of list) countedByModel.set(entry.id, entry.cells);
@@ -488,11 +705,10 @@ function minutesBuildFromCommittee(config) {
     const countedMonthly = {};
     const baseMonthly = {};
     const countedBaseMonthly = {};
+    const lockMonthly = {};
     const monthDeltas = [];
-    let absMonthlyChange = 0;
 
-    // Live products matching this modelKey for optional comparison with current SOP
-    const liveMatches = hasBaseline ? allLiveProducts.filter(p => modelGroupKey(p) === mKey) : [];
+    const liveMatches = allLiveProducts.filter(p => modelGroupKey(p) === mKey);
     const countedCells = countedByModel.has(mKey) ? countedByModel.get(mKey) : cells;
     const hasParentInCal = Boolean(info.parent && summaryModels[info.parent] && allCalModels.has(summaryModels[info.parent]));
 
@@ -504,10 +720,18 @@ function minutesBuildFromCommittee(config) {
       const baseVal = hasBaseline && liveMatches.length ? displayedSop(liveMatches, month, true).value : null;
       baseMonthly[month] = baseVal;
       countedBaseMonthly[month] = countedVal != null || !hasParentInCal ? baseVal : null;
+      lockMonthly[month] = liveMatches.length ? sumSales(liveMatches, month, salesIndex, true).value : null;
       if (hasBaseline && val != null && baseVal != null && val !== baseVal) {
-        const d = val - baseVal;
-        monthDeltas.push({ month, delta: d, abs: Math.abs(d) });
-        absMonthlyChange += Math.abs(d);
+        monthDeltas.push({ month, delta: val - baseVal, abs: Math.abs(val - baseVal) });
+      }
+    }
+
+    let recentLock = null;
+    if (liveMatches.length) {
+      for (const lm of [state.current_month, shift(state.current_month, -1), shift(state.current_month, -2)]) {
+        if (!lm) continue;
+        const lv = sumSales(liveMatches, lm, salesIndex, true).value;
+        if (lv != null) { recentLock = { month: lm, value: lv }; lockMonthly[lm] = lv; break; }
       }
     }
 
@@ -531,23 +755,33 @@ function minutesBuildFromCommittee(config) {
       }
     }
 
+    const trendEntry = mode === 'ppt' && liveMatches.length ? minutesTrendCache.get(minutesModelTrendQuery(info.brand, displayModel, liveMatches).key) : null;
+    const { weeklyLockTrend, stageMilestones } = trendEntry?.data
+      ? minutesExtractWeeklyLockTrend(trendEntry.data, displayModel, periodMonths)
+      : { weeklyLockTrend: null, stageMilestones: [] };
+
     if (!modelMap.has(info.brand)) modelMap.set(info.brand, []);
     modelMap.get(info.brand).push({
       brand: info.brand,
       model: displayModel,
       label: info.name,
-      modelKey: mKey,
       isRoot: !hasParentInCal,
       monthly,
       countedMonthly,
       baseMonthly,
       countedBaseMonthly,
+      lockMonthly,
       total,
       baseTotal,
       delta: hasBaseline && total != null && baseTotal != null ? total - baseTotal : null,
       peaks: monthDeltas.sort((a, b) => b.abs - a.abs).slice(0, 3),
-      absMonthlyChange,
       versions,
+      recentLock,
+      latestStock: mode === 'ppt' && liveMatches.length ? minutesLatestStockFor(info.brand, displayModel, liveMatches) : null,
+      optionMix: level === 3 && liveMatches.length ? minutesResolveOptionMixFor(info.brand, displayModel, liveMatches) : [],
+      weeklyLockTrend,
+      stageMilestones,
+      _products: liveMatches,
     });
   }
 
@@ -576,42 +810,45 @@ function minutesBuildFromCommittee(config) {
     modelRows.push(...(roots.length ? roots : bModels));
   }
 
-  const level = decision.level || (config.mode === 'ppt' ? 1 : 2);
-  const mode = config.mode === 'word' ? 'word' : config.mode === 'ppt' ? 'ppt' : (Number(level) === 1 ? 'ppt' : 'word');
-  const brandName = decision.brand || '';
+  const brandName = level === 3 ? (brandFilter || decision.brand || brandRows[0]?.brand || '') : '';
   return minutesFinalizeModel({
     source: 'committee',
     mode,
-    theme: config.theme === 'redhead' ? 'redhead' : 'executive',
     level,
     levelLabel: minutesLevelName(level, brandName),
-    title: (config.title || '').trim() || `${committeeBatchTitle(decision)} 会议纪要`,
+    title: (config.title || '').trim(),
     period: decision.period || state.current_month,
     meetingNo: decision.meeting_no ?? 1,
     meetingDate: config.meetingDate || decision.meeting_date || '',
+    meetingTime: (config.meetingTime || '').trim(),
+    location: (config.location || '').trim(),
+    attendees: (config.attendees || '').trim(),
     host: (config.host || '').trim(),
-    scopeLabel: brandFilter || committeeScopeName(decision),
+    author: access?.user || decision.owner || '',
+    reviewer: (config.reviewer || '').trim(),
+    reportTo: (config.reportTo || '').trim(),
+    mainTo: (config.mainTo || '').trim(),
+    ccTo: (config.ccTo ?? '二级计委成员').trim(),
+    scopeLabel: level === 2 ? '鸿蒙智行' : (brandFilter || committeeScopeName(decision)),
     periodMonths,
     brandRows,
     modelRows,
     hasBaseline,
     baselineLabel,
-    missingModels: 0,
-    pendingModels: 0,
-    lockRef: null,
+    optionMixBasisLabel: level === 3 ? minutesOptionMixBasisLabel() : '',
     sections: {
-      kpis: config.sections?.kpis !== false,
-      highlights: config.sections?.highlights !== false,
-      brandSummary: config.sections?.brandSummary !== false,
-      topChanges: config.sections?.topChanges !== false,
       monthlyTable: config.sections?.monthlyTable !== false,
+      optionMix: level === 3 && config.sections?.optionMix !== false,
+      grandTotal: level === 2 && config.sections?.grandTotal !== false,
+      lockOverview: config.sections?.lockOverview !== false,
+      modelSlides: config.sections?.modelSlides !== false,
+      summarySlides: config.sections?.summarySlides !== false,
       resolutions: config.sections?.resolutions !== false,
       actions: config.sections?.actions !== false,
     },
     includeVersions: Boolean(config.includeVersions),
     resolutions: minutesParseLines(config.resolutionsText),
     actions: minutesParseActions(config.actionsText),
-    author: access?.user || decision.owner || '',
     recordId: combined ? '' : `#${decision.id}`,
     isDraftPreview: false,
   });
@@ -621,907 +858,667 @@ function buildMinutesModel(config = {}) {
   return config.source === 'committee' ? minutesBuildFromCommittee(config) : minutesBuildFromPlanning(config);
 }
 
-function minutesPalette(theme) {
-  if (theme === 'redhead') {
-    return {
-      isRed: true,
-      accent: '#b42323',
-      lead: '#17458f',
-      titleColor: '#b42323',
-      headerBg: '#f2f4f7',
-      headerText: '#243041',
-      brandBg: '#f3f5f8',
-      totalBg: '#e8ecf2',
-      barColor: '#17458f',
-      kpiBg: '#f6f7f9',
-      kpiBorder: '#dfe3e8',
-      highlightBg: '#f5f7fa',
-      highlightBorder: '#dce2ea',
-      highlightAccent: '#17458f',
-      metaBg: '#f6f7f9',
-      border: '#d6dbe3',
-      tagBg: '#e6ecf5',
-      tagText: '#17458f',
-    };
+// ---------------------------------------------------------------------------
+// Formal Official-Document Word Preview / Inline HTML / Standalone HTML
+// ---------------------------------------------------------------------------
+
+function minutesBuildConclusionSentence(label, periodMonths, total, baseTotal, delta, baselineLabel) {
+  const rng = minutesMonthRangeShort(periodMonths);
+  const totalTxt = total == null ? '待定' : `${fmt(total)}台`;
+  const baseShort = minutesBaseShort(baselineLabel);
+  let diffTxt = '';
+  if (delta != null && baseTotal != null) {
+    if (delta > 0) diffTxt = `，较${baseShort}增加${fmt(delta)}台（${minutesPct(delta, baseTotal)}）`;
+    else if (delta < 0) diffTxt = `，较${baseShort}减少${fmt(Math.abs(delta))}台（${minutesPct(delta, baseTotal)}）`;
+    else diffTxt = `，较${baseShort}持平`;
   }
-  return {
-    isRed: false,
-    accent: '#2859f5',
-    lead: '#13346b',
-    titleColor: '#0f2447',
-    headerBg: '#eef4fc',
-    headerText: '#1e3a63',
-    brandBg: '#edf4fd',
-    totalBg: '#e1ecfa',
-    barColor: '#2859f5',
-    kpiBg: '#fbfdff',
-    kpiBorder: '#dce5f2',
-    highlightBg: '#f8faff',
-    highlightBorder: '#dce6f8',
-    highlightAccent: '#2859f5',
-    metaBg: '#f4f7fc',
-    border: '#dce5f2',
-    tagBg: '#e6eeff',
-    tagText: '#1e46b8',
-  };
+  return `经讨论，本期建议${label}（${rng}）预测总量${totalTxt}${diffTxt}。`;
 }
 
-function renderMinutesBodyInline(model) {
-  const p = minutesPalette(model.theme);
-  const deltaColor = d => (d == null || d === 0 ? '#64748b' : d > 0 ? '#14764a' : '#b42323');
-  const deltaBg = d => (d == null || d === 0 ? '#eef2f6' : d > 0 ? '#e8f7ef' : '#fdeeed');
-  const font = p.isRed
-    ? '"Microsoft YaHei","PingFang SC",sans-serif'
-    : '"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Segoe UI",sans-serif';
-
-  let secNo = 0;
-  const secTitle = (title, note = '') => {
-    secNo++;
-    const num = String(secNo).padStart(2, '0');
-    return `<div style="margin:22px 0 10px;padding-bottom:6px;border-bottom:1px solid ${p.border};font-size:14px;font-weight:700;color:${p.titleColor};">
-      <span style="display:inline-block;padding:1px 6px;margin-right:7px;border-radius:${p.isRed ? '2px' : '4px'};background:${p.isRed ? p.accent : p.lead};color:#ffffff;font-size:11px;">${num}</span>${esc(title)}${note ? `<span style="float:right;font-size:11.5px;font-weight:400;color:#6b7a90;">${esc(note)}</span>` : ''}
-    </div>`;
-  };
-
-  const thStyle = `padding:7px 9px;background:${p.headerBg};color:${p.headerText};font-weight:700;border:1px solid ${p.border};text-align:left;white-space:nowrap;`;
-  const thNum = thStyle + 'text-align:right;';
-  const tdBase = `padding:7px 9px;border:1px solid ${p.border};font-size:12px;color:#1c2a3f;`;
-  const tdNum = tdBase + 'text-align:right;white-space:nowrap;';
-
-  const kpiCards = [];
-  kpiCards.push({
-    label: 'SOP计划总量',
-    value: model.grandTotal == null ? '—' : fmt(model.grandTotal),
-    unit: model.grandTotal == null ? '' : '辆',
-    pill: model.hasBaseline && model.grandDelta != null ? `${minutesSigned(model.grandDelta)} 辆` : '',
-    pillColor: deltaColor(model.grandDelta),
-    pillBg: deltaBg(model.grandDelta),
-    sub: model.hasBaseline && model.grandDelta != null ? (minutesPct(model.grandDelta, model.grandBase) || `较${model.baselineLabel}`) : `${model.periodMonths.length}个月合计`,
-  });
-  kpiCards.push({
-    label: '覆盖车型 / 品牌',
-    value: `${model.modelRows.length}`,
-    unit: `款 / ${model.brandRows.length} 品牌`,
-    pill: '',
-    sub: model.missingModels > 0 ? `${model.missingModels} 款待补填` : '计划覆盖完整',
-  });
-  if (model.hasBaseline) {
-    kpiCards.push({
-      label: `较${model.baselineLabel}`,
-      value: model.grandDelta == null ? '—' : minutesSigned(model.grandDelta),
-      unit: model.grandDelta == null ? '' : '辆',
-      pill: `${model.upCount}↑ ${model.downCount}↓`,
-      pillColor: '#1e3a63',
-      pillBg: '#eef2f7',
-      sub: `持平 ${model.flatCount} 款`,
-    });
-  } else {
-    const avg = model.grandTotal != null && model.periodMonths.length ? Math.round(model.grandTotal / model.periodMonths.length) : null;
-    kpiCards.push({
-      label: '月均计划量',
-      value: avg == null ? '—' : fmt(avg),
-      unit: avg == null ? '' : '辆/月',
-      pill: '',
-      sub: `${minutesMonthLabel(model.periodMonths[0] || '')} 起`,
+function renderOptionMixHtmlTable(optionMix, inline) {
+  const maxCols = Math.max(1, Math.min(5, ...optionMix.map(d => d.items.length)));
+  const tblStyle = 'width:100%;border-collapse:collapse;border:1px solid #000;background:#fff;font-family:SimSun,"宋体",serif;font-size:12px;color:#000;margin:6px 0 10px;';
+  const td = (extra = '') => inline ? `style="border:1px solid #000;padding:5px 4px;text-align:center;vertical-align:middle;background:#fff;color:#000;${extra}"` : (extra ? `style="${extra}"` : '');
+  let body = '';
+  for (const dim of optionMix) {
+    const chunks = [];
+    for (let i = 0; i < dim.items.length; i += maxCols) chunks.push(dim.items.slice(i, i + maxCols));
+    const totalRows = chunks.length * 2;
+    chunks.forEach((chunk, ci) => {
+      const dimCell = ci === 0 ? `<td rowspan="${totalRows}" ${td('font-weight:700;width:22%;')}>${esc(dim.dimension)}</td>` : '';
+      const nameCells = Array.from({ length: maxCols }, (_, j) => {
+        const it = chunk[j];
+        return `<td ${td('font-weight:700;')}>${it ? esc(it.option) : ''}</td>`;
+      }).join('');
+      const shareCells = Array.from({ length: maxCols }, (_, j) => {
+        const it = chunk[j];
+        return `<td ${td()}>${it ? esc(it.shareText) : ''}</td>`;
+      }).join('');
+      body += `<tr>${dimCell}${nameCells}</tr><tr>${shareCells}</tr>`;
     });
   }
-  if (model.lockRef) {
-    kpiCards.push({
-      label: '最新月交车锁单',
-      value: fmt(model.lockRef.value),
-      unit: '辆',
-      pill: minutesMonthLabel(model.lockRef.month),
-      pillColor: '#1e46b8',
-      pillBg: '#edf2ff',
-      sub: '来源锁单参考',
-    });
-  } else {
-    kpiCards.push({
-      label: '重点调量车型',
-      value: `${model.topChanges.length}`,
-      unit: '款',
-      pill: '',
-      sub: model.recordId ? `档案 ${model.recordId}` : '本次决议范围',
-    });
-  }
-
-  let html = `<div style="max-width:840px;margin:0 auto;background:#ffffff;border:1px solid ${p.border};border-radius:${p.isRed ? '2px' : '10px'};overflow:hidden;font-family:${font};color:#1c2a3f;font-size:13px;line-height:1.55;">`;
-  if (!p.isRed) {
-    html += `<div style="height:5px;background:${p.accent};"></div>`;
-  }
-  html += `<div style="padding:28px 34px 24px;">`;
-
-  // Header
-  html += `<div style="padding-bottom:14px;border-bottom:${p.isRed ? `2.5px solid ${p.accent}` : `1px solid ${p.border}`};${p.isRed ? 'text-align:center;' : ''}">`;
-  html += `<div style="font-size:11.5px;color:${p.isRed ? p.accent : '#1e46b8'};font-weight:700;margin-bottom:6px;">${esc(model.levelLabel)}${model.isDraftPreview ? ' · 维护预览稿' : ''}</div>`;
-  html += `<h1 style="margin:0;font-size:22px;font-weight:700;color:${p.titleColor};line-height:1.3;">${esc(model.title)}</h1>`;
-  html += `<p style="margin:5px 0 0;font-size:12.5px;color:#53647c;">${esc(model.scopeLabel)} · 周期 ${esc(minutesMonthRangeText(model.periodMonths))}</p>`;
-  html += `</div>`;
-
-  // Metadata table
-  html += `<table role="presentation" style="width:100%;border-collapse:collapse;margin-top:12px;background:${p.metaBg};border:1px solid ${p.border};">
-    <tr>
-      <td style="padding:8px 12px;font-size:12px;width:25%;"><span style="color:#6b7a90;display:block;font-size:11px;">决议日期</span><strong>${esc(model.meetingDate || '待补填')}</strong></td>
-      <td style="padding:8px 12px;font-size:12px;width:25%;"><span style="color:#6b7a90;display:block;font-size:11px;">会议期次</span><strong>${esc(model.period)} 第 ${esc(model.meetingNo)} 次</strong></td>
-      <td style="padding:8px 12px;font-size:12px;width:25%;"><span style="color:#6b7a90;display:block;font-size:11px;">主持人 / 召集</span><strong>${esc(model.host || '—')}</strong></td>
-      <td style="padding:8px 12px;font-size:12px;width:25%;"><span style="color:#6b7a90;display:block;font-size:11px;">纪要整理</span><strong>${esc(model.author || '—')}</strong></td>
-    </tr>
+  return `<table${inline ? ` style="${tblStyle}"` : ' class="official-table official-mix-table"'}>
+    <thead><tr><th ${td('font-weight:700;width:22%;')}>配置选项</th><th colspan="${maxCols}" ${td('font-weight:700;')}>比例</th></tr></thead>
+    <tbody>${body}</tbody>
   </table>`;
-
-  // KPI Table (4 columns safe in Outlook/Word/WeLink)
-  if (model.sections.kpis) {
-    html += `<table role="presentation" style="width:100%;border-collapse:separate;border-spacing:8px 0;margin:16px -8px 0;"><tr>`;
-    for (const k of kpiCards) {
-      html += `<td style="width:25%;vertical-align:top;background:${p.kpiBg};border:1px solid ${p.kpiBorder};${p.isRed ? `border-top:2.5px solid ${p.accent};` : ''}padding:11px 12px;border-radius:${p.isRed ? '2px' : '8px'};">
-        <div style="font-size:11.5px;color:#5d6f87;font-weight:600;">${esc(k.label)}</div>
-        <div style="font-size:20px;font-weight:700;color:${p.titleColor};margin:3px 0;">${esc(k.value)} <span style="font-size:11.5px;font-weight:500;color:#64748b;">${esc(k.unit)}</span></div>
-        <div style="font-size:11px;color:#64748b;">${k.pill ? `<span style="display:inline-block;padding:1px 6px;margin-right:4px;border-radius:999px;background:${k.pillBg};color:${k.pillColor};font-weight:600;">${esc(k.pill)}</span>` : ''}${esc(k.sub || '')}</div>
-      </td>`;
-    }
-    html += `</tr></table>`;
-  }
-
-  // Highlights
-  if (model.sections.highlights && model.highlights.length) {
-    html += `<div style="margin-top:16px;padding:12px 15px;background:${p.highlightBg};border:1px solid ${p.highlightBorder};border-left:3.5px solid ${p.highlightAccent};border-radius:${p.isRed ? '2px' : '6px'};">
-      <div style="font-size:12.5px;font-weight:700;color:${p.highlightAccent};margin-bottom:6px;">核心结论速览</div>`;
-    for (const item of model.highlights) {
-      const tb = item.warn ? '#fff3d6' : p.tagBg;
-      const tc = item.warn ? '#8a5607' : p.tagText;
-      html += `<div style="font-size:12.5px;color:#24354c;margin:4px 0;"><span style="display:inline-block;padding:1px 6px;margin-right:6px;border-radius:3px;background:${tb};color:${tc};font-size:11px;font-weight:700;">${esc(item.tag)}</span>${esc(item.text)}</div>`;
-    }
-    html += `</div>`;
-  }
-
-  // Brand Summary Table
-  if (model.sections.brandSummary && model.brandRows.length) {
-    html += secTitle('品牌汇总总览', `单位：辆`);
-    html += `<table style="width:100%;border-collapse:collapse;"><thead><tr>
-      <th style="${thStyle}">品牌</th>
-      <th style="${thNum}">车型数</th>
-      <th style="${thNum}">计划合计</th>
-      <th style="${thNum}">占比</th>
-      ${model.hasBaseline ? `<th style="${thNum}">基准合计</th><th style="${thNum}">净调整</th><th style="${thNum}">增减幅</th>` : ''}
-    </tr></thead><tbody>`;
-    const denom = model.grandTotal && model.grandTotal > 0 ? model.grandTotal : 0;
-    for (const b of model.brandRows) {
-      const share = denom && b.total != null ? `${((b.total * 100) / denom).toFixed(1)}%` : '—';
-      html += `<tr>
-        <td style="${tdBase}font-weight:600;">${esc(b.brand)}</td>
-        <td style="${tdNum}">${b.models.filter(m => m.isRoot !== false).length}</td>
-        <td style="${tdNum}font-weight:600;">${b.total == null ? '—' : fmt(b.total)}</td>
-        <td style="${tdNum}">${share}</td>
-        ${model.hasBaseline ? `<td style="${tdNum}">${b.baseTotal == null ? '—' : fmt(b.baseTotal)}</td><td style="${tdNum}color:${deltaColor(b.delta)};font-weight:600;">${minutesSigned(b.delta)}</td><td style="${tdNum}color:${deltaColor(b.delta)};">${minutesPct(b.delta, b.baseTotal) || '—'}</td>` : ''}
-      </tr>`;
-    }
-    html += `<tr style="background:${p.totalBg};font-weight:700;">
-      <td style="${tdBase}font-weight:700;">合计</td>
-      <td style="${tdNum}font-weight:700;">${model.modelRows.length}</td>
-      <td style="${tdNum}font-weight:700;">${model.grandTotal == null ? '—' : fmt(model.grandTotal)}</td>
-      <td style="${tdNum}font-weight:700;">${denom ? '100.0%' : '—'}</td>
-      ${model.hasBaseline ? `<td style="${tdNum}font-weight:700;">${model.grandBase == null ? '—' : fmt(model.grandBase)}</td><td style="${tdNum}color:${deltaColor(model.grandDelta)};font-weight:700;">${minutesSigned(model.grandDelta)}</td><td style="${tdNum}color:${deltaColor(model.grandDelta)};font-weight:700;">${minutesPct(model.grandDelta, model.grandBase) || '—'}</td>` : ''}
-    </tr></tbody></table>`;
-  }
-
-  // Top Changes
-  if (model.sections.topChanges && model.hasBaseline) {
-    html += secTitle('重点调量车型', `对比基准：${model.baselineLabel}`);
-    if (!model.topChanges.length) {
-      html += `<p style="margin:6px 0;font-size:12.5px;color:#64748b;">所选周期内各车型计划量较基准无变动。</p>`;
-    } else {
-      html += `<table style="width:100%;border-collapse:collapse;"><thead><tr>
-        <th style="${thStyle}">车型</th>
-        <th style="${thNum}">基准合计</th>
-        <th style="${thNum}">本期合计</th>
-        <th style="${thNum}">净调整</th>
-        <th style="${thStyle}">主要变动月份</th>
-      </tr></thead><tbody>`;
-      for (const m of model.topChanges.slice(0, 12)) {
-        const peaks = m.peaks.map(pk => `${minutesMonthLabel(pk.month)} ${minutesSigned(pk.delta)}`).join('、') || '—';
-        html += `<tr>
-          <td style="${tdBase}font-weight:600;">${esc(m.label)}</td>
-          <td style="${tdNum}">${m.baseTotal == null ? '—' : fmt(m.baseTotal)}</td>
-          <td style="${tdNum}font-weight:600;">${m.total == null ? '—' : fmt(m.total)}</td>
-          <td style="${tdNum}color:${deltaColor(m.delta)};font-weight:600;">${minutesSigned(m.delta)}</td>
-          <td style="${tdBase}color:#42546d;">${esc(peaks)}</td>
-        </tr>`;
-      }
-      html += `</tbody></table>`;
-    }
-  }
-
-  // Monthly Table
-  if (model.sections.monthlyTable && model.periodMonths.length) {
-    html += secTitle('分月SOP计划明细', '单位：辆');
-    html += `<table style="width:100%;border-collapse:collapse;"><thead><tr>
-      <th style="${thStyle}">品牌 / 车型${model.includeVersions ? ' / 版本' : ''}</th>
-      ${model.periodMonths.map(m => `<th style="${thNum}">${esc(minutesMonthLabel(m))}</th>`).join('')}
-      <th style="${thNum}">合计</th>
-      ${model.hasBaseline ? `<th style="${thNum}">较基准</th>` : ''}
-    </tr></thead><tbody>`;
-    for (const b of model.brandRows) {
-      html += `<tr style="background:${p.brandBg};font-weight:700;">
-        <td style="${tdBase}font-weight:700;">${esc(b.brand)}</td>
-        ${model.periodMonths.map(m => `<td style="${tdNum}font-weight:700;">${b.monthly[m] == null ? '—' : fmt(b.monthly[m])}</td>`).join('')}
-        <td style="${tdNum}font-weight:700;">${b.total == null ? '—' : fmt(b.total)}</td>
-        ${model.hasBaseline ? `<td style="${tdNum}color:${deltaColor(b.delta)};font-weight:700;">${minutesSigned(b.delta)}</td>` : ''}
-      </tr>`;
-      for (const m of b.models) {
-        html += `<tr>
-          <td style="${tdBase}padding-left:18px;">${esc(m.model)}</td>
-          ${model.periodMonths.map(mo => `<td style="${tdNum}">${m.monthly[mo] == null ? '—' : fmt(m.monthly[mo])}</td>`).join('')}
-          <td style="${tdNum}font-weight:600;">${m.total == null ? '—' : fmt(m.total)}</td>
-          ${model.hasBaseline ? `<td style="${tdNum}color:${deltaColor(m.delta)};">${minutesSigned(m.delta)}</td>` : ''}
-        </tr>`;
-        if (model.includeVersions) {
-          for (const v of m.versions || []) {
-            html += `<tr style="background:#fafcff;">
-              <td style="${tdBase}padding-left:32px;color:#4f6078;font-size:11.5px;">${esc(v.version)}</td>
-              ${model.periodMonths.map(mo => `<td style="${tdNum}font-size:11.5px;color:#4f6078;">${v.monthly[mo] == null ? '—' : fmt(v.monthly[mo])}</td>`).join('')}
-              <td style="${tdNum}font-size:11.5px;color:#4f6078;">${v.total == null ? '—' : fmt(v.total)}</td>
-              ${model.hasBaseline ? `<td style="${tdNum}font-size:11.5px;color:${deltaColor(v.delta)};">${minutesSigned(v.delta)}</td>` : ''}
-            </tr>`;
-          }
-        }
-      }
-    }
-    html += `<tr style="background:${p.totalBg};font-weight:700;">
-      <td style="${tdBase}font-weight:700;">合计</td>
-      ${model.grandMonths.map(v => `<td style="${tdNum}font-weight:700;">${v == null ? '—' : fmt(v)}</td>`).join('')}
-      <td style="${tdNum}font-weight:700;">${model.grandTotal == null ? '—' : fmt(model.grandTotal)}</td>
-      ${model.hasBaseline ? `<td style="${tdNum}color:${deltaColor(model.grandDelta)};font-weight:700;">${minutesSigned(model.grandDelta)}</td>` : ''}
-    </tr></tbody></table>`;
-  }
-
-  // Resolutions
-  if (model.sections.resolutions && model.resolutions.length) {
-    html += secTitle('会议决议事项');
-    model.resolutions.forEach((line, i) => {
-      html += `<div style="margin:6px 0;padding:8px 12px;border:1px solid ${p.border};background:#fbfcfe;font-size:12.5px;border-radius:${p.isRed ? '2px' : '6px'};">
-        <strong style="color:${p.accent};margin-right:8px;">${i + 1}.</strong>${esc(line)}
-      </div>`;
-    });
-  }
-
-  // Action Items
-  if (model.sections.actions && model.actions.length) {
-    html += secTitle('后续待办跟踪');
-    html += `<table style="width:100%;border-collapse:collapse;"><thead><tr>
-      <th style="${thStyle}">待办事项</th>
-      <th style="${thStyle}width:130px;">责任人</th>
-      <th style="${thStyle}width:120px;">截止日期</th>
-    </tr></thead><tbody>`;
-    for (const a of model.actions) {
-      html += `<tr>
-        <td style="${tdBase}">${esc(a.task)}</td>
-        <td style="${tdBase}">${esc(a.owner)}</td>
-        <td style="${tdBase}">${esc(a.due)}</td>
-      </tr>`;
-    }
-    html += `</tbody></table>`;
-  }
-
-  // Footer
-  html += `<div style="margin-top:22px;padding-top:10px;border-top:1px solid ${p.border};font-size:11.5px;color:#6b7a90;">
-    销量截至：${esc(model.salesThrough)}${model.planEndLabel ? ` · 计划至：${esc(model.planEndLabel)}` : ''} · 生成时间：${esc(model.generatedAt)}${model.author ? ` · 整理人：${esc(model.author)}` : ''}
-  </div>`;
-  html += `</div></div>`;
-  return html;
 }
 
 function renderMinutesDocument(model, { inlineStyles = false, standalone = false } = {}) {
-  if (inlineStyles) return renderMinutesBodyInline(model);
+  const level = Number(model.level);
+  const months = model.periodMonths;
+  const shortHdrs = minutesShortMonthHeaders(months);
+  const [line1, line2] = minutesDocTitleLines(model);
+  const flatModels = model.brandRows.flatMap(b => b.models);
+  const timeText = model.meetingTime || minutesDefaultTime(model.meetingDate);
 
-  const deltaPill = (delta, base) => {
-    if (delta == null) return '';
-    const tone = minutesTone(delta);
-    const pctText = minutesPct(delta, base);
-    return `<span class="minutes-delta-pill ${tone}">${minutesSigned(delta)}${pctText ? ` (${pctText})` : ''}</span>`;
-  };
-  const deltaClass = delta => `delta-${minutesTone(delta)}`;
+  const agenda = [];
+  if (model.sections.monthlyTable) {
+    for (const m of flatModels) {
+      const hasMix = level === 3 && model.sections.optionMix && m.optionMix?.length > 0;
+      agenda.push(level === 3
+        ? (hasMix ? `${m.model}销售预测、选配项审视` : `${m.model}销售预测审视`)
+        : `${m.brand} ${m.model}销售预测审视`);
+    }
+  }
+  if (level === 2 && model.sections.grandTotal && flatModels.length) {
+    agenda.push('所有车型销售预测合计');
+  }
+
+  const inline = Boolean(inlineStyles);
+  const td = (extra = '') => inline ? `style="border:1px solid #000;padding:5px 4px;text-align:center;vertical-align:middle;background:#fff;color:#000;${extra}"` : (extra ? `style="${extra}"` : '');
+  const tblAttr = inline ? ' style="width:100%;border-collapse:collapse;border:1px solid #000;background:#fff;font-family:SimSun,\'宋体\',serif;font-size:12px;color:#000;margin:6px 0 10px;"' : ' class="official-table"';
+  const h1Attr = inline ? ' style="font-family:SimHei,\'黑体\',sans-serif;font-size:15px;font-weight:700;color:#000;margin:18px 0 8px;"' : ' class="official-h1"';
+  const h2Attr = inline ? ' style="font-family:FangSong,\'仿宋\',serif;font-size:14px;font-weight:700;color:#000;margin:10px 0 6px;"' : ' class="official-h2"';
+  const pAttr = inline ? ' style="font-family:FangSong,\'仿宋\',serif;font-size:14px;color:#000;text-indent:2em;line-height:1.75;margin:4px 0 8px;"' : ' class="official-p"';
 
   let secNo = 0;
-  const secTitle = (title, note = '') => {
+  const h1 = text => {
     secNo++;
-    return `<h3 class="minutes-sec-title"><span class="minutes-sec-num">${String(secNo).padStart(2, '0')}</span><span>${esc(title)}</span>${note ? `<span class="minutes-sec-note">${esc(note)}</span>` : ''}</h3>`;
+    return `<h2${h1Attr}>${minutesCnNum(secNo)}、${esc(text)}</h2>`;
   };
 
-  const avgMonth = model.grandTotal != null && model.periodMonths.length
-    ? Math.round(model.grandTotal / model.periodMonths.length)
-    : null;
+  let bodyHtml = '';
+  if (model.sections.monthlyTable && months.length) {
+    for (const m of flatModels) {
+      const hasMix = level === 3 && model.sections.optionMix && m.optionMix?.length > 0;
+      const disp = level === 3 ? m.model : `${m.brand} ${m.model}`;
+      bodyHtml += h1(level === 3
+        ? (hasMix ? `${m.model}销售预测、选配比例审视` : `${m.model}销售预测审视`)
+        : `${m.brand} ${m.model}销售预测审视`);
+      if (hasMix) bodyHtml += `<h3${h2Attr}>1、${esc(m.model)}销售预测：</h3>`;
+      bodyHtml += `<p${pAttr}>${esc(minutesBuildConclusionSentence(disp, months, m.total, m.baseTotal, m.delta, model.baselineLabel))}</p>`;
 
-  const kpisHtml = !model.sections.kpis ? '' : `<div class="minutes-kpis">
-    <div class="minutes-kpi">
-      <span class="minutes-kpi-label">SOP计划总量</span>
-      <div class="minutes-kpi-value">${model.grandTotal == null ? '—' : fmt(model.grandTotal)}${model.grandTotal == null ? '' : '<small>辆</small>'}</div>
-      <div class="minutes-kpi-foot">${model.hasBaseline && model.grandDelta != null ? deltaPill(model.grandDelta, model.grandBase) : `<span>${model.periodMonths.length}个月累计</span>`}</div>
-    </div>
-    <div class="minutes-kpi">
-      <span class="minutes-kpi-label">覆盖车型 / 品牌</span>
-      <div class="minutes-kpi-value">${model.modelRows.length}<small>款 / ${model.brandRows.length} 品牌</small></div>
-      <div class="minutes-kpi-foot"><span>${model.missingModels > 0 ? `${model.missingModels} 款待补填` : '计划覆盖完整'}</span></div>
-    </div>
-    ${model.hasBaseline
-      ? `<div class="minutes-kpi">
-          <span class="minutes-kpi-label">较${esc(model.baselineLabel)}</span>
-          <div class="minutes-kpi-value">${model.grandDelta == null ? '—' : minutesSigned(model.grandDelta)}${model.grandDelta == null ? '' : '<small>辆</small>'}</div>
-          <div class="minutes-kpi-foot"><span class="minutes-delta-pill up">↑${model.upCount}</span><span class="minutes-delta-pill down">↓${model.downCount}</span><span>平${model.flatCount}</span></div>
-        </div>`
-      : `<div class="minutes-kpi">
-          <span class="minutes-kpi-label">月均计划量</span>
-          <div class="minutes-kpi-value">${avgMonth == null ? '—' : fmt(avgMonth)}${avgMonth == null ? '' : '<small>辆/月</small>'}</div>
-          <div class="minutes-kpi-foot"><span>${esc(minutesMonthLabel(model.periodMonths[0] || ''))} 起</span></div>
-        </div>`}
-    ${model.lockRef
-      ? `<div class="minutes-kpi">
-          <span class="minutes-kpi-label">最新月交车锁单</span>
-          <div class="minutes-kpi-value">${fmt(model.lockRef.value)}<small>辆</small></div>
-          <div class="minutes-kpi-foot"><span class="minutes-delta-pill flat">${esc(minutesMonthLabel(model.lockRef.month))}</span><span>锁单参考</span></div>
-        </div>`
-      : `<div class="minutes-kpi">
-          <span class="minutes-kpi-label">重点调量车型</span>
-          <div class="minutes-kpi-value">${model.topChanges.length}<small>款</small></div>
-          <div class="minutes-kpi-foot"><span>${model.recordId ? `档案 ${esc(model.recordId)}` : '本次决议范围'}</span></div>
-        </div>`}
-  </div>`;
+      const hasModelBase = model.hasBaseline && months.some(mo => m.baseMonthly[mo] != null);
+      const vRows = !model.includeVersions ? '' : (m.versions || []).map(v =>
+        `<tr><td ${td('text-align:left;padding-left:8px;')}>${esc(v.version)}</td>${months.map(mo => `<td ${td()}>${v.monthly[mo] == null ? '—' : fmt(v.monthly[mo])}</td>`).join('')}<td ${td()}>${v.total == null ? '—' : fmt(v.total)}</td></tr>`
+      ).join('');
+      const bRow = !hasModelBase ? '' :
+        `<tr><td ${td()}>上期</td>${months.map(mo => `<td ${td()}>${m.baseMonthly[mo] == null ? '—' : fmt(m.baseMonthly[mo])}</td>`).join('')}<td ${td()}>${m.baseTotal == null ? '—' : fmt(m.baseTotal)}</td></tr>`;
 
-  const highlightsHtml = !model.sections.highlights || !model.highlights.length ? '' : `<div class="minutes-highlights">
-    <div class="minutes-highlights-title">核心结论速览</div>
-    <ul>${model.highlights.map(item => `<li><span class="minutes-tag${item.warn ? ' warn' : ''}">${esc(item.tag)}</span><span>${esc(item.text)}</span></li>`).join('')}</ul>
-  </div>`;
+      bodyHtml += `<table${tblAttr}>
+        <thead><tr><th ${td('font-weight:700;')}>车型</th>${shortHdrs.map(h => `<th ${td('font-weight:700;')}>${esc(h)}</th>`).join('')}<th ${td('font-weight:700;')}>合计</th></tr></thead>
+        <tbody>
+          <tr><td ${td('font-weight:700;')}>${esc(m.model)}</td>${months.map(mo => `<td ${td()}>${m.monthly[mo] == null ? '—' : fmt(m.monthly[mo])}</td>`).join('')}<td ${td('font-weight:700;')}>${m.total == null ? '—' : fmt(m.total)}</td></tr>
+          ${vRows}
+          ${bRow}
+        </tbody>
+      </table>`;
 
-  const denom = model.grandTotal && model.grandTotal > 0 ? model.grandTotal : 0;
-  const brandHtml = !model.sections.brandSummary || !model.brandRows.length ? '' : `<section class="minutes-section">
-    ${secTitle('品牌汇总总览', '单位：辆')}
-    <div class="minutes-table-wrap"><table class="minutes-table"><thead><tr>
-      <th>品牌</th><th class="num">车型数</th><th class="num">计划合计</th><th class="num">占比</th>
-      ${model.hasBaseline ? `<th class="num">基准合计</th><th class="num">净调整</th><th class="num">增减幅</th>` : ''}
-    </tr></thead><tbody>
-      ${model.brandRows.map(b => {
-        const sharePct = denom && b.total != null ? (b.total * 100) / denom : null;
-        return `<tr>
-          <td><strong>${esc(b.brand)}</strong></td>
-          <td class="num">${b.models.filter(m => m.isRoot !== false).length}</td>
-          <td class="num"><strong>${b.total == null ? '<span class="muted">—</span>' : fmt(b.total)}</strong></td>
-          <td class="num">${sharePct == null ? '<span class="muted">—</span>' : `<span class="minutes-share-cell"><span class="minutes-share-bar"><span class="minutes-share-fill" style="width:${Math.min(100, sharePct).toFixed(1)}%"></span></span><span>${sharePct.toFixed(1)}%</span></span>`}</td>
-          ${model.hasBaseline ? `<td class="num">${b.baseTotal == null ? '<span class="muted">—</span>' : fmt(b.baseTotal)}</td><td class="num ${deltaClass(b.delta)}">${minutesSigned(b.delta)}</td><td class="num ${deltaClass(b.delta)}">${minutesPct(b.delta, b.baseTotal) || '—'}</td>` : ''}
-        </tr>`;
-      }).join('')}
-      <tr class="is-total">
-        <td>合计</td><td class="num">${model.modelRows.length}</td>
-        <td class="num">${model.grandTotal == null ? '—' : fmt(model.grandTotal)}</td>
-        <td class="num">${denom ? '100.0%' : '—'}</td>
-        ${model.hasBaseline ? `<td class="num">${model.grandBase == null ? '—' : fmt(model.grandBase)}</td><td class="num ${deltaClass(model.grandDelta)}">${minutesSigned(model.grandDelta)}</td><td class="num ${deltaClass(model.grandDelta)}">${minutesPct(model.grandDelta, model.grandBase) || '—'}</td>` : ''}
-      </tr>
-    </tbody></table></div>
-  </section>`;
-
-  const changesHtml = !model.sections.topChanges || !model.hasBaseline ? '' : `<section class="minutes-section">
-    ${secTitle('重点调量车型', `对比基准：${model.baselineLabel}`)}
-    ${model.topChanges.length
-      ? `<div class="minutes-table-wrap"><table class="minutes-table"><thead><tr>
-          <th>车型</th><th class="num">基准合计</th><th class="num">本期合计</th><th class="num">净调整</th><th>主要变动月份</th>
-        </tr></thead><tbody>
-          ${model.topChanges.slice(0, 12).map(m => `<tr>
-            <td><strong>${esc(m.label)}</strong></td>
-            <td class="num">${m.baseTotal == null ? '<span class="muted">—</span>' : fmt(m.baseTotal)}</td>
-            <td class="num"><strong>${m.total == null ? '<span class="muted">—</span>' : fmt(m.total)}</strong></td>
-            <td class="num ${deltaClass(m.delta)}">${minutesSigned(m.delta)}</td>
-            <td class="minutes-peak-list">${esc(m.peaks.map(pk => `${minutesMonthLabel(pk.month)} ${minutesSigned(pk.delta)}`).join('、') || '—')}</td>
-          </tr>`).join('')}
-        </tbody></table></div>`
-      : '<p style="margin:6px 0;color:#64748b;font-size:12.5px;">所选周期内各车型计划量较基准无变动。</p>'}
-  </section>`;
-
-  const monthlyHtml = !model.sections.monthlyTable || !model.periodMonths.length ? '' : `<section class="minutes-section">
-    ${secTitle('分月SOP计划明细', '单位：辆')}
-    <div class="minutes-table-wrap"><table class="minutes-table"><thead><tr>
-      <th>品牌 / 车型${model.includeVersions ? ' / 版本' : ''}</th>
-      ${model.periodMonths.map(m => `<th class="num">${esc(minutesMonthLabel(m))}</th>`).join('')}
-      <th class="num">合计</th>
-      ${model.hasBaseline ? '<th class="num">较基准</th>' : ''}
-    </tr></thead><tbody>
-      ${model.brandRows.map(b => {
-        const bRow = `<tr class="is-brand"><td>${esc(b.brand)}</td>${model.periodMonths.map(m => `<td class="num">${b.monthly[m] == null ? '<span class="muted">—</span>' : fmt(b.monthly[m])}</td>`).join('')}<td class="num">${b.total == null ? '—' : fmt(b.total)}</td>${model.hasBaseline ? `<td class="num ${deltaClass(b.delta)}">${minutesSigned(b.delta)}</td>` : ''}</tr>`;
-        const mRows = b.models.map(m => {
-          const main = `<tr><td style="padding-left:20px;">${esc(m.model)}</td>${model.periodMonths.map(mo => `<td class="num">${m.monthly[mo] == null ? '<span class="muted">—</span>' : fmt(m.monthly[mo])}</td>`).join('')}<td class="num"><strong>${m.total == null ? '—' : fmt(m.total)}</strong></td>${model.hasBaseline ? `<td class="num ${deltaClass(m.delta)}">${minutesSigned(m.delta)}</td>` : ''}</tr>`;
-          const vRows = !model.includeVersions ? '' : (m.versions || []).map(v =>
-            `<tr class="is-version"><td>${esc(v.version)}</td>${model.periodMonths.map(mo => `<td class="num">${v.monthly[mo] == null ? '<span class="muted">—</span>' : fmt(v.monthly[mo])}</td>`).join('')}<td class="num">${v.total == null ? '—' : fmt(v.total)}</td>${model.hasBaseline ? `<td class="num ${deltaClass(v.delta)}">${minutesSigned(v.delta)}</td>` : ''}</tr>`
-          ).join('');
-          return main + vRows;
-        }).join('');
-        return bRow + mRows;
-      }).join('')}
-      <tr class="is-total"><td>合计</td>${model.grandMonths.map(v => `<td class="num">${v == null ? '—' : fmt(v)}</td>`).join('')}<td class="num">${model.grandTotal == null ? '—' : fmt(model.grandTotal)}</td>${model.hasBaseline ? `<td class="num ${deltaClass(model.grandDelta)}">${minutesSigned(model.grandDelta)}</td>` : ''}</tr>
-    </tbody></table></div>
-  </section>`;
-
-  const resolutionsHtml = !model.sections.resolutions || !model.resolutions.length ? '' : `<section class="minutes-section">
-    ${secTitle('会议决议事项')}
-    <ol class="minutes-resolutions">${model.resolutions.map((line, i) => `<li><span class="minutes-res-index">${i + 1}</span><span>${esc(line)}</span></li>`).join('')}</ol>
-  </section>`;
-
-  const actionsHtml = !model.sections.actions || !model.actions.length ? '' : `<section class="minutes-section">
-    ${secTitle('后续待办跟踪')}
-    <div class="minutes-table-wrap"><table class="minutes-table"><thead><tr>
-      <th>待办事项</th><th style="width:130px;">责任人</th><th style="width:120px;">截止日期</th>
-    </tr></thead><tbody>
-      ${model.actions.map(a => `<tr><td>${esc(a.task)}</td><td>${esc(a.owner)}</td><td>${esc(a.due)}</td></tr>`).join('')}
-    </tbody></table></div>
-  </section>`;
-
-  const paper = `<article class="minutes-paper theme-${model.theme}">
-    <header class="minutes-header">
-      <div class="minutes-header-top">
-        <span class="minutes-level-pill">${esc(model.levelLabel)}${model.isDraftPreview ? ' · 维护预览稿' : ''}</span>
-        <span class="minutes-doc-code">${esc(model.period)} · 第 ${esc(model.meetingNo)} 次${model.recordId ? ` · ${esc(model.recordId)}` : ''}</span>
-      </div>
-      <h1 class="minutes-doc-title">${esc(model.title)}</h1>
-      <p class="minutes-doc-subtitle">${esc(model.scopeLabel)} · 计划覆盖 ${esc(minutesMonthRangeText(model.periodMonths))}</p>
-      <div class="minutes-meta-grid">
-        <div class="minutes-meta-item"><span>决议日期</span><strong>${esc(model.meetingDate || '待补填')}</strong></div>
-        <div class="minutes-meta-item"><span>会议期次</span><strong>${esc(model.period)} 第 ${esc(model.meetingNo)} 次</strong></div>
-        <div class="minutes-meta-item"><span>主持人 / 召集</span><strong>${esc(model.host || '—')}</strong></div>
-        <div class="minutes-meta-item"><span>纪要整理</span><strong>${esc(model.author || '—')}</strong></div>
-      </div>
-    </header>
-    ${kpisHtml}
-    ${highlightsHtml}
-    ${brandHtml}
-    ${changesHtml}
-    ${monthlyHtml}
-    ${resolutionsHtml}
-    ${actionsHtml}
-    <footer class="minutes-doc-footer">
-      <span>销量截至：${esc(model.salesThrough)}${model.planEndLabel ? ` · 计划至：${esc(model.planEndLabel)}` : ''}</span>
-      <span>生成时间：${esc(model.generatedAt)}${model.author ? ` · 整理人：${esc(model.author)}` : ''}</span>
-    </footer>
-  </article>`;
-
-  if (!standalone) return paper;
-
-  // Standalone offline HTML export embeds exact styling directly.
-  const embeddedCss = `
-    *{box-sizing:border-box}
-    body{margin:0;padding:28px 18px;background:#e9eef5;font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;color:#1c2a3f}
-    .minutes-paper{max-width:860px;margin:0 auto;background:#fff;border:1px solid #d5deeb;border-radius:10px;box-shadow:0 10px 30px rgba(15,39,82,.08);padding:34px 38px 30px;font-size:13px;line-height:1.55;overflow:hidden;position:relative}
-    .minutes-paper.theme-executive::before{content:"";position:absolute;inset:0 0 auto 0;height:5px;background:linear-gradient(90deg,#13346b 0%,#2859f5 65%,#3b82f6 100%)}
-    .minutes-header{display:flex;flex-direction:column;gap:8px;padding-bottom:16px;border-bottom:1px solid #e1e8f2}
-    .minutes-header-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-    .minutes-level-pill{display:inline-flex;padding:3px 10px;border-radius:999px;background:#edf2ff;color:#1e46b8;font-size:11.5px;font-weight:700}
-    .minutes-doc-code{font-size:11.5px;color:#6b7a90}
-    .minutes-doc-title{margin:2px 0 0;font-size:22px;font-weight:700;color:#0f2447;line-height:1.3}
-    .minutes-doc-subtitle{margin:0;font-size:13px;color:#53647c}
-    .minutes-meta-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 14px;margin-top:10px;padding:11px 14px;border-radius:8px;background:#f4f7fc;border:1px solid #e3eaf4}
-    .minutes-meta-item{display:flex;flex-direction:column;gap:1px}.minutes-meta-item span{font-size:11px;color:#6b7a90}.minutes-meta-item strong{font-size:12.5px;color:#162a47}
-    .minutes-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:18px}
-    .minutes-kpi{background:#fbfdff;border:1px solid #dce5f2;border-radius:10px;padding:13px 14px;display:flex;flex-direction:column;gap:4px}
-    .minutes-kpi-label{font-size:11.5px;color:#5d6f87;font-weight:600}.minutes-kpi-value{font-size:21px;font-weight:700;color:#0f2447;line-height:1.2;font-variant-numeric:tabular-nums}.minutes-kpi-value small{font-size:12px;font-weight:500;color:#64748b;margin-left:2px}
-    .minutes-kpi-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:#64748b}
-    .minutes-delta-pill{display:inline-flex;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:650}.minutes-delta-pill.up{background:#e8f7ef;color:#14764a}.minutes-delta-pill.down{background:#fdeeed;color:#b42323}.minutes-delta-pill.flat{background:#eef2f6;color:#4b5c74}
-    .minutes-highlights{margin-top:16px;padding:13px 16px;border-radius:8px;background:#f8faff;border:1px solid #dce6f8;border-left:3.5px solid #2859f5}
-    .minutes-highlights-title{margin:0 0 8px;font-size:12.5px;font-weight:700;color:#163a75}.minutes-highlights ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
-    .minutes-highlights li{display:flex;align-items:baseline;gap:8px;font-size:12.5px;color:#24354c}.minutes-tag{flex:0 0 auto;padding:1px 6px;border-radius:4px;background:#e6eeff;color:#1e46b8;font-size:11px;font-weight:700}.minutes-tag.warn{background:#fff3d6;color:#8a5607}
-    .minutes-section{margin-top:22px}.minutes-sec-title{display:flex;align-items:center;gap:8px;margin:0 0 10px;padding-bottom:6px;border-bottom:1px solid #e1e8f2;font-size:14px;font-weight:700;color:#0f2447}
-    .minutes-sec-num{display:inline-flex;align-items:center;justify-content:center;width:22px;height:20px;border-radius:5px;background:#13346b;color:#fff;font-size:11px;font-weight:700}.minutes-sec-note{margin-left:auto;font-size:11.5px;font-weight:500;color:#6b7a90}
-    .minutes-table-wrap{width:100%;overflow-x:auto;border:1px solid #dce5f2;border-radius:8px}.minutes-table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
-    .minutes-table th,.minutes-table td{padding:7px 9px;border-bottom:1px solid #e6ecf4;border-right:1px solid #eef2f7;text-align:left;vertical-align:middle}.minutes-table tr>:last-child{border-right:0}.minutes-table tbody tr:last-child>*{border-bottom:0}
-    .minutes-table thead th{background:#eef4fc;color:#1e3a63;font-weight:700;white-space:nowrap;border-bottom:1px solid #cfdced}.minutes-table th.num,.minutes-table td.num{text-align:right;white-space:nowrap}
-    .minutes-table tr.is-brand>*{background:#edf4fd;font-weight:700;color:#163058}.minutes-table tr.is-total>*{background:#e1ecfa;font-weight:700;color:#102a56;border-top:1.5px solid #9ab3d4}
-    .minutes-table tr.is-version>td:first-child{padding-left:24px;color:#4f6078}.minutes-table tr.is-version>*{background:#fafcff;font-size:11.5px}
-    .muted{color:#8b98aa}.delta-up{color:#14764a;font-weight:650}.delta-down{color:#b42323;font-weight:650}.delta-flat{color:#7a8799}
-    .minutes-share-cell{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px}.minutes-share-bar{display:inline-block;width:56px;height:6px;border-radius:999px;background:#e4ecf7;overflow:hidden}.minutes-share-fill{display:block;height:100%;border-radius:999px;background:#2859f5}
-    .minutes-resolutions{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:7px}.minutes-resolutions li{display:flex;gap:10px;padding:9px 12px;border:1px solid #e2e9f2;border-radius:8px;background:#fbfcfe;font-size:12.5px}
-    .minutes-res-index{flex:0 0 auto;width:20px;height:20px;border-radius:999px;background:#edf2ff;color:#1e46b8;font-size:11.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
-    .minutes-doc-footer{margin-top:24px;padding-top:12px;border-top:1px solid #e1e8f2;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:11.5px;color:#6b7a90}
-    .minutes-paper.theme-redhead{border-radius:2px;border-color:#d6dbe3}.minutes-paper.theme-redhead .minutes-header{text-align:center;align-items:center;border-bottom:2.5px solid #b42323;position:relative}.minutes-paper.theme-redhead .minutes-header::after{content:"";position:absolute;left:0;right:0;bottom:-6px;height:1px;background:#b42323}
-    .minutes-paper.theme-redhead .minutes-header-top{justify-content:center}.minutes-paper.theme-redhead .minutes-level-pill{background:transparent;color:#b42323;border:1px solid #b42323;border-radius:2px}.minutes-paper.theme-redhead .minutes-doc-title{color:#b42323}
-    .minutes-paper.theme-redhead .minutes-meta-grid{width:100%;text-align:left;background:#f6f7f9;border-radius:2px}.minutes-paper.theme-redhead .minutes-kpi{background:#f6f7f9;border-top:2.5px solid #b42323;border-radius:2px}.minutes-paper.theme-redhead .minutes-kpi-value{color:#b42323}
-    .minutes-paper.theme-redhead .minutes-highlights{background:#f5f7fa;border-left:3.5px solid #17458f;border-radius:2px}.minutes-paper.theme-redhead .minutes-highlights-title{color:#17458f}.minutes-paper.theme-redhead .minutes-tag{background:#e6ecf5;color:#17458f;border-radius:2px}
-    .minutes-paper.theme-redhead .minutes-sec-title{color:#b42323}.minutes-paper.theme-redhead .minutes-sec-num{background:#b42323;border-radius:2px}.minutes-paper.theme-redhead .minutes-table thead th{background:#f2f4f7;color:#243041}
-    .minutes-paper.theme-redhead .minutes-table tr.is-brand>*{background:#f3f5f8;color:#1c2a3f}.minutes-paper.theme-redhead .minutes-table tr.is-total>*{background:#e8ecf2;color:#111d2e}.minutes-paper.theme-redhead .minutes-share-fill{background:#17458f}
-    .minutes-paper.theme-redhead .minutes-res-index{background:#b42323;color:#fff;border-radius:2px}
-    @media print{@page{size:A4 portrait;margin:12mm}body{padding:0;background:#fff}.minutes-paper{max-width:none;border:0;box-shadow:none;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}.minutes-kpi,.minutes-highlights,.minutes-table tr,.minutes-resolutions li{break-inside:avoid}}
-  `;
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(model.title)}</title><style>${embeddedCss}</style></head><body>${paper}</body></html>`;
-}
-
-function renderMinutesMarkdown(model) {
-  const lines = [];
-  lines.push(`# ${model.title}`);
-  lines.push('');
-  lines.push(`> **级别**：${model.levelLabel} | **期次**：${model.period} 第 ${model.meetingNo} 次 | **决议日期**：${model.meetingDate || '待补填'} | **范围**：${model.scopeLabel}`);
-  if (model.host) lines.push(`> **主持人**：${model.host} | **纪要整理**：${model.author || '—'}`);
-  lines.push('');
-
-  if (model.sections.highlights && model.highlights.length) {
-    lines.push('## 核心结论速览');
-    for (const h of model.highlights) lines.push(`- **${h.tag}**：${h.text}`);
-    lines.push('');
-  }
-
-  if (model.sections.brandSummary && model.brandRows.length) {
-    lines.push('## 品牌汇总总览（单位：辆）');
-    const head = ['品牌', '车型数', '计划合计', '占比'];
-    if (model.hasBaseline) head.push('基准合计', '净调整', '增减幅');
-    lines.push(`| ${head.join(' | ')} |`);
-    lines.push(`| ${head.map(() => '---').join(' | ')} |`);
-    const denom = model.grandTotal && model.grandTotal > 0 ? model.grandTotal : 0;
-    for (const b of model.brandRows) {
-      const row = [
-        b.brand,
-        String(b.models.filter(m => m.isRoot !== false).length),
-        b.total == null ? '—' : fmt(b.total),
-        denom && b.total != null ? `${((b.total * 100) / denom).toFixed(1)}%` : '—',
-      ];
-      if (model.hasBaseline) row.push(b.baseTotal == null ? '—' : fmt(b.baseTotal), minutesSigned(b.delta), minutesPct(b.delta, b.baseTotal) || '—');
-      lines.push(`| ${row.join(' | ')} |`);
-    }
-    const totalRow = ['**合计**', String(model.modelRows.length), model.grandTotal == null ? '—' : `**${fmt(model.grandTotal)}**`, denom ? '100.0%' : '—'];
-    if (model.hasBaseline) totalRow.push(model.grandBase == null ? '—' : fmt(model.grandBase), minutesSigned(model.grandDelta), minutesPct(model.grandDelta, model.grandBase) || '—');
-    lines.push(`| ${totalRow.join(' | ')} |`);
-    lines.push('');
-  }
-
-  if (model.sections.topChanges && model.hasBaseline && model.topChanges.length) {
-    lines.push(`## 重点调量车型（对比：${model.baselineLabel}）`);
-    lines.push('| 车型 | 基准合计 | 本期合计 | 净调整 | 主要变动月份 |');
-    lines.push('| --- | --- | --- | --- | --- |');
-    for (const m of model.topChanges.slice(0, 12)) {
-      const peaks = m.peaks.map(pk => `${minutesMonthLabel(pk.month)} ${minutesSigned(pk.delta)}`).join('、') || '—';
-      lines.push(`| ${m.label} | ${m.baseTotal == null ? '—' : fmt(m.baseTotal)} | ${m.total == null ? '—' : fmt(m.total)} | ${minutesSigned(m.delta)} | ${peaks} |`);
-    }
-    lines.push('');
-  }
-
-  if (model.sections.monthlyTable && model.periodMonths.length) {
-    lines.push('## 分月SOP计划明细（单位：辆）');
-    const head = ['品牌 / 车型', ...model.periodMonths.map(minutesMonthLabel), '合计'];
-    if (model.hasBaseline) head.push('较基准');
-    lines.push(`| ${head.join(' | ')} |`);
-    lines.push(`| ${head.map(() => '---').join(' | ')} |`);
-    for (const b of model.brandRows) {
-      const bCells = [`**${b.brand}**`, ...model.periodMonths.map(m => b.monthly[m] == null ? '—' : fmt(b.monthly[m])), b.total == null ? '—' : `**${fmt(b.total)}**`];
-      if (model.hasBaseline) bCells.push(minutesSigned(b.delta));
-      lines.push(`| ${bCells.join(' | ')} |`);
-      for (const m of b.models) {
-        const mCells = [`　${m.model}`, ...model.periodMonths.map(mo => m.monthly[mo] == null ? '—' : fmt(m.monthly[mo])), m.total == null ? '—' : fmt(m.total)];
-        if (model.hasBaseline) mCells.push(minutesSigned(m.delta));
-        lines.push(`| ${mCells.join(' | ')} |`);
-        if (model.includeVersions) {
-          for (const v of m.versions || []) {
-            const vCells = [`　　${v.version}`, ...model.periodMonths.map(mo => v.monthly[mo] == null ? '—' : fmt(v.monthly[mo])), v.total == null ? '—' : fmt(v.total)];
-            if (model.hasBaseline) vCells.push(minutesSigned(v.delta));
-            lines.push(`| ${vCells.join(' | ')} |`);
-          }
-        }
+      if (hasMix) {
+        const basisNote = model.optionMixBasisLabel ? `（${model.optionMixBasisLabel}）` : '';
+        bodyHtml += `<h3${h2Attr}>2、${esc(m.model)}选配比例审视：</h3>`;
+        bodyHtml += `<p${pAttr}>${esc(`${m.model}选配比例参考近期锁单情况${basisNote}整理如下表。`)}</p>`;
+        bodyHtml += renderOptionMixHtmlTable(m.optionMix, inline);
+      } else if (level === 3 && model.sections.optionMix && typeof optionMix !== 'undefined' && !optionMix && !optionMixError) {
+        bodyHtml += `<p${pAttr}>正在读取锁单选配比例…</p>`;
       }
     }
-    const gCells = ['**合计**', ...model.grandMonths.map(v => v == null ? '—' : `**${fmt(v)}**`), model.grandTotal == null ? '—' : `**${fmt(model.grandTotal)}**`];
-    if (model.hasBaseline) gCells.push(minutesSigned(model.grandDelta));
-    lines.push(`| ${gCells.join(' | ')} |`);
-    lines.push('');
+  }
+
+  // L2 ONLY: 所有车型销售预测合计
+  if (level === 2 && model.sections.grandTotal && months.length && flatModels.length) {
+    bodyHtml += h1('所有车型销售预测合计');
+    const brandParts = model.brandRows.filter(b => b.total != null).map(b => `${b.brand}${fmt(b.total)}台`);
+    const baseShort = minutesBaseShort(model.baselineLabel);
+    let dTxt = '';
+    if (model.hasBaseline && model.grandDelta != null && model.grandBase != null) {
+      if (model.grandDelta > 0) dTxt = `，较${baseShort}增加${fmt(model.grandDelta)}台（${minutesPct(model.grandDelta, model.grandBase)}）`;
+      else if (model.grandDelta < 0) dTxt = `，较${baseShort}减少${fmt(Math.abs(model.grandDelta))}台（${minutesPct(model.grandDelta, model.grandBase)}）`;
+      else dTxt = `，较${baseShort}持平`;
+    }
+    bodyHtml += `<p${pAttr}>${esc(`汇总全部${model.brandRows.length}个品牌、${flatModels.length}款车型，本期（${minutesMonthRangeShort(months)}）预测总量合计${model.grandTotal == null ? '待定' : fmt(model.grandTotal) + '台'}${dTxt}。${brandParts.length ? `其中，${brandParts.join('，')}。` : ''}`)}</p>`;
+
+    let gBody = '';
+    for (const b of model.brandRows) {
+      const span = b.models.length + 1;
+      b.models.forEach((m, ri) => {
+        gBody += `<tr>${ri === 0 ? `<td rowspan="${span}" ${td('font-weight:700;')}>${esc(b.brand)}</td>` : ''}<td ${td()}>${esc(m.model)}</td>${months.map(mo => `<td ${td()}>${m.monthly[mo] == null ? '—' : fmt(m.monthly[mo])}</td>`).join('')}<td ${td('font-weight:700;')}>${m.total == null ? '—' : fmt(m.total)}</td></tr>`;
+      });
+      gBody += `<tr><td ${td('font-weight:700;')}>小计</td>${months.map(mo => `<td ${td('font-weight:700;')}>${b.monthly[mo] == null ? '—' : fmt(b.monthly[mo])}</td>`).join('')}<td ${td('font-weight:700;')}>${b.total == null ? '—' : fmt(b.total)}</td></tr>`;
+    }
+    gBody += `<tr><td colspan="2" ${td('font-weight:700;')}>所有车型总计</td>${model.grandMonths.map(v => `<td ${td('font-weight:700;')}>${v == null ? '—' : fmt(v)}</td>`).join('')}<td ${td('font-weight:700;')}>${model.grandTotal == null ? '—' : fmt(model.grandTotal)}</td></tr>`;
+    if (model.hasBaseline) {
+      gBody += `<tr><td colspan="2" ${td()}>上期总计</td>${model.grandBaseMonths.map(v => `<td ${td()}>${v == null ? '—' : fmt(v)}</td>`).join('')}<td ${td()}>${model.grandBase == null ? '—' : fmt(model.grandBase)}</td></tr>`;
+      gBody += `<tr><td colspan="2" ${td()}>较上期变化</td>${months.map((_, i) => {
+        const cur = model.grandMonths[i];
+        const prev = model.grandBaseMonths[i];
+        return `<td ${td()}>${cur != null && prev != null ? minutesSigned(cur - prev) : '—'}</td>`;
+      }).join('')}<td ${td()}>${minutesSigned(model.grandDelta)}</td></tr>`;
+    }
+    bodyHtml += `<table${tblAttr}>
+      <thead><tr><th ${td('font-weight:700;')}>品牌</th><th ${td('font-weight:700;')}>车型</th>${shortHdrs.map(h => `<th ${td('font-weight:700;')}>${esc(h)}</th>`).join('')}<th ${td('font-weight:700;')}>合计</th></tr></thead>
+      <tbody>${gBody}</tbody>
+    </table>`;
   }
 
   if (model.sections.resolutions && model.resolutions.length) {
-    lines.push('## 会议决议事项');
-    model.resolutions.forEach((line, i) => lines.push(`${i + 1}. ${line}`));
-    lines.push('');
+    bodyHtml += h1('会议决议事项');
+    model.resolutions.forEach((line, i) => {
+      bodyHtml += `<p${pAttr}>${esc(`${i + 1}、${line}`)}</p>`;
+    });
   }
 
-  if (model.sections.actions && model.actions.length) {
-    lines.push('## 后续待办跟踪');
-    lines.push('| 待办事项 | 责任人 | 截止日期 |');
-    lines.push('| --- | --- | --- |');
-    for (const a of model.actions) lines.push(`| ${a.task} | ${a.owner} | ${a.due} |`);
-    lines.push('');
+  if (model.sections.actions) {
+    bodyHtml += h1('遗留问题');
+    const list = model.actions.length ? model.actions : [{ task: '', owner: '', due: '' }];
+    bodyHtml += `<table${tblAttr}>
+      <thead><tr><th ${td('font-weight:700;width:10%;')}>序号</th><th ${td('font-weight:700;width:56%;')}>问题描述</th><th ${td('font-weight:700;width:16%;')}>责任人</th><th ${td('font-weight:700;width:18%;')}>建议完成时间</th></tr></thead>
+      <tbody>${list.map((a, i) => `<tr><td ${td()}>${i + 1}</td><td ${td('text-align:left;padding-left:8px;')}>${esc(a.task)}</td><td ${td()}>${esc(a.owner)}</td><td ${td()}>${esc(a.due)}</td></tr>`).join('')}</tbody>
+    </table>`;
   }
 
-  lines.push(`---`);
-  lines.push(`销量截至：${model.salesThrough}${model.planEndLabel ? ` · 计划至：${model.planEndLabel}` : ''} · 生成时间：${model.generatedAt}`);
-  return lines.join('\n');
+  const cnDt = minutesCnDate(model.meetingDate || (model.generatedAt || '').slice(0, 10));
+  const hdrTitle = line2.includes(line1) ? line2 : `${line1}${line2}`;
+
+  const doc = inline
+    ? `<div style="max-width:800px;margin:0 auto;padding:36px 42px;background:#fff;border:1px solid #000;color:#000;font-family:SimSun,'宋体',serif;font-size:13px;line-height:1.6;">
+        <div style="text-align:center;font-size:11px;color:#595959;padding-bottom:5px;border-bottom:1px solid #8c8c8c;margin-bottom:22px;">${esc(hdrTitle)}</div>
+        <div style="text-align:center;font-size:24px;font-weight:700;color:#000;line-height:1.45;margin-bottom:18px;">${esc(line1)}<br>${esc(line2)}</div>
+        <table style="width:100%;border-collapse:collapse;border:1px solid #000;border-top:2px solid #000;margin-bottom:16px;font-size:13px;">
+          <tr><td style="border:1px solid #000;width:18%;text-align:center;font-family:SimHei,'黑体',sans-serif;font-weight:700;padding:7px 6px;">时　　间</td><td style="border:1px solid #000;padding:7px 10px;">${esc(timeText)}</td></tr>
+          <tr><td style="border:1px solid #000;text-align:center;font-family:SimHei,'黑体',sans-serif;font-weight:700;padding:7px 6px;">地　　点</td><td style="border:1px solid #000;padding:7px 10px;">${esc(model.location)}</td></tr>
+          <tr><td style="border:1px solid #000;text-align:center;font-family:SimHei,'黑体',sans-serif;font-weight:700;padding:7px 6px;">召 集 人</td><td style="border:1px solid #000;padding:7px 10px;">${esc(model.host)}</td></tr>
+          <tr><td style="border:1px solid #000;text-align:center;font-family:SimHei,'黑体',sans-serif;font-weight:700;padding:7px 6px;">出席情况</td><td style="border:1px solid #000;padding:7px 10px;">${esc(model.attendees)}</td></tr>
+          <tr><td style="border:1px solid #000;text-align:center;font-family:SimHei,'黑体',sans-serif;font-weight:700;padding:7px 6px;">纪要整理</td><td style="border:1px solid #000;padding:7px 10px;">${esc(model.author)}</td></tr>
+          <tr><td style="border:1px solid #000;text-align:center;font-family:SimHei,'黑体',sans-serif;font-weight:700;padding:7px 6px;">纪要审核</td><td style="border:1px solid #000;padding:7px 10px;">${esc(model.reviewer)}</td></tr>
+          <tr><td style="border:1px solid #000;text-align:center;font-family:SimHei,'黑体',sans-serif;font-weight:700;padding:7px 6px;">议　　题</td><td style="border:1px solid #000;padding:7px 10px;">${agenda.length ? agenda.map((a, i) => `<div>${i + 1}. ${esc(a)}</div>`).join('') : '—'}</td></tr>
+        </table>
+        ${bodyHtml}
+        <div style="margin-top:24px;font-family:FangSong,'仿宋',serif;font-size:14px;">
+          <div style="border-top:1px solid #000;padding:6px 0;">报送：${esc(model.reportTo)}</div>
+          <div style="border-top:1px solid #000;padding:6px 0;">主送：${esc(model.mainTo)}</div>
+          <div style="border-top:1px solid #000;border-bottom:1px solid #000;padding:6px 0;">抄送：${esc(model.ccTo)}</div>
+          ${cnDt ? `<div style="text-align:right;margin-top:14px;">${esc(cnDt)}</div>` : ''}
+        </div>
+      </div>`
+    : `<article class="minutes-paper official-doc">
+        <div class="official-running-header">${esc(hdrTitle)}</div>
+        <h1 class="official-title">${esc(line1)}<br>${esc(line2)}</h1>
+        <table class="official-meta-table">
+          <tbody>
+            <tr><th>时　　间</th><td>${esc(timeText)}</td></tr>
+            <tr><th>地　　点</th><td>${esc(model.location)}</td></tr>
+            <tr><th>召 集 人</th><td>${esc(model.host)}</td></tr>
+            <tr><th>出席情况</th><td>${esc(model.attendees)}</td></tr>
+            <tr><th>纪要整理</th><td>${esc(model.author)}</td></tr>
+            <tr><th>纪要审核</th><td>${esc(model.reviewer)}</td></tr>
+            <tr><th>议　　题</th><td>${agenda.length ? `<ol class="official-agenda">${agenda.map(a => `<li>${esc(a)}</li>`).join('')}</ol>` : '—'}</td></tr>
+          </tbody>
+        </table>
+        <div class="official-body">${bodyHtml}</div>
+        <div class="official-signoff">
+          <div class="signoff-row">报送：${esc(model.reportTo)}</div>
+          <div class="signoff-row">主送：${esc(model.mainTo)}</div>
+          <div class="signoff-row last">抄送：${esc(model.ccTo)}</div>
+          ${cnDt ? `<div class="signoff-date">${esc(cnDt)}</div>` : ''}
+        </div>
+        <div class="official-running-footer"><span>${esc(model.meetingDate || (model.generatedAt || '').slice(0, 10))}</span><span>第 1 页 共 1 页</span></div>
+      </article>`;
+
+  if (!standalone) return doc;
+  const embeddedCss = `
+    *{box-sizing:border-box}
+    body{margin:0;padding:24px 16px;background:#e9eef5;color:#000;font-family:SimSun,"宋体",serif}
+    .minutes-paper.official-doc{max-width:820px;margin:0 auto;padding:38px 46px 32px;background:#fff;border:1px solid #cfcfcf;color:#000;font-size:13px;line-height:1.6}
+    .official-running-header{text-align:center;font-size:11px;color:#595959;padding-bottom:6px;border-bottom:1px solid #8c8c8c;margin-bottom:24px}
+    .official-title{margin:0 0 20px;text-align:center;font-family:SimSun,"宋体",serif;font-size:24px;font-weight:700;color:#000;line-height:1.45}
+    .official-meta-table{width:100%;border-collapse:collapse;border:1px solid #000;border-top:2px solid #000;margin-bottom:18px;font-size:13px}
+    .official-meta-table th,.official-meta-table td{border:1px solid #000;padding:7px 10px;background:#fff;color:#000;vertical-align:middle}
+    .official-meta-table th{width:18%;text-align:center;font-family:SimHei,"黑体",sans-serif;font-weight:700;white-space:nowrap}
+    .official-agenda{margin:0;padding-left:18px;line-height:1.65}
+    .official-h1{margin:18px 0 8px;font-family:SimHei,"黑体",sans-serif;font-size:15px;font-weight:700;color:#000}
+    .official-h2{margin:10px 0 6px;font-family:FangSong,"仿宋",serif;font-size:14px;font-weight:700;color:#000}
+    .official-p{margin:4px 0 8px;font-family:FangSong,"仿宋",serif;font-size:14px;color:#000;text-indent:2em;line-height:1.75}
+    .official-table{width:100%;border-collapse:collapse;border:1px solid #000;margin:6px 0 12px;font-size:12px;font-family:SimSun,"宋体",serif;color:#000;background:#fff}
+    .official-table th,.official-table td{border:1px solid #000;padding:5px 4px;text-align:center;vertical-align:middle;background:#fff;color:#000}
+    .official-table th{font-weight:700}
+    .official-signoff{margin-top:28px;font-family:FangSong,"仿宋",serif;font-size:14px;color:#000}
+    .official-signoff .signoff-row{border-top:1px solid #000;padding:7px 0;min-height:34px}
+    .official-signoff .signoff-row.last{border-bottom:1px solid #000}
+    .official-signoff .signoff-date{text-align:right;margin-top:16px}
+    .official-running-footer{margin-top:24px;padding-top:6px;border-top:1px solid #8c8c8c;display:flex;justify-content:space-between;font-size:11px;color:#595959}
+    @media print{@page{size:A4 portrait;margin:12mm}body{padding:0;background:#fff}.minutes-paper.official-doc{max-width:none;border:0;padding:0}}
+  `;
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(line2)}</title><style>${embeddedCss}</style></head><body>${doc}</body></html>`;
 }
 
-async function copyPlainText(text) {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch { /* Fall through to execCommand for intranet HTTP origins. */ }
+// ---------------------------------------------------------------------------
+// Huawei-Style 16:9 PPT Deck Preview (inline SVG combo & column charts)
+// ---------------------------------------------------------------------------
+
+function minutesSvgClusteredBars(title, cats, seriesList) {
+  const W = 800;
+  const H = 220;
+  const padL = 52;
+  const padR = 18;
+  const padT = 30;
+  const padB = 40;
+  const pw = W - padL - padR;
+  const ph = H - padT - padB;
+  const maxVal = Math.max(10, ...seriesList.flatMap(s => s.values)) * 1.2;
+  const n = Math.max(1, cats.length);
+  const groupW = pw / n;
+  const sc = seriesList.length || 1;
+  const barW = Math.min(28, (groupW * 0.72) / sc);
+  const gap = 3;
+  let grid = '';
+  for (let i = 0; i <= 4; i++) {
+    const y = padT + ph - (ph * i) / 4;
+    const v = Math.round((maxVal * i) / 4);
+    grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#E5E7EB" stroke-width="1"/>`;
+    grid += `<text x="${padL - 6}" y="${y + 3}" text-anchor="end" font-size="10" fill="#595959">${v.toLocaleString()}</text>`;
   }
-  const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.setAttribute('readonly', '');
-  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
-  document.body.appendChild(ta);
-  ta.select();
-  try {
-    return document.execCommand('copy');
-  } finally {
-    ta.remove();
-  }
+  let bars = '';
+  cats.forEach((cat, ci) => {
+    const cx = padL + ci * groupW + groupW / 2;
+    const totalW = sc * barW + (sc - 1) * gap;
+    seriesList.forEach((s, si) => {
+      const val = Number(s.values[ci]) || 0;
+      const bh = (val / maxVal) * ph;
+      const bx = cx - totalW / 2 + si * (barW + gap);
+      const by = padT + ph - bh;
+      bars += `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(0, bh).toFixed(1)}" fill="${s.color}"/>`;
+      if (cats.length <= 12 && val > 0) {
+        bars += `<text x="${(bx + barW / 2).toFixed(1)}" y="${(by - 3).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="${si === sc - 1 ? 700 : 400}" fill="${si === sc - 1 ? '#333333' : '#595959'}">${Math.round(val).toLocaleString()}</text>`;
+      }
+    });
+    bars += `<text x="${cx.toFixed(1)}" y="${padT + ph + 15}" text-anchor="middle" font-size="10" fill="#595959">${esc(cat)}</text>`;
+  });
+  const legend = seriesList.map((s, i) => `<g transform="translate(${W / 2 - seriesList.length * 46 + i * 96},${H - 12})"><rect width="10" height="8" y="-7" fill="${s.color}"/><text x="14" font-size="10" fill="#333333">${esc(s.name)}</text></g>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" class="hw-svg-chart" role="img" aria-label="${esc(title)}">
+    <text x="${W / 2}" y="18" text-anchor="middle" font-size="12" font-weight="700" fill="#333333">${esc(title)}</text>
+    ${grid}${bars}<line x1="${padL}" y1="${padT + ph}" x2="${W - padR}" y2="${padT + ph}" stroke="#D9DDE3" stroke-width="1"/>${legend}
+  </svg>`;
 }
 
-function minutesKpiCards(model) {
-  const months = model.periodMonths;
-  const avgMonth = model.grandTotal != null && months.length ? Math.round(model.grandTotal / months.length) : null;
-  const cards = [
-    {
-      label: 'SOP计划总量',
-      value: model.grandTotal == null ? '—' : fmt(model.grandTotal),
-      unit: model.grandTotal == null ? '' : '辆',
-      tone: model.hasBaseline && model.grandDelta != null ? minutesTone(model.grandDelta) : 'flat',
-      pill: model.hasBaseline && model.grandDelta != null ? `${minutesSigned(model.grandDelta)}${minutesPct(model.grandDelta, model.grandBase) ? ` (${minutesPct(model.grandDelta, model.grandBase)})` : ''}` : '',
-      sub: model.hasBaseline && model.grandDelta != null ? '' : `${months.length}个月累计`,
-    },
-    {
-      label: '覆盖车型 / 品牌',
-      value: `${model.modelRows.length}`,
-      unit: `款 / ${model.brandRows.length} 品牌`,
-      tone: 'flat',
-      pill: '',
-      sub: model.missingModels > 0 ? `${model.missingModels} 款待补填` : '计划覆盖完整',
-    },
+function minutesSvgComboTrend(wt) {
+  const W = 800;
+  const H = 225;
+  const padL = 48;
+  const padR = 44;
+  const padT = 30;
+  const padB = 42;
+  const pw = W - padL - padR;
+  const ph = H - padT - padB;
+  const n = Math.max(1, wt.periods.length);
+  const step = pw / n;
+  const barW = Math.min(20, step * 0.56);
+  const maxTotal = Math.max(10, ...(wt.totals || [10])) * 1.24;
+
+  let grid = '';
+  for (let i = 0; i <= 5; i++) {
+    const y = padT + ph - (ph * i) / 5;
+    const lv = Math.round((maxTotal * i) / 5);
+    const rv = i * 20;
+    grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#E5E7EB" stroke-width="1"/>`;
+    grid += `<text x="${padL - 6}" y="${y + 3}" text-anchor="end" font-size="9.5" fill="#595959">${lv.toLocaleString()}</text>`;
+    if (wt.series?.length) {
+      grid += `<text x="${W - padR + 6}" y="${y + 3}" text-anchor="start" font-size="9.5" fill="#595959">${rv}%</text>`;
+    }
+  }
+
+  let bars = '';
+  const pts = [];
+  let labels = '';
+  for (let i = 0; i < n; i++) {
+    const cx = padL + i * step + step / 2;
+    let stackY = padT + ph;
+    (wt.series || []).forEach((s, si) => {
+      const ratio = Math.max(0, Math.min(1, Number(s.values[i]) || 0));
+      const bh = ratio * ph;
+      stackY -= bh;
+      if (bh > 0.4) {
+        bars += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${stackY.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" fill="${MINUTES_MIX_PALETTE[si % MINUTES_MIX_PALETTE.length]}"/>`;
+      }
+    });
+    const tot = Number(wt.totals[i]) || 0;
+    const ly = padT + ph - (tot / maxTotal) * ph;
+    pts.push(`${cx.toFixed(1)},${ly.toFixed(1)}`);
+    if (n <= 14 || i % 2 === 0 || i === n - 1) {
+      labels += `<text x="${cx.toFixed(1)}" y="${(ly - 5).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="#C00000">${Math.round(tot).toLocaleString()}</text>`;
+    }
+    labels += `<text x="${cx.toFixed(1)}" y="${padT + ph + 14}" text-anchor="middle" font-size="9" fill="#595959">${esc(wt.periods[i])}</text>`;
+  }
+
+  const lineSvg = `<polyline fill="none" stroke="#0070C0" stroke-width="2.2" points="${pts.join(' ')}"/>`;
+  const legItems = [
+    ...(wt.series || []).map((s, si) => ({ name: s.name, color: MINUTES_MIX_PALETTE[si % MINUTES_MIX_PALETTE.length], line: false })),
+    { name: '总计', color: '#0070C0', line: true },
   ];
-  if (model.hasBaseline) {
-    cards.push({
-      label: `较${model.baselineLabel}`,
-      value: model.grandDelta == null ? '—' : minutesSigned(model.grandDelta),
-      unit: model.grandDelta == null ? '' : '辆',
-      tone: minutesTone(model.grandDelta),
-      pill: `↑${model.upCount} ↓${model.downCount}`,
-      sub: `持平 ${model.flatCount} 款`,
-    });
-  } else {
-    cards.push({
-      label: '月均计划量',
-      value: avgMonth == null ? '—' : fmt(avgMonth),
-      unit: avgMonth == null ? '' : '辆/月',
-      tone: 'flat',
-      pill: '',
-      sub: `${minutesMonthLabel(months[0] || '')} 起`,
-    });
+  const legWidth = legItems.length * 76;
+  const legend = legItems.map((it, i) => {
+    const lx = W / 2 - legWidth / 2 + i * 76;
+    return it.line
+      ? `<g transform="translate(${lx},${H - 12})"><line x1="0" y1="-3" x2="14" y2="-3" stroke="${it.color}" stroke-width="2.2"/><text x="18" font-size="9.5" fill="#333333">${esc(it.name)}</text></g>`
+      : `<g transform="translate(${lx},${H - 12})"><rect width="10" height="8" y="-7" fill="${it.color}"/><text x="14" font-size="9.5" fill="#333333">${esc(it.name)}</text></g>`;
+  }).join('');
+
+  return `<svg viewBox="0 0 ${W} ${H}" class="hw-svg-chart" role="img" aria-label="${esc(wt.title)}">
+    <text x="${W / 2}" y="18" text-anchor="middle" font-size="12" font-weight="700" fill="#333333">${esc(wt.title)}</text>
+    ${grid}${bars}${lineSvg}${labels}<line x1="${padL}" y1="${padT + ph}" x2="${W - padR}" y2="${padT + ph}" stroke="#D9DDE3" stroke-width="1"/>${legend}
+  </svg>`;
+}
+
+function minutesPaginateBrands(brandRows, maxBrands = 2, maxDataRows = 12) {
+  const pages = [];
+  let cur = [];
+  let curRows = 0;
+  for (const b of brandRows) {
+    const br = b.models.length + 1;
+    if (cur.length && (cur.length >= maxBrands || curRows + br > maxDataRows)) {
+      pages.push(cur);
+      cur = [];
+      curRows = 0;
+    }
+    cur.push(b);
+    curRows += br;
   }
-  if (model.lockRef) {
-    cards.push({
-      label: '最新月交车锁单',
-      value: fmt(model.lockRef.value),
-      unit: '辆',
-      tone: 'flat',
-      pill: minutesMonthLabel(model.lockRef.month),
-      sub: '锁单参考',
-    });
-  } else {
-    cards.push({
-      label: '重点调量车型',
-      value: `${model.topChanges.length}`,
-      unit: '款',
-      tone: 'flat',
-      pill: '',
-      sub: model.recordId ? `档案 ${model.recordId}` : '本次决议范围',
-    });
-  }
-  return cards;
+  if (cur.length) pages.push(cur);
+  return pages;
 }
 
 function renderMinutesDeck(model) {
-  const themeCls = `theme-${model.theme}`;
   const months = model.periodMonths;
-  const deltaClass = d => `delta-${minutesTone(d)}`;
+  const shortHdrs = minutesShortMonthHeaders(months);
+  const periodShort = minutesMonthRangeShort(months);
+  const hasBase = model.hasBaseline;
+  const baseShort = minutesBaseShort(model.baselineLabel);
   const slides = [];
-  const kpis = minutesKpiCards(model);
-  const denom = model.grandTotal && model.grandTotal > 0 ? model.grandTotal : 0;
 
-  const slideHead = (title, subtitle = '', badge = '') => `
-    <div class="slide-head">
-      <div class="slide-head-left">
-        <h3>${esc(title)}</h3>
-        ${subtitle ? `<p>${esc(subtitle)}</p>` : ''}
-      </div>
-      ${badge ? `<span class="slide-badge">${esc(badge)}</span>` : ''}
-    </div>`;
+  // Slide 1: Cover / Part Divider
+  let coverTitle = (model.title || '').trim() || `${model.scopeLabel || '鸿蒙智行'}${periodShort}销售预测审视`;
+  if (!coverTitle.startsWith('Part')) coverTitle = `Part 1、${coverTitle}`;
+  const coverMeta = [model.scopeLabel, months.length ? `覆盖周期 ${minutesMonthRangeText(months)}` : '', model.meetingDate, model.host ? `召集人：${model.host}` : ''].filter(Boolean).join('  ·  ');
+  slides.push(`<div class="hw-cover"><h1>${esc(coverTitle)}</h1><p>${esc(coverMeta)}</p></div>`);
 
-  // Slide 1: Cover
-  const coverBody = model.theme === 'redhead'
-    ? `<div class="slide-cover-red">
-        <span class="slide-level-pill">${esc(model.levelLabel)}${model.isDraftPreview ? ' · 维护预览稿' : ''}</span>
-        <h1>${esc(model.title)}</h1>
-        <p class="slide-cover-sub">${esc(model.scopeLabel)} · 计划覆盖 ${esc(minutesMonthRangeText(months))}</p>
-        <div class="slide-red-divider"></div>
-        <div class="slide-meta-bar">
-          <div><span>决议日期</span><strong>${esc(model.meetingDate || '待补填')}</strong></div>
-          <div><span>会议期次</span><strong>${esc(model.period)} 第${esc(model.meetingNo)}次</strong></div>
-          <div><span>主持人</span><strong>${esc(model.host || '—')}</strong></div>
-          <div><span>纪要整理</span><strong>${esc(model.author || '—')}</strong></div>
-        </div>
-        <div class="slide-cover-foot">销量截至 ${esc(model.salesThrough)} · 生成时间 ${esc(model.generatedAt)}</div>
-      </div>`
-    : `<div class="slide-cover-exec">
-        <div class="slide-cover-side">
-          <span class="slide-kicker">SOP 计委会</span>
-          <strong>会议纪要<br><small>汇报胶片</small></strong>
-          <div class="slide-side-stat">
-            <span>${model.grandTotal != null ? `总计划 ${fmt(model.grandTotal)} 辆` : '实时计划口径'}</span>
-            <span>${model.brandRows.length} 个品牌 · ${model.modelRows.length} 款车型</span>
-          </div>
-        </div>
-        <div class="slide-cover-main">
-          <span class="slide-level-pill">${esc(model.levelLabel)}${model.isDraftPreview ? ' · 维护预览稿' : ''}</span>
-          <h1>${esc(model.title)}</h1>
-          <p class="slide-cover-sub">${esc(model.scopeLabel)} · 计划覆盖 ${esc(minutesMonthRangeText(months))}</p>
-          <div class="slide-meta-bar">
-            <div><span>决议日期</span><strong>${esc(model.meetingDate || '待补填')}</strong></div>
-            <div><span>会议期次</span><strong>${esc(model.period)} 第${esc(model.meetingNo)}次</strong></div>
-            <div><span>主持人</span><strong>${esc(model.host || '—')}</strong></div>
-            <div><span>纪要整理</span><strong>${esc(model.author || '—')}</strong></div>
-          </div>
-          <div class="slide-cover-foot">销量截至 ${esc(model.salesThrough)} · 生成时间 ${esc(model.generatedAt)}</div>
-        </div>
-      </div>`;
-  slides.push({ kind: 'cover', body: coverBody });
+  // Slide 2: Lock Overview (only if real lockOverview exists)
+  if (model.sections.lockOverview && model.lockOverview?.items?.length) {
+    const ov = model.lockOverview;
+    const items = ov.items.slice(0, 10);
+    const lmShort = ov.latestMonth ? minutesMonthShortCn(ov.latestMonth) : '最新月';
+    const planSum = minutesSumKnown(items.map(i => i.currentPlan));
+    const periodSum = minutesSumKnown(items.map(i => i.periodTotal));
+    const ovTable = `<table class="hw-table">
+      <thead><tr><th>指标</th><th>合计</th>${items.map(it => `<th>${esc(it.model)}</th>`).join('')}</tr></thead>
+      <tbody>
+        <tr><td><strong>${esc(lmShort)}锁单</strong></td><td class="hw-sub"><strong>${ov.totalLock == null ? '—' : fmt(ov.totalLock)}</strong></td>${items.map(it => `<td>${it.lock == null ? '—' : fmt(it.lock)}</td>`).join('')}</tr>
+        <tr><td><strong>当月预测</strong></td><td class="hw-sub hw-red"><strong>${planSum == null ? '—' : fmt(planSum)}</strong></td>${items.map(it => `<td>${it.currentPlan == null ? '—' : fmt(it.currentPlan)}</td>`).join('')}</tr>
+        <tr class="hw-sub"><td><strong>覆盖期合计</strong></td><td class="hw-red"><strong>${periodSum == null ? '—' : fmt(periodSum)}</strong></td>${items.map(it => `<td><strong>${it.periodTotal == null ? '—' : fmt(it.periodTotal)}</strong></td>`).join('')}</tr>
+      </tbody>
+    </table>`;
+    const ovChart = minutesSvgClusteredBars(
+      `各车型${lmShort}锁单与当月预测对比`,
+      items.map(i => i.model),
+      [
+        { name: `${lmShort}锁单`, values: items.map(i => Number(i.lock) || 0), color: '#929AA5' },
+        { name: '当月预测', values: items.map(i => Number(i.currentPlan) || 0), color: '#0070C0' },
+      ]
+    );
+    slides.push(`<h2 class="hw-title">${esc(model.scopeLabel || '智选车')}锁单及计划趋势</h2>
+      <p class="hw-lead">截至 ${esc(lmShort)}，合计锁单 <strong class="hw-red">${esc(minutesFmtWanOrTai(ov.totalLock))}</strong>；本次覆盖周期（${esc(periodShort)}）预测总计 <strong class="hw-red">${esc(minutesFmtWanOrTai(model.grandTotal))}</strong>。</p>
+      ${ovTable}
+      <div class="hw-chart-box compact">${ovChart}</div>`);
+  }
 
-  // Slide 2: Overview KPIs + Highlights + Brand Summary
-  if (model.sections.kpis || model.sections.highlights || model.sections.brandSummary) {
-    const kpiHtml = !model.sections.kpis ? '' : `<div class="slide-kpis">${kpis.map(k => `
-      <div class="slide-kpi">
-        <span class="slide-kpi-label">${esc(k.label)}</span>
-        <div class="slide-kpi-val">${esc(k.value)}${k.unit ? `<small>${esc(k.unit)}</small>` : ''}</div>
-        <div class="slide-kpi-foot">${k.pill ? `<span class="minutes-delta-pill ${k.tone}">${esc(k.pill)}</span>` : ''}${k.sub ? `<span>${esc(k.sub)}</span>` : ''}</div>
-      </div>`).join('')}</div>`;
-    const showHl = model.sections.highlights && model.highlights.length > 0;
-    const showBr = model.sections.brandSummary && model.brandRows.length > 0;
-    const hlHtml = !showHl ? '' : `<div class="slide-callout">
-      <div class="slide-callout-title">核心结论速览</div>
-      <ul>${model.highlights.slice(0, 6).map(item => `<li><span class="minutes-tag${item.warn ? ' warn' : ''}">${esc(item.tag)}</span><span>${esc(item.text)}</span></li>`).join('')}</ul>
-    </div>`;
-    const brHtml = !showBr ? '' : `<div class="slide-table-box"><table class="minutes-table slide-table"><thead><tr>
-      <th>品牌</th><th class="num">车型</th><th class="num">计划合计</th><th class="num">占比</th>
-      ${model.hasBaseline ? '<th class="num">净调整</th><th class="num">增减幅</th>' : ''}
-    </tr></thead><tbody>
-      ${model.brandRows.slice(0, 10).map(b => {
-        const sharePct = denom && b.total != null ? (b.total * 100) / denom : null;
-        return `<tr>
-          <td><strong>${esc(b.brand)}</strong></td>
-          <td class="num">${b.models.filter(m => m.isRoot !== false).length}</td>
-          <td class="num"><strong>${b.total == null ? '<span class="muted">—</span>' : fmt(b.total)}</strong></td>
-          <td class="num">${sharePct == null ? '—' : `${sharePct.toFixed(1)}%`}</td>
-          ${model.hasBaseline ? `<td class="num ${deltaClass(b.delta)}">${minutesSigned(b.delta)}</td><td class="num ${deltaClass(b.delta)}">${minutesPct(b.delta, b.baseTotal) || '—'}</td>` : ''}
-        </tr>`;
-      }).join('')}
-      <tr class="is-total">
-        <td>合计</td><td class="num">${model.modelRows.length}</td>
-        <td class="num">${model.grandTotal == null ? '—' : fmt(model.grandTotal)}</td>
-        <td class="num">${denom ? '100.0%' : '—'}</td>
-        ${model.hasBaseline ? `<td class="num ${deltaClass(model.grandDelta)}">${minutesSigned(model.grandDelta)}</td><td class="num ${deltaClass(model.grandDelta)}">${minutesPct(model.grandDelta, model.grandBase) || '—'}</td>` : ''}
-      </tr>
-    </tbody></table></div>`;
-    slides.push({
-      kind: 'content',
-      body: slideHead('全盘总览与品牌结构', `计划周期：${minutesMonthRangeText(months)}`, '单位：辆')
-        + kpiHtml
-        + ((showHl || showBr) ? `<div class="slide-two-col${showHl && showBr ? '' : ' single'}">${hlHtml}${brHtml}</div>` : ''),
+  // Slides 3..M: Per-Model Review Slides (matching newly uploaded screenshot)
+  const flatModels = model.brandRows.flatMap(b => b.models);
+  if (model.sections.modelSlides && flatModels.length) {
+    flatModels.forEach((m, idx) => {
+      const fullName = m.brand ? `${m.brand}${m.model}` : m.model;
+      let mTitle;
+      if (hasBase && m.delta != null) {
+        const dir = m.delta === 0 ? '维持' : (m.delta > 0 ? '上调至' : '下调至');
+        mTitle = `${idx + 1}、${fullName}：建议${periodShort}总量${dir}约 ${minutesFmtWanOrTai(m.total)}`;
+      } else {
+        mTitle = `${idx + 1}、${fullName}：${periodShort}销售预测约 ${minutesFmtWanOrTai(m.total)}`;
+      }
+
+      const chartHtml = m.weeklyLockTrend?.periods?.length
+        ? minutesSvgComboTrend(m.weeklyLockTrend)
+        : minutesSvgClusteredBars(
+          `${m.model}分月销售预测对比`,
+          shortHdrs,
+          [
+            ...(hasBase && months.some(mo => m.baseMonthly[mo] != null)
+              ? [{ name: `${baseShort}预测`, values: months.map(mo => Number(m.baseMonthly[mo]) || 0), color: '#929AA5' }]
+              : []),
+            { name: '本期预测', values: months.map(mo => Number(m.monthly[mo]) || 0), color: '#0070C0' },
+          ]
+        );
+
+      let progressLine;
+      if (m.recentLock) {
+        const rlMo = minutesMonthShortCn(m.recentLock.month);
+        const stockTxt = m.latestStock ? `最新${minutesMonthShortCn(m.latestStock.month)}末库存约 ${fmt(m.latestStock.value)}台。` : '';
+        progressLine = `<strong class="hw-blue">当前进展：</strong>${model.salesThrough ? `截止 ${esc(model.salesThrough)}，` : ''}${esc(m.model)} ${esc(rlMo)}锁单 <strong class="hw-red">${fmt(m.recentLock.value)}台</strong>。${esc(stockTxt)}`;
+      } else {
+        const avgV = m.total != null && months.length ? Math.round(m.total / months.length) : null;
+        progressLine = `<strong class="hw-blue">当前进展：</strong>${avgV != null ? `覆盖期月均预测约 ${fmt(avgV)}台。` : '暂无近期锁单与预测明细。'}`;
+      }
+      let suggestLine;
+      if (hasBase && m.delta != null) {
+        const dir = m.delta === 0 ? '维持' : (m.delta > 0 ? '上调至' : '下调至');
+        const pk = m.peaks?.length ? ` 主要变动月份：${m.peaks.slice(0, 3).map(p => `${minutesMonthShortCn(p.month)} ${minutesSigned(p.delta)}`).join('、')}。` : '';
+        suggestLine = `<strong class="hw-red">本期建议：</strong>建议${esc(periodShort)}总量${dir}约 <strong class="hw-red">${esc(minutesFmtWanOrTai(m.total))}</strong>${m.delta === 0 ? '' : `（较${esc(baseShort)} ${minutesSigned(m.delta)}台${m.baseTotal ? `，${minutesPct(m.delta, m.baseTotal)}` : ''}）`}。${esc(pk)}`;
+      } else {
+        suggestLine = `<strong class="hw-red">本期建议：</strong>${esc(periodShort)}预测总量约 <strong class="hw-red">${esc(minutesFmtWanOrTai(m.total))}</strong>。`;
+      }
+
+      const hasMBase = hasBase && months.some(mo => m.baseMonthly[mo] != null);
+      const msNote = m.stageMilestones?.length
+        ? `<div class="hw-milestones">${m.stageMilestones.map(ms => `<span>▼ ${esc(ms.label.replace(/\n/g, ' '))}</span>`).join('')}</div>`
+        : '';
+
+      const sopTable = `<table class="hw-table hw-model-table">
+        <thead><tr>
+          <th colspan="2">${esc(m.model)}</th>
+          ${shortHdrs.map(h => `<th>${esc(h)}</th>`).join('')}
+          <th>合计</th>
+          ${hasBase ? '<th class="hw-th-plain">变化</th>' : ''}
+        </tr></thead>
+        <tbody>
+          <tr>
+            <td rowspan="${hasMBase ? 2 : 1}" class="hw-sop-lbl"><strong>销售预测<br>(S&amp;OP)</strong></td>
+            <td><strong>${esc(m.model)}合计</strong></td>
+            ${months.map(mo => `<td class="hw-warm"><strong>${m.monthly[mo] == null ? '—' : fmt(m.monthly[mo])}</strong></td>`).join('')}
+            <td class="hw-warm hw-red"><strong>${m.total == null ? '—' : fmt(m.total)}</strong></td>
+            ${hasBase ? `<td class="${m.delta ? 'hw-red' : ''}"><strong>${minutesSigned(m.delta)}</strong></td>` : ''}
+          </tr>
+          ${hasMBase ? `<tr class="hw-sub">
+            <td>${esc(baseShort)}</td>
+            ${months.map(mo => `<td>${m.baseMonthly[mo] == null ? '—' : fmt(m.baseMonthly[mo])}</td>`).join('')}
+            <td><strong>${m.baseTotal == null ? '—' : fmt(m.baseTotal)}</strong></td>
+            ${hasBase ? '<td class="hw-white"></td>' : ''}
+          </tr>` : ''}
+        </tbody>
+      </table>`;
+
+      slides.push(`<h2 class="hw-title sm">${esc(mTitle)}</h2>
+        <div class="hw-chart-box">${chartHtml}</div>
+        <div class="hw-commentary"><p>${progressLine}</p><p>${suggestLine}</p></div>
+        ${msNote}
+        ${sopTable}`);
     });
   }
 
-  // Slide 3: Top Adjustments
-  if (model.sections.topChanges && model.hasBaseline && model.topChanges.length) {
-    const html = slideHead('重点调量车型排行', `对比基准：${model.baselineLabel}`,
-      `上调${model.upCount} · 下调${model.downCount} · 持平${model.flatCount}`)
-      + `<div class="slide-table-box"><table class="minutes-table slide-table"><thead><tr>
-          <th>车型</th><th class="num">基准合计</th><th class="num">本期合计</th><th class="num">净调整</th><th>主要变动月份</th>
-        </tr></thead><tbody>
-          ${model.topChanges.slice(0, 11).map(m => `<tr>
-            <td><strong>${esc(m.label)}</strong></td>
-            <td class="num">${m.baseTotal == null ? '<span class="muted">—</span>' : fmt(m.baseTotal)}</td>
-            <td class="num"><strong>${m.total == null ? '<span class="muted">—</span>' : fmt(m.total)}</strong></td>
-            <td class="num ${deltaClass(m.delta)}">${minutesSigned(m.delta)}</td>
-            <td class="minutes-peak-list">${esc(m.peaks.map(pk => `${minutesMonthLabel(pk.month)} ${minutesSigned(pk.delta)}`).join('、') || '—')}</td>
-          </tr>`).join('')}
-        </tbody></table></div>`;
-    slides.push({ kind: 'content', body: html });
-  }
+  // Slides M+1..M+K: Brand-Grouped Summary Slides (2 brands/page)
+  if (model.sections.summarySlides && model.brandRows.length && months.length) {
+    const pages = minutesPaginateBrands(model.brandRows, 2, 12);
+    let bSeq = 0;
+    pages.forEach((pBrands, pIdx) => {
+      const isLast = pIdx === pages.length - 1;
+      const suffix = pages.length > 1 ? `（${pIdx + 1}）` : '';
+      const tParts = pBrands.map(b => `${b.brand} ${minutesFmtWanOrTai(b.total)}`).join('；');
+      const leadLines = [];
+      if (pIdx === 0) leadLines.push('<p class="hw-lead-line">经讨论，本期建议各车型预测如下表。其中，</p>');
+      for (const b of pBrands) {
+        bSeq++;
+        const mp = b.models.slice(0, 6).map(m => `${m.model} ${minutesFmtWanOrTai(m.total)}`).join('；') + (b.models.length > 6 ? ' 等' : '');
+        const dPart = hasBase && b.delta != null ? `（较${esc(baseShort)} ${minutesSigned(b.delta)}台）` : '';
+        leadLines.push(`<p class="hw-lead-line">${bSeq}）${esc(b.brand)}：${esc(mp)}；<strong class="hw-red">合计 ${esc(minutesFmtWanOrTai(b.total))}${dPart}</strong>。</p>`);
+      }
+      if (isLast) {
+        const gd = hasBase && model.grandDelta != null ? `（较${esc(baseShort)} ${minutesSigned(model.grandDelta)}台，${minutesPct(model.grandDelta, model.grandBase)}）` : '';
+        leadLines.push(`<p class="hw-lead-line hw-red">综上，本期全盘预测总计 ${esc(minutesFmtWanOrTai(model.grandTotal))}${gd}。</p>`);
+      }
 
-  // Slide 4+: Monthly SOP Plan Table (auto-paginated at 11 rows per slide)
-  if (model.sections.monthlyTable && months.length) {
-    const bodyRows = [];
-    for (const b of model.brandRows) {
-      bodyRows.push(`<tr class="is-brand"><td>${esc(b.brand)}</td>${months.map(m => `<td class="num">${b.monthly[m] == null ? '<span class="muted">—</span>' : fmt(b.monthly[m])}</td>`).join('')}<td class="num">${b.total == null ? '—' : fmt(b.total)}</td>${model.hasBaseline ? `<td class="num ${deltaClass(b.delta)}">${minutesSigned(b.delta)}</td>` : ''}</tr>`);
-      for (const m of b.models) {
-        bodyRows.push(`<tr><td class="slide-indent-1">${esc(m.model)}</td>${months.map(mo => `<td class="num">${m.monthly[mo] == null ? '<span class="muted">—</span>' : fmt(m.monthly[mo])}</td>`).join('')}<td class="num"><strong>${m.total == null ? '—' : fmt(m.total)}</strong></td>${model.hasBaseline ? `<td class="num ${deltaClass(m.delta)}">${minutesSigned(m.delta)}</td>` : ''}</tr>`);
-        if (model.includeVersions) {
-          for (const v of m.versions || []) {
-            bodyRows.push(`<tr class="is-version"><td class="slide-indent-2">${esc(v.version)}</td>${months.map(mo => `<td class="num">${v.monthly[mo] == null ? '<span class="muted">—</span>' : fmt(v.monthly[mo])}</td>`).join('')}<td class="num">${v.total == null ? '—' : fmt(v.total)}</td>${model.hasBaseline ? `<td class="num ${deltaClass(v.delta)}">${minutesSigned(v.delta)}</td>` : ''}</tr>`);
-          }
+      let sBody = '';
+      for (const b of pBrands) {
+        const span = b.models.length + 1;
+        b.models.forEach((m, ri) => {
+          sBody += `<tr>
+            ${ri === 0 ? `<td rowspan="${span}"><strong>${esc(b.brand)}</strong></td>` : ''}
+            <td>${esc(m.model)}</td>
+            ${months.map(mo => `<td>${m.monthly[mo] == null ? '—' : fmt(m.monthly[mo])}</td>`).join('')}
+            <td><strong>${m.total == null ? '—' : fmt(m.total)}</strong></td>
+            ${hasBase ? `<td class="hw-muted">${m.baseTotal == null ? '—' : fmt(m.baseTotal)}</td><td class="${m.delta ? 'hw-red' : 'hw-muted'}"><strong>${minutesSigned(m.delta)}</strong></td>` : ''}
+          </tr>`;
+        });
+        sBody += `<tr class="hw-sub">
+          <td><strong>合计</strong></td>
+          ${months.map(mo => `<td><strong>${b.monthly[mo] == null ? '—' : fmt(b.monthly[mo])}</strong></td>`).join('')}
+          <td class="hw-red"><strong>${b.total == null ? '—' : fmt(b.total)}</strong></td>
+          ${hasBase ? `<td class="hw-muted"><strong>${b.baseTotal == null ? '—' : fmt(b.baseTotal)}</strong></td><td class="${b.delta ? 'hw-red' : 'hw-muted'}"><strong>${minutesSigned(b.delta)}</strong></td>` : ''}
+        </tr>`;
+      }
+      if (isLast) {
+        sBody += `<tr class="hw-sub">
+          <td colspan="2"><strong>本期总计</strong></td>
+          ${model.grandMonths.map(v => `<td><strong>${v == null ? '—' : fmt(v)}</strong></td>`).join('')}
+          <td class="hw-red"><strong>${model.grandTotal == null ? '—' : fmt(model.grandTotal)}</strong></td>
+          ${hasBase ? `<td class="hw-muted"><strong>${model.grandBase == null ? '—' : fmt(model.grandBase)}</strong></td><td class="${model.grandDelta ? 'hw-red' : 'hw-muted'}"><strong>${minutesSigned(model.grandDelta)}</strong></td>` : ''}
+        </tr>`;
+        if (hasBase) {
+          sBody += `<tr class="hw-muted">
+            <td colspan="2"><strong>上期总计</strong></td>
+            ${model.grandBaseMonths.map(v => `<td>${v == null ? '—' : fmt(v)}</td>`).join('')}
+            <td><strong>${model.grandBase == null ? '—' : fmt(model.grandBase)}</strong></td>
+            <td></td><td></td>
+          </tr>`;
         }
       }
-    }
-    const totalRow = `<tr class="is-total"><td>合计</td>${model.grandMonths.map(v => `<td class="num">${v == null ? '—' : fmt(v)}</td>`).join('')}<td class="num">${model.grandTotal == null ? '—' : fmt(model.grandTotal)}</td>${model.hasBaseline ? `<td class="num ${deltaClass(model.grandDelta)}">${minutesSigned(model.grandDelta)}</td>` : ''}</tr>`;
-    const perPage = 11;
-    const chunks = [];
-    for (let i = 0; i < bodyRows.length; i += perPage) chunks.push(bodyRows.slice(i, i + perPage));
-    if (!chunks.length) chunks.push([]);
-    if (chunks.at(-1).length < perPage) chunks.at(-1).push(totalRow);
-    else chunks.push([totalRow]);
 
-    const tHead = `<tr><th>品牌 / 车型${model.includeVersions ? ' / 版本' : ''}</th>${months.map(m => `<th class="num">${esc(minutesMonthLabel(m))}</th>`).join('')}<th class="num">合计</th>${model.hasBaseline ? '<th class="num">较基准</th>' : ''}</tr>`;
-    chunks.forEach((chunk, cIdx) => {
-      slides.push({
-        kind: 'content',
-        body: slideHead('分月SOP计划明细' + (cIdx > 0 ? '（续）' : ''), `覆盖周期：${minutesMonthRangeText(months)}`, `单位：辆 · ${cIdx + 1}/${chunks.length}`)
-          + `<div class="slide-table-box"><table class="minutes-table slide-table slide-monthly-table"><thead>${tHead}</thead><tbody>${chunk.join('')}</tbody></table></div>`,
-      });
+      const sTable = `<table class="hw-table hw-summary-table">
+        <thead><tr>
+          <th>品牌</th><th>车型</th>
+          ${shortHdrs.map(h => `<th>${esc(h)}</th>`).join('')}
+          <th>合计</th>
+          ${hasBase ? `<th class="hw-th-plain">${esc(baseShort)}</th><th class="hw-th-plain">变化</th>` : ''}
+        </tr></thead>
+        <tbody>${sBody}</tbody>
+      </table>`;
+
+      slides.push(`<h2 class="hw-title sm">${esc(`${periodShort}预测汇总${suffix}：${tParts}`)}</h2>
+        <div class="hw-lead-block">${leadLines.join('')}</div>
+        ${sTable}`);
     });
   }
 
-  // Last Slide: Resolutions & Actions
+  // Optional Final Slide: Resolutions & Actions
   const hasRes = model.sections.resolutions && model.resolutions.length > 0;
   const hasAct = model.sections.actions && model.actions.length > 0;
   if (hasRes || hasAct) {
-    const resHtml = !hasRes ? '' : `<div class="slide-callout">
-      <div class="slide-callout-title">会议决议事项</div>
-      <ol class="minutes-resolutions slide-resolutions">${model.resolutions.slice(0, 12).map((line, i) => `<li><span class="minutes-res-index">${i + 1}</span><span>${esc(line)}</span></li>`).join('')}</ol>
-    </div>`;
-    const actHtml = !hasAct ? '' : `<div class="slide-table-box"><table class="minutes-table slide-table"><thead><tr>
-      <th>待办事项</th><th style="width:110px;">责任人</th><th style="width:105px;">截止日期</th>
-    </tr></thead><tbody>
-      ${model.actions.slice(0, 12).map(a => `<tr><td>${esc(a.task)}</td><td>${esc(a.owner)}</td><td>${esc(a.due)}</td></tr>`).join('')}
-    </tbody></table></div>`;
-    slides.push({
-      kind: 'content',
-      body: slideHead('会议决议与后续待办', `${model.period} · 第 ${model.meetingNo} 次`, model.levelLabel)
-        + `<div class="slide-two-col${hasRes && hasAct ? '' : ' single'}">${resHtml}${actHtml}</div>`,
-    });
+    const resHtml = !hasRes ? '' : `<div class="hw-res-box"><h4>会议决议事项</h4><ol>${model.resolutions.slice(0, 12).map((line, i) => `<li><strong class="hw-red">${i + 1}、</strong>${esc(line)}</li>`).join('')}</ol></div>`;
+    const actHtml = !hasAct ? '' : `<table class="hw-table"><thead><tr><th style="width:46px;">序号</th><th>问题描述</th><th style="width:92px;">责任人</th><th style="width:92px;">建议完成时间</th></tr></thead><tbody>${model.actions.slice(0, 12).map((a, i) => `<tr><td>${i + 1}</td><td style="text-align:left;">${esc(a.task)}</td><td>${esc(a.owner)}</td><td>${esc(a.due)}</td></tr>`).join('')}</tbody></table>`;
+    slides.push(`<h2 class="hw-title">会议决议与遗留问题</h2>
+      <p class="hw-lead">${esc(`${model.period} 第 ${model.meetingNo} 次 · ${model.scopeLabel || '全部范围'}`)}</p>
+      <div class="hw-ra-grid${hasRes && hasAct ? '' : ' single'}">${resHtml}${actHtml}</div>`);
   }
 
-  const total = slides.length;
-  const footLeft = [
-    model.salesThrough ? `销量截至 ${model.salesThrough}` : '',
-    model.planEndLabel ? `计划至 ${model.planEndLabel}` : '',
-    model.scopeLabel || '',
-  ].filter(Boolean).join(' · ');
-
-  return `<div class="minutes-deck" role="region" aria-label="PPT 幻灯片预览（共 ${total} 页）">${slides.map((sl, i) => `
-    <section class="minutes-slide ${themeCls} is-${sl.kind}" aria-label="第 ${i + 1} 页，共 ${total} 页">
-      <div class="slide-canvas">${sl.body}</div>
-      ${sl.kind === 'cover' ? '' : `<div class="slide-foot"><span>${esc(footLeft)}</span><strong>${String(i + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}</strong></div>`}
+  const footText = model.salesThrough ? `销量截至 ${model.salesThrough}` : '';
+  return `<div class="minutes-deck" role="region" aria-label="PPT 幻灯片预览（共 ${slides.length} 页）">${slides.map((body, i) => `
+    <section class="minutes-slide" aria-label="第 ${i + 1} 页，共 ${slides.length} 页">
+      <div class="slide-canvas">${body}</div>
+      <div class="slide-foot"><span>${i + 1}${footText ? `&nbsp;&nbsp;&nbsp;${esc(footText)}` : ''}</span></div>
     </section>`).join('')}</div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Markdown / Payload Serialization / Export / Print
+// ---------------------------------------------------------------------------
+
+function renderMinutesMarkdown(model) {
+  const [line1, line2] = minutesDocTitleLines(model);
+  const lines = [`# ${line1} · ${line2}`, ''];
+  lines.push(`- 范围：${model.scopeLabel} | 期次：${model.period} 第 ${model.meetingNo} 次 | 日期：${model.meetingDate || '待补填'}`);
+  if (model.host) lines.push(`- 召集人：${model.host} | 整理：${model.author || '—'}`);
+  lines.push('');
+  const flatModels = model.brandRows.flatMap(b => b.models);
+  const shortHdrs = minutesShortMonthHeaders(model.periodMonths);
+  for (const m of flatModels) {
+    lines.push(`## ${model.level === 3 ? m.model : `${m.brand} ${m.model}`}`);
+    lines.push(minutesBuildConclusionSentence(m.model, model.periodMonths, m.total, m.baseTotal, m.delta, model.baselineLabel));
+    lines.push(`| 车型 | ${shortHdrs.join(' | ')} | 合计 |`);
+    lines.push(`| --- | ${shortHdrs.map(() => '---').join(' | ')} | --- |`);
+    lines.push(`| ${m.model} | ${model.periodMonths.map(mo => m.monthly[mo] == null ? '—' : fmt(m.monthly[mo])).join(' | ')} | ${m.total == null ? '—' : fmt(m.total)} |`);
+    if (model.hasBaseline && model.periodMonths.some(mo => m.baseMonthly[mo] != null)) {
+      lines.push(`| 上期 | ${model.periodMonths.map(mo => m.baseMonthly[mo] == null ? '—' : fmt(m.baseMonthly[mo])).join(' | ')} | ${m.baseTotal == null ? '—' : fmt(m.baseTotal)} |`);
+    }
+    if (Number(model.level) === 3 && model.sections.optionMix && m.optionMix?.length) {
+      lines.push('');
+      for (const d of m.optionMix) {
+        lines.push(`- **${d.dimension}**：${d.items.map(it => `${it.option} ${it.shareText}`).join('、')}`);
+      }
+    }
+    lines.push('');
+  }
+  if (Number(model.level) === 2 && model.sections.grandTotal) {
+    lines.push('## 所有车型销售预测合计');
+    lines.push(`| 合计 | ${model.grandMonths.map(v => v == null ? '—' : fmt(v)).join(' | ')} | ${model.grandTotal == null ? '—' : fmt(model.grandTotal)} |`);
+    lines.push('');
+  }
+  if (model.actions.length) {
+    lines.push('## 遗留问题');
+    lines.push('| 序号 | 问题描述 | 责任人 | 建议完成时间 |');
+    lines.push('| --- | --- | --- | --- |');
+    model.actions.forEach((a, i) => lines.push(`| ${i + 1} | ${a.task} | ${a.owner} | ${a.due} |`));
+  }
+  return lines.join('\n');
 }
 
 function serializeMinutesPayload(model) {
   return {
-    theme: model.theme,
-    title: model.title,
+    level: Number(model.level) || 2,
+    title: model.title || '',
     levelLabel: model.levelLabel,
     period: model.period,
     meetingNo: model.meetingNo,
     meetingDate: model.meetingDate,
-    host: model.host,
-    author: model.author,
+    meetingTime: model.meetingTime || '',
+    location: model.location || '',
+    attendees: model.attendees || '',
+    host: model.host || '',
+    author: model.author || '',
+    reviewer: model.reviewer || '',
+    reportTo: model.reportTo || '',
+    mainTo: model.mainTo || '',
+    ccTo: model.ccTo ?? '二级计委成员',
     scopeLabel: model.scopeLabel,
     periodMonths: model.periodMonths,
     brandRows: model.brandRows.map(b => ({
       brand: b.brand,
       monthly: b.monthly,
+      baseMonthly: b.baseMonthly,
       total: b.total,
       baseTotal: b.baseTotal,
       delta: b.delta,
@@ -1531,6 +1528,8 @@ function serializeMinutesPayload(model) {
         label: m.label,
         isRoot: m.isRoot !== false,
         monthly: m.monthly,
+        baseMonthly: m.baseMonthly,
+        lockMonthly: m.lockMonthly || {},
         total: m.total,
         baseTotal: m.baseTotal,
         delta: m.delta,
@@ -1538,31 +1537,27 @@ function serializeMinutesPayload(model) {
         versions: (m.versions || []).map(v => ({
           version: v.version,
           monthly: v.monthly,
+          baseMonthly: v.baseMonthly || {},
           total: v.total,
           delta: v.delta,
         })),
+        recentLock: m.recentLock || null,
+        latestStock: m.latestStock || null,
+        optionMix: Number(model.level) === 3 ? (m.optionMix || []) : [],
+        weeklyLockTrend: m.weeklyLockTrend || null,
+        stageMilestones: m.stageMilestones || [],
       })),
     })),
     modelCount: model.modelRows.length,
     grandMonths: model.grandMonths,
+    grandBaseMonths: model.grandBaseMonths,
     grandTotal: model.grandTotal,
     grandBase: model.grandBase,
     grandDelta: model.grandDelta,
     hasBaseline: model.hasBaseline,
     baselineLabel: model.baselineLabel,
-    upCount: model.upCount,
-    downCount: model.downCount,
-    flatCount: model.flatCount,
-    missingModels: model.missingModels,
-    lockRef: model.lockRef,
-    topChanges: (model.topChanges || []).slice(0, 20).map(m => ({
-      label: m.label,
-      baseTotal: m.baseTotal,
-      total: m.total,
-      delta: m.delta,
-      peaks: m.peaks || [],
-    })),
-    highlights: model.highlights || [],
+    optionMixBasisLabel: model.optionMixBasisLabel || '',
+    lockOverview: model.lockOverview || null,
     resolutions: model.resolutions || [],
     actions: model.actions || [],
     sections: model.sections,
@@ -1575,17 +1570,38 @@ function serializeMinutesPayload(model) {
   };
 }
 
-async function exportMinutesOffice(model, format, btn = null) {
+async function copyPlainText(text) {
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* Fallback below. */ }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+  document.body.appendChild(ta);
+  ta.select();
+  try { return document.execCommand('copy'); } finally { ta.remove(); }
+}
+
+async function exportMinutesOffice(model, format, btn = null, config = null) {
   const label = format === 'pptx' ? '导出 PPT (.pptx)' : '导出 Word (.docx)';
   if (btn) {
     btn.disabled = true;
     btn.textContent = '正在生成…';
   }
   try {
+    let exportModel = model;
+    if (format === 'pptx' && config) {
+      const wait = minutesEnsureTrendDataForModel(model);
+      if (wait) {
+        await Promise.race([wait, new Promise(r => setTimeout(r, 5000))]);
+        exportModel = buildMinutesModel(config);
+      }
+    }
     const response = await serviceFetch('/api/minutes/export', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ format, model: serializeMinutesPayload(model) }),
+      body: JSON.stringify({ format, model: serializeMinutesPayload(exportModel) }),
     });
     if (!response.ok) {
       let message = `${format === 'pptx' ? 'PPT' : 'Word'} 导出失败，请重试`;
@@ -1593,7 +1609,9 @@ async function exportMinutesOffice(model, format, btn = null) {
       throw new Error(message);
     }
     const blob = await response.blob();
-    const safeName = (model.title || (format === 'pptx' ? '一级计委会会议纪要' : '三级计委会会议纪要')).replace(/[\\/:*?"<>|]+/g, '_');
+    const [, line2] = minutesDocTitleLines(exportModel);
+    const rawName = format === 'docx' ? line2 : (exportModel.title || `${exportModel.scopeLabel || '鸿蒙智行'}预测审视`);
+    const safeName = rawName.replace(/[\\/:*?"<>|\r\n\t]+/g, '_').trim() || (format === 'pptx' ? '一级计委会议纪要' : '计委会议纪要');
     const filename = `${safeName}.${format}`;
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -1625,9 +1643,9 @@ async function copyRichMinutes(model) {
           'text/plain': new Blob([md], { type: 'text/plain' }),
         }),
       ]);
-      toast('已复制富文本纪要，可直接粘贴至 WeLink / Word / 邮件');
+      toast('已复制正式公文纪要，可直接粘贴至 Word / WeLink');
       return;
-    } catch { /* Fall through to plain Markdown copy. */ }
+    } catch { /* Fallback below. */ }
   }
   const ok = await copyPlainText(md);
   toast(ok ? '当前环境不支持富文本剪贴板，已复制 Markdown' : '复制失败，请使用「导出 HTML」', !ok);
@@ -1635,7 +1653,8 @@ async function copyRichMinutes(model) {
 
 function downloadHtmlMinutes(model) {
   const html = renderMinutesDocument(model, { standalone: true });
-  const name = (model.title || '计委会会议纪要').replace(/[\\/:*?"<>|]+/g, '_') + '.html';
+  const [, line2] = minutesDocTitleLines(model);
+  const name = (line2 || '计委会会议纪要').replace(/[\\/:*?"<>|\r\n\t]+/g, '_') + '.html';
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -1644,7 +1663,7 @@ function downloadHtmlMinutes(model) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
   toast(`已导出 ${name}`);
 }
 
@@ -1660,12 +1679,14 @@ function printMinutes(isPpt = false) {
   window.print();
 }
 
+// ---------------------------------------------------------------------------
+// Studio Modal Dialog
+// ---------------------------------------------------------------------------
+
 function openMeetingMinutes(options = {}) {
   const isCommittee = options.source === 'committee';
   const draftCommittee = !isCommittee && typeof gridDraft !== 'undefined' ? gridDraft?.committee : null;
   const hasDraftEdits = !isCommittee && typeof gridDraft !== 'undefined' && gridDraft && gridMonthDrafts().size > 0;
-  const savedTheme = readBrowserPreference(minutesThemeKey) === 'redhead' ? 'redhead' : 'executive';
-  const savedHost = readBrowserPreference(minutesHostKey) || '';
   const savedPresetRaw = readBrowserPreference(minutesPresetKey);
   const savedPreset = Object.hasOwn(minutesPresets, savedPresetRaw) ? savedPresetRaw : 'l2-word';
 
@@ -1691,34 +1712,25 @@ function openMeetingMinutes(options = {}) {
         : savedPreset;
 
   const initialMode = minutesPresets[initialPreset].mode;
-
   const defaultLevel = isCommittee
     ? Number(options.detail?.decision?.level || minutesPresets[initialPreset].level)
     : draftCommittee?.level
       ? Number(draftCommittee.level)
       : minutesPresets[initialPreset].level;
 
-  const defaultScope = isCommittee
-    ? 'all'
-    : (initialPreset === 'l3-word' ? (brand ? `brand:${brand}` : (brandPool[0] ? `brand:${brandPool[0]}` : 'current')) : 'all');
+  const pickSingleBrand = () => {
+    if (isCommittee && options.detail?.decision?.brand && brandPool.includes(options.detail.decision.brand)) {
+      return `brand:${options.detail.decision.brand}`;
+    }
+    if (brand && brandPool.includes(brand)) return `brand:${brand}`;
+    return brandPool[0] ? `brand:${brandPool[0]}` : 'all';
+  };
 
-  const defaultBaseline = isCommittee
-    ? 'none'
-    : hasDraftEdits
-      ? 'draft_baseline'
-      : pickCommitteeBaseline(defaultLevel);
-
-  const defaultPeriod = isCommittee
-    ? (options.detail?.decision?.period || state.current_month)
-    : (draftCommittee?.period || state.current_month);
-
-  const defaultMeetingNo = isCommittee
-    ? (options.detail?.decision?.meeting_no ?? 1)
-    : (draftCommittee?.meeting_no || 1);
-
-  const defaultDate = isCommittee
-    ? (options.detail?.decision?.meeting_date || '')
-    : (draftCommittee?.meeting_date || state?.now?.slice(0, 10) || new Date().toISOString().slice(0, 10));
+  const defaultScope = defaultLevel === 2 ? 'all' : (defaultLevel === 3 ? pickSingleBrand() : 'all');
+  const defaultBaseline = isCommittee ? 'none' : (hasDraftEdits ? 'draft_baseline' : pickCommitteeBaseline(defaultLevel));
+  const defaultPeriod = isCommittee ? (options.detail?.decision?.period || state.current_month) : (draftCommittee?.period || state.current_month);
+  const defaultMeetingNo = isCommittee ? (options.detail?.decision?.meeting_no ?? 1) : (draftCommittee?.meeting_no || 1);
+  const defaultDate = isCommittee ? (options.detail?.decision?.meeting_date || '') : (draftCommittee?.meeting_date || state?.now?.slice(0, 10) || new Date().toISOString().slice(0, 10));
 
   const config = {
     source: isCommittee ? 'committee' : 'planning',
@@ -1727,23 +1739,30 @@ function openMeetingMinutes(options = {}) {
     detail: options.detail || null,
     combined: Boolean(options.combined),
     calendar: options.calendar || null,
-    theme: savedTheme,
     title: '',
     level: defaultLevel,
     period: defaultPeriod,
     meetingNo: defaultMeetingNo,
     meetingDate: defaultDate,
-    host: savedHost,
+    meetingTime: '',
+    location: readBrowserPreference(minutesLocationKey) || '',
+    attendees: '',
+    host: readBrowserPreference(minutesHostKey) || '',
+    reviewer: readBrowserPreference(minutesReviewerKey) || '',
+    reportTo: readBrowserPreference(minutesReportToKey) || '',
+    mainTo: readBrowserPreference(minutesMainToKey) || '',
+    ccTo: readBrowserPreference(minutesCcToKey) || '二级计委成员',
     brandScope: defaultScope,
     monthPreset: isCommittee ? 'm6_future' : (range === 'rolling' ? 'm6_future' : 'visible'),
     baseline: defaultBaseline,
     includeVersions: false,
     sections: {
-      kpis: true,
-      highlights: true,
-      brandSummary: true,
-      topChanges: true,
       monthlyTable: true,
+      optionMix: true,
+      grandTotal: true,
+      lockOverview: true,
+      modelSlides: true,
+      summarySlides: true,
       resolutions: true,
       actions: true,
     },
@@ -1752,7 +1771,6 @@ function openMeetingMinutes(options = {}) {
   };
 
   const years = typeof sopCalendarYears === 'function' ? sopCalendarYears().slice(-3) : [state.current_month.slice(0, 4)];
-
   const baselineOptions = isCommittee
     ? [['none', '不对比'], ['current_sop', '当前最新SOP']]
     : [
@@ -1762,14 +1780,9 @@ function openMeetingMinutes(options = {}) {
         ['committee:3', '上期三级计委'],
         ['none', '不对比'],
       ];
-
   const monthOptions = isCommittee
     ? [['m6_future', '决议月及后续'], ['visible', '全年完整月份']]
     : [['m6_future', '本月 ~ M+6'], ['next_3', '本月 ~ M+2'], ['visible', '当前页面显示月份'], ...years.map(y => [`year:${y}`, `${y}全年`])];
-
-  const scopeOptions = isCommittee
-    ? [['all', '本次决议全部品牌'], ...brandPool.map(b => [`brand:${b}`, `仅 ${b}`])]
-    : [['current', '当前页面筛选'], ['all', '全部品牌（含问界/尚界）'], ...brandPool.map(b => [`brand:${b}`, `仅 ${b}`])];
 
   openDialog(`<div id="meeting-minutes">
     <div class="minutes-topbar">
@@ -1783,10 +1796,6 @@ function openMeetingMinutes(options = {}) {
         <span class="minutes-studio-badge">${isCommittee ? '历史决议' : hasDraftEdits ? '含未保存改动' : '实时SOP'}</span>
       </div>
       <div class="minutes-topbar-controls">
-        <div class="minutes-theme-switch" role="group" aria-label="纪要版式">
-          <button type="button" data-minutes-theme="executive" aria-pressed="${config.theme === 'executive'}">商务蓝白</button>
-          <button type="button" data-minutes-theme="redhead" aria-pressed="${config.theme === 'redhead'}">红头公文</button>
-        </div>
         <button type="button" class="button primary small" id="minutes-export-file">${config.mode === 'ppt' ? '导出 PPT (.pptx)' : '导出 Word (.docx)'}</button>
         <button type="button" class="button small" id="minutes-copy-rich">${config.mode === 'ppt' ? '复制摘要' : '复制富文本'}</button>
         <button type="button" class="button small" id="minutes-export-html">导出 HTML</button>
@@ -1796,35 +1805,42 @@ function openMeetingMinutes(options = {}) {
     <div class="minutes-body">
       <aside class="minutes-config" aria-label="纪要配置">
         <fieldset class="minutes-fieldset"><legend>会议信息</legend>
-          <label class="field">纪要标题（留空自动生成）<input type="text" id="min-title" maxlength="100" placeholder="自动按期次与级别命名"></label>
+          <label class="field">纪要标题（留空自动生成）<input type="text" id="min-title" maxlength="120" placeholder="自动按期次与级别命名"></label>
           <div class="field-row">
-            <label class="field">会议级别<select id="min-level"${isCommittee ? ' disabled' : ''}>${[[1, '一级计委'], [2, '二级计委'], [3, '三级计委'], [0, 'SOP周例会']].map(([v, l]) => opt(String(v), l, String(config.level))).join('')}</select></label>
+            <label class="field">会议级别<select id="min-level"${isCommittee ? ' disabled' : ''}>${[[1, '一级计委'], [2, '二级计委'], [3, '三级计委（二级授权）']].map(([v, l]) => opt(String(v), l, String(config.level))).join('')}</select></label>
             <label class="field">会议次数<input type="number" id="min-no" min="1" step="1" value="${esc(config.meetingNo)}"${isCommittee ? ' disabled' : ''}></label>
           </div>
           <div class="field-row">
             <label class="field">会议期次<input type="month" id="min-period" value="${esc(config.period)}"${isCommittee ? ' disabled' : ''}></label>
             <label class="field">决议日期<input type="date" id="min-date" value="${esc(config.meetingDate)}"></label>
           </div>
-          <label class="field">主持人 / 召集人<input type="text" id="min-host" maxlength="60" value="${esc(config.host)}" placeholder="可选，如：张三"></label>
+          <label class="field">召集人 / 主持人<input type="text" id="min-host" maxlength="60" value="${esc(config.host)}" placeholder="可选"></label>
+          <div id="min-word-meta">
+            <div class="field-row">
+              <label class="field">会议时间<input type="text" id="min-time" maxlength="60" value="${esc(config.meetingTime)}" placeholder="如 2026/7/23 14:30-16:00"></label>
+              <label class="field">会议地点<input type="text" id="min-location" maxlength="80" value="${esc(config.location)}" placeholder="如 线上会议"></label>
+            </div>
+            <label class="field">出席情况<input type="text" id="min-attendees" maxlength="300" value="${esc(config.attendees)}" placeholder="可选，参会人员或部门"></label>
+            <label class="field">纪要审核<input type="text" id="min-reviewer" maxlength="60" value="${esc(config.reviewer)}" placeholder="可选"></label>
+          </div>
         </fieldset>
         <fieldset class="minutes-fieldset"><legend>数据口径</legend>
-          <label class="field">统计范围<select id="min-scope">${scopeOptions.map(([v, l]) => opt(v, l, config.brandScope)).join('')}</select></label>
+          <label class="field">统计范围<select id="min-scope"></select></label>
           <label class="field">覆盖月份<select id="min-months">${monthOptions.map(([v, l]) => opt(v, l, config.monthPreset)).join('')}</select></label>
           <label class="field">对比基准<select id="min-baseline">${baselineOptions.map(([v, l]) => opt(v, l, config.baseline)).join('')}</select></label>
           <div class="minutes-check-list"><label><input type="checkbox" id="min-versions">分月表展开版本明细</label></div>
         </fieldset>
-        <fieldset class="minutes-fieldset"><legend>展示板块</legend>
-          <div class="minutes-check-list">
-            <label><input type="checkbox" data-min-sec="kpis" checked>核心 KPI 卡片</label>
-            <label><input type="checkbox" data-min-sec="highlights" checked>核心结论速览（自动生成）</label>
-            <label><input type="checkbox" data-min-sec="brandSummary" checked>品牌汇总总览表</label>
-            <label><input type="checkbox" data-min-sec="topChanges" checked>重点调量车型排行</label>
-            <label><input type="checkbox" data-min-sec="monthlyTable" checked>分月 SOP 计划明细表</label>
-          </div>
+        <fieldset class="minutes-fieldset"><legend>展示章节</legend>
+          <div class="minutes-check-list" id="min-sections-list"></div>
         </fieldset>
-        <fieldset class="minutes-fieldset"><legend>补充决议与待办</legend>
-          <label class="field">会议决议事项<textarea id="min-resolutions" placeholder="每行一条，例如：&#10;同意智界 R7 2027款 Q1 增产 1,200 辆&#10;享界 S9 保持现有锁单节奏"></textarea></label>
-          <label class="field">后续待办事项<textarea id="min-actions" placeholder="每行一条，格式：事项 | 责任人 | 截止日期&#10;确认供应链产能 | 李四 | 2027-01-10"></textarea><span class="field-hint">支持用竖线「|」或制表符分隔责任人与截止日期。</span></label>
+        <fieldset class="minutes-fieldset" id="min-signoff-box"><legend>公文签发栏</legend>
+          <label class="field">报送<input type="text" id="min-report-to" maxlength="100" value="${esc(config.reportTo)}" placeholder="可选"></label>
+          <label class="field">主送<input type="text" id="min-main-to" maxlength="200" value="${esc(config.mainTo)}" placeholder="可选"></label>
+          <label class="field">抄送<input type="text" id="min-cc-to" maxlength="150" value="${esc(config.ccTo)}"></label>
+        </fieldset>
+        <fieldset class="minutes-fieldset"><legend>决议与遗留问题</legend>
+          <label class="field">补充决议事项<textarea id="min-resolutions" placeholder="每行一条（可选）"></textarea></label>
+          <label class="field">遗留问题 / 待办<textarea id="min-actions" placeholder="每行一条，格式：问题描述 | 责任人 | 建议完成时间"></textarea><span class="field-hint">支持用竖线「|」或制表符分隔责任人与时间。</span></label>
         </fieldset>
       </aside>
       <div class="minutes-stage" id="minutes-preview" aria-label="纪要预览"></div>
@@ -1835,19 +1851,92 @@ function openMeetingMinutes(options = {}) {
   const preview = $('#minutes-preview', root);
   const exportBtn = $('#minutes-export-file', root);
   const copyBtn = $('#minutes-copy-rich', root);
+  const scopeSelect = $('#min-scope', root);
+  const secList = $('#min-sections-list', root);
+  const wordMeta = $('#min-word-meta', root);
+  const signoffBox = $('#min-signoff-box', root);
   let latestModel = null;
 
-  const render = () => {
-    latestModel = buildMinutesModel(config);
-    preview.innerHTML = config.mode === 'ppt' ? renderMinutesDeck(latestModel) : renderMinutesDocument(latestModel);
-    exportBtn.textContent = config.mode === 'ppt' ? '导出 PPT (.pptx)' : '导出 Word (.docx)';
-    copyBtn.textContent = config.mode === 'ppt' ? '复制摘要' : '复制富文本';
+  const syncScopeOptions = () => {
+    if (config.level === 2 && config.mode === 'word') {
+      config.brandScope = 'all';
+      scopeSelect.innerHTML = opt('all', '鸿蒙智行全部品牌（二级不分品牌）', 'all');
+      scopeSelect.disabled = true;
+      return;
+    }
+    if (config.level === 3 && config.mode === 'word') {
+      if (!config.brandScope.startsWith('brand:') || !brandPool.includes(config.brandScope.slice(6))) {
+        config.brandScope = pickSingleBrand();
+      }
+      scopeSelect.innerHTML = brandPool.map(b => opt(`brand:${b}`, `仅 ${b}`, config.brandScope)).join('');
+      scopeSelect.disabled = brandPool.length <= 1;
+      return;
+    }
+    const opts = isCommittee
+      ? [['all', '本次决议全部品牌'], ...brandPool.map(b => [`brand:${b}`, `仅 ${b}`])]
+      : [['all', '鸿蒙智行全部品牌'], ['current', '当前页面筛选'], ...brandPool.map(b => [`brand:${b}`, `仅 ${b}`])];
+    scopeSelect.innerHTML = opts.map(([v, l]) => opt(v, l, config.brandScope)).join('');
+    scopeSelect.disabled = false;
+  };
+
+  const syncSectionCheckboxes = () => {
+    let items;
+    if (config.mode === 'ppt') {
+      items = [
+        ['lockOverview', '锁单及计划趋势总览'],
+        ['modelSlides', '分车型销售预测审视页'],
+        ['summarySlides', '分品牌预测汇总页'],
+      ];
+    } else if (config.level === 3) {
+      items = [
+        ['monthlyTable', '各车型销售预测审视'],
+        ['optionMix', '选配比例审视（自动读取锁单选配表）'],
+        ['actions', '遗留问题'],
+      ];
+    } else {
+      items = [
+        ['monthlyTable', '各车型销售预测审视'],
+        ['grandTotal', '所有车型销售预测合计'],
+        ['actions', '遗留问题'],
+      ];
+    }
+    secList.innerHTML = items.map(([k, l]) => `<label><input type="checkbox" data-min-sec="${k}"${config.sections[k] !== false ? ' checked' : ''}>${l}</label>`).join('');
+    $$('[data-min-sec]', secList).forEach(box => {
+      box.onchange = () => { config.sections[box.dataset.minSec] = box.checked; render(); };
+    });
+  };
+
+  const syncVisibility = () => {
+    const isWord = config.mode === 'word';
+    wordMeta.hidden = !isWord;
+    signoffBox.hidden = !isWord;
+    exportBtn.textContent = isWord ? '导出 Word (.docx)' : '导出 PPT (.pptx)';
+    copyBtn.textContent = isWord ? '复制富文本' : '复制摘要';
+    syncScopeOptions();
+    syncSectionCheckboxes();
   };
 
   const syncPresetButtons = () => {
     $$('[data-minutes-preset]', root).forEach(other =>
       other.setAttribute('aria-pressed', String(other.dataset.minutesPreset === config.preset))
     );
+  };
+
+  const render = () => {
+    latestModel = buildMinutesModel(config);
+    if (!root.isConnected) return;
+    preview.innerHTML = config.mode === 'ppt' ? renderMinutesDeck(latestModel) : renderMinutesDocument(latestModel);
+    if (config.mode === 'word' && config.level === 3 && config.sections.optionMix !== false) {
+      minutesEnsureOptionMix(() => { if (root.isConnected) render(); });
+    }
+    if (config.mode === 'ppt') {
+      minutesEnsureTrendDataForModel(latestModel, () => {
+        if (root.isConnected && config.mode === 'ppt') {
+          latestModel = buildMinutesModel(config);
+          preview.innerHTML = renderMinutesDeck(latestModel);
+        }
+      });
+    }
   };
 
   $$('[data-minutes-preset]', root).forEach(btn => {
@@ -1857,65 +1946,59 @@ function openMeetingMinutes(options = {}) {
       if (!spec || key === config.preset) return;
       config.preset = key;
       config.mode = spec.mode;
+      config.level = spec.level;
       writeBrowserPreference(minutesPresetKey, key);
       syncPresetButtons();
       if (!isCommittee) {
-        config.level = spec.level;
-        if (key === 'l3-word') {
-          if (!config.brandScope.startsWith('brand:')) {
-            config.brandScope = brand ? `brand:${brand}` : (brandPool[0] ? `brand:${brandPool[0]}` : 'current');
-          }
-        } else {
-          config.brandScope = 'all';
-        }
+        $('#min-level', root).value = String(config.level);
         if (!hasDraftEdits && state?.committee?.amounts?.some(r => Number(r.level) === spec.level)) {
           config.baseline = `committee:${spec.level}`;
+          $('#min-baseline', root).value = config.baseline;
         }
-        $('#min-level', root).value = String(config.level);
-        $('#min-scope', root).value = config.brandScope;
-        $('#min-baseline', root).value = config.baseline;
       }
+      if (config.level === 2) config.brandScope = 'all';
+      else if (config.level === 3) config.brandScope = pickSingleBrand();
+      else config.brandScope = 'all';
+      syncVisibility();
       render();
       preview.scrollTop = 0;
     };
   });
 
-  $$('[data-minutes-theme]', root).forEach(btn => {
-    btn.onclick = () => {
-      config.theme = btn.dataset.minutesTheme;
-      writeBrowserPreference(minutesThemeKey, config.theme);
-      $$('[data-minutes-theme]', root).forEach(other => other.setAttribute('aria-pressed', String(other === btn)));
-      render();
-    };
-  });
-
   $('#min-title', root).oninput = e => { config.title = e.target.value; render(); };
   $('#min-level', root).onchange = e => {
-    const level = Number(e.target.value);
-    config.level = level;
-    if ([1, 2, 3].includes(level)) {
-      const key = minutesPresetForLevel(level);
+    const lvl = Number(e.target.value);
+    config.level = lvl;
+    if ([1, 2, 3].includes(lvl)) {
+      const key = minutesPresetForLevel(lvl);
       config.preset = key;
       config.mode = minutesPresets[key].mode;
       syncPresetButtons();
+      if (lvl === 2) config.brandScope = 'all';
+      else if (lvl === 3) config.brandScope = pickSingleBrand();
     }
+    syncVisibility();
     render();
   };
   $('#min-no', root).oninput = e => { const n = Number(e.target.value); config.meetingNo = n >= 1 ? Math.floor(n) : 1; render(); };
   $('#min-period', root).onchange = e => { config.period = e.target.value || state.current_month; render(); };
   $('#min-date', root).onchange = e => { config.meetingDate = e.target.value; render(); };
+  $('#min-time', root).oninput = e => { config.meetingTime = e.target.value; render(); };
+  $('#min-location', root).oninput = e => { config.location = e.target.value; writeBrowserPreference(minutesLocationKey, config.location); render(); };
+  $('#min-attendees', root).oninput = e => { config.attendees = e.target.value; render(); };
   $('#min-host', root).oninput = e => { config.host = e.target.value; writeBrowserPreference(minutesHostKey, config.host); render(); };
-  $('#min-scope', root).onchange = e => { config.brandScope = e.target.value; render(); };
+  $('#min-reviewer', root).oninput = e => { config.reviewer = e.target.value; writeBrowserPreference(minutesReviewerKey, config.reviewer); render(); };
+  $('#min-report-to', root).oninput = e => { config.reportTo = e.target.value; writeBrowserPreference(minutesReportToKey, config.reportTo); render(); };
+  $('#min-main-to', root).oninput = e => { config.mainTo = e.target.value; writeBrowserPreference(minutesMainToKey, config.mainTo); render(); };
+  $('#min-cc-to', root).oninput = e => { config.ccTo = e.target.value; writeBrowserPreference(minutesCcToKey, config.ccTo); render(); };
+  scopeSelect.onchange = e => { config.brandScope = e.target.value; render(); };
   $('#min-months', root).onchange = e => { config.monthPreset = e.target.value; render(); };
   $('#min-baseline', root).onchange = e => { config.baseline = e.target.value; render(); };
   $('#min-versions', root).onchange = e => { config.includeVersions = e.target.checked; render(); };
-  $$('[data-min-sec]', root).forEach(box => {
-    box.onchange = () => { config.sections[box.dataset.minSec] = box.checked; render(); };
-  });
   $('#min-resolutions', root).oninput = e => { config.resolutionsText = e.target.value; render(); };
   $('#min-actions', root).oninput = e => { config.actionsText = e.target.value; render(); };
 
-  exportBtn.onclick = () => exportMinutesOffice(latestModel, config.mode === 'ppt' ? 'pptx' : 'docx', exportBtn);
+  exportBtn.onclick = () => exportMinutesOffice(latestModel, config.mode === 'ppt' ? 'pptx' : 'docx', exportBtn, config);
   copyBtn.onclick = async () => {
     if (config.mode === 'ppt') {
       const ok = await copyPlainText(renderMinutesMarkdown(latestModel));
@@ -1927,5 +2010,6 @@ function openMeetingMinutes(options = {}) {
   $('#minutes-export-html', root).onclick = () => downloadHtmlMinutes(latestModel);
   $('#minutes-print', root).onclick = () => printMinutes(config.mode === 'ppt');
 
+  syncVisibility();
   render();
 }
