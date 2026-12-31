@@ -1537,6 +1537,9 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
 .model-reports-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-left: auto; }
 .trend-dim-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .trend-dim-field select { padding: 3px 8px; min-height: 30px; font-size: 13px; color: var(--text); border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface); }
+.trend-dim-field.compact { gap: 4px; }
+.trend-dim-field.compact select { min-height: 26px; padding: 2px 6px; font-size: 12px; border-radius: 6px; }
+.trend-card-tools { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .trend-grains { display: inline-flex; background: #f2f5fa; border-radius: 8px; padding: 2px; gap: 2px; }
 .trend-grains button { border: 0; background: transparent; border-radius: 6px; color: var(--muted); padding: 4px 13px; font-size: 13px; font-weight: 600; }
 .trend-grains button[aria-pressed="true"] { background: var(--primary); color: #fff; }
@@ -1548,7 +1551,7 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
   gap: 12px;
 }
 .order-trend { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.order-trend header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.order-trend header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .order-trend header h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trend-nav:not([hidden]) { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .trend-nav button {

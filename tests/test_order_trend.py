@@ -31,6 +31,9 @@ def _build_contract_db(db_path: Path):
             series_id INTEGER PRIMARY KEY, report_id INTEGER, subject_key TEXT, scope TEXT,
             name TEXT, brand TEXT, model TEXT, phase INTEGER, phase_label TEXT, grain TEXT, sort_no INTEGER
         );
+        CREATE TABLE op2_member (
+            series_id INTEGER NOT NULL, member_key TEXT NOT NULL, name TEXT NOT NULL
+        );
         CREATE TABLE op2_period (
             series_id INTEGER, period_no INTEGER, period_key TEXT,
             start_at TEXT, end_at TEXT, status TEXT
@@ -90,6 +93,33 @@ def _build_contract_db(db_path: Path):
                 conn.execute("INSERT INTO op2_mix VALUES (?, ?, 6, ?, 0.3, NULL, ?)", (sid, pno, int(base * 0.3), base))
             # Aggregate total row should be excluded
             conn.execute("INSERT INTO op2_mix VALUES (?, 3, 1, 99999, NULL, NULL, NULL)", (sid,))
+        # Add an explicit combined row with op2_member links
+        csid = rid * 100 + 9
+        conn.execute(
+            "INSERT INTO op2_series VALUES (?, ?, ?, 'combined', ?, ?, ?, 0, NULL, 'month', 9)",
+            (csid, rid, "享界 X4 2026款", "享界 X4 2026款", "享界", "X4 2026款"),
+        )
+        conn.execute("INSERT INTO op2_member VALUES (?, ?, ?)", (csid, "gen:享界 S9 2026款", "享界 S9 2026款"))
+        conn.execute("INSERT INTO op2_member VALUES (?, ?, ?)", (csid, "gen:享界 S9T 2026款", "享界 S9T 2026款"))
+        for pno, pkey, start, end in (
+            (1, "2026-01", "2026-01-01 00:00:00", "2026-02-01 00:00:00"),
+            (2, "2026-03", "2026-03-01 00:00:00", "2026-04-01 00:00:00"),
+        ):
+            conn.execute("INSERT INTO op2_period VALUES (?, ?, ?, ?, ?, 'observed')", (csid, pno, pkey, start, end))
+        for ino, role, dim, lbl in (
+            (1, "kpi", kpi_name, ""),
+            (2, "option", "版本", "Max"),
+            (3, "option", "版本", "Ultra"),
+            (4, "option", "动力", "增程"),
+            (5, "option", "动力", "纯电"),
+        ):
+            conn.execute("INSERT INTO op2_mix_item VALUES (?, ?, ?, ?, ?, NULL)", (csid, ino, role, dim, lbl))
+        for pno, base in ((1, 300), (2, 600)):
+            conn.execute("INSERT INTO op2_mix VALUES (?, ?, 1, ?, NULL, NULL, NULL)", (csid, pno, base))
+            conn.execute("INSERT INTO op2_mix VALUES (?, ?, 2, ?, 0.6, NULL, ?)", (csid, pno, int(base * 0.6), base))
+            conn.execute("INSERT INTO op2_mix VALUES (?, ?, 3, ?, 0.4, NULL, ?)", (csid, pno, int(base * 0.4), base))
+            conn.execute("INSERT INTO op2_mix VALUES (?, ?, 4, ?, 0.7, NULL, ?)", (csid, pno, int(base * 0.7), base))
+            conn.execute("INSERT INTO op2_mix VALUES (?, ?, 5, ?, 0.3, NULL, ?)", (csid, pno, int(base * 0.3), base))
     conn.commit()
     conn.close()
 
@@ -103,8 +133,12 @@ class TestOrderTrend(unittest.TestCase):
             _build_contract_db(db_path)
             with patch.dict(os.environ, {"ORDER_PREPROCESS_DB": str(db_path)}):
                 direct = read_order_trend(source_dir, "享界 S9 2026款")
+                self.assertFalse(direct["is_combined"])
                 self.assertEqual(direct["dimensions"], ["版本", "动力", "外观"])
                 self.assertEqual(direct["default_dimension"], "版本")
+                self.assertEqual(direct["orders_default_dimension"], "版本")
+                self.assertEqual(direct["locks_default_dimension"], "动力")
+                self.assertNotIn("代际", direct["orders_dimensions"])
                 om = direct["orders"]["month"]
                 self.assertEqual(om["periods"], ["2026-01", "2026-02", "2026-03"])
                 self.assertEqual(om["totals"], [100, 0, 200])
@@ -112,13 +146,33 @@ class TestOrderTrend(unittest.TestCase):
                 self.assertEqual(max_series["values"], [0.6, 0.0, 0.6])
                 self.assertEqual(direct["locks"]["month"]["totals"], [100, 0, 200])
 
-                # Summary parent absent from DB aggregates member generations cleanly.
+                # Summary parent absent from DB aggregates member generations and defaults orders to 代际, locks to 动力.
                 agg = read_order_trend(source_dir, "享界 S9&S9T 汇总", members=["享界 S9 2026款", "享界 S9T 2026款"])
+                self.assertTrue(agg["is_combined"])
+                self.assertEqual(agg["orders_default_dimension"], "代际")
+                self.assertEqual(agg["locks_default_dimension"], "动力")
+                self.assertEqual(agg["orders_dimensions"][0], "代际")
                 self.assertEqual(agg["orders"]["month"]["periods"], ["2026-01", "2026-02", "2026-03"])
                 self.assertEqual(agg["orders"]["month"]["totals"], [300, 0, 600])
+                gen_dim = agg["orders"]["month"]["by_dimension"]["代际"]
+                s9 = next(s for s in gen_dim if s["name"] == "享界 S9 2026款")
+                s9t = next(s for s in gen_dim if s["name"] == "享界 S9T 2026款")
+                self.assertAlmostEqual(s9["values"][0], 1 / 3, places=4)
+                self.assertAlmostEqual(s9t["values"][2], 2 / 3, places=4)
                 ev_series = next(s for s in agg["locks"]["month"]["by_dimension"]["动力"] if s["name"] == "纯电")
                 self.assertAlmostEqual(ev_series["values"][0], 0.3, places=4)
                 self.assertAlmostEqual(ev_series["values"][2], 0.3, places=4)
+
+                # Explicit scope='combined' row with op2_member links also builds 代际 breakdown from member series.
+                combined = read_order_trend(source_dir, "享界 X4 2026款")
+                self.assertTrue(combined["is_combined"])
+                self.assertEqual(combined["orders_default_dimension"], "代际")
+                self.assertEqual(combined["locks_default_dimension"], "动力")
+                c_gen_dim = combined["orders"]["month"]["by_dimension"]["代际"]
+                c_s9 = next(s for s in c_gen_dim if s["name"] == "享界 S9 2026款")
+                c_s9t = next(s for s in c_gen_dim if s["name"] == "享界 S9T 2026款")
+                self.assertAlmostEqual(c_s9["values"][0], 1 / 3, places=4)
+                self.assertAlmostEqual(c_s9t["values"][0], 2 / 3, places=4)
 
     def test_stage_and_shared_annotations_loading(self):
         with TemporaryDirectory() as tmp:

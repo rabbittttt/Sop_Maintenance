@@ -118,12 +118,14 @@ const makeCard = kind => {
   card._body = body;
   return card;
 };
-const dimSelect = makeEl('select');
+const orderDimSelect = makeEl('select');
+const lockDimSelect = makeEl('select');
 const annBtn = makeEl('button', { dataset: { trendAnnotations: '' } });
 const grainBtns = ['day', 'week', 'month'].map(g => makeEl('button', { dataset: { grain: g } }));
 const wrap = makeEl('div');
 wrap.querySelector = s => {
-  if (s === '[data-trend-dim]') return dimSelect;
+  if (s === '[data-trend-dim="orders"]') return orderDimSelect;
+  if (s === '[data-trend-dim="locks"]') return lockDimSelect;
   if (s === '[data-trend-annotations]') return annBtn;
   if (s === '[data-trend-kind="orders"]') return cards.get('orders');
   if (s === '[data-trend-kind="locks"]') return cards.get('locks');
@@ -141,8 +143,13 @@ run(`
     if (path.startsWith('/api/order-trend')) {
       return {
         subject: '智界 R7 2027款',
+        is_combined: false,
         dimensions: ['版本', '动力'],
         default_dimension: '版本',
+        orders_dimensions: ['版本', '动力'],
+        orders_default_dimension: '版本',
+        locks_dimensions: ['版本', '动力'],
+        locks_default_dimension: '动力',
         stage_annotations: [
           { date: '2026-10-01', text: '智界 R7 2027款 大定开始', source: 'stage' },
         ],
@@ -192,9 +199,8 @@ run(`
 
 await new Promise(r => setTimeout(r, 20));
 
-// Initial markup includes left orders card, right locks card, dimension selector, annotation toggle, and stock panel.
-assert.match(appEl.appended, /data-trend-kind="orders"[^]*?留存大定趋势[^]*?data-trend-kind="locks"[^]*?交车锁单趋势/);
-assert.match(appEl.appended, /data-trend-dim/);
+// Initial markup includes left orders card, right locks card, separate dimension selectors, annotation toggle, and stock panel.
+assert.match(appEl.appended, /data-trend-kind="orders"[^]*?留存大定趋势[^]*?data-trend-dim="orders"[^]*?data-trend-kind="locks"[^]*?交车锁单趋势[^]*?data-trend-dim="locks"/);
 assert.match(appEl.appended, /data-trend-annotations/);
 assert.match(appEl.appended, /隐藏批注/);
 assert.match(appEl.appended, /库存情况/);
@@ -212,8 +218,13 @@ assert.match(orderSvg, /class="chart-data-label total-label"/);
 assert.doesNotMatch(orderSvg, /2026-W39/, 'Leading zero order week must be trimmed like 订单总览.');
 assert.match(orderSvg, /2026-W40/);
 assert.match(lockSvg, /2026-W39/);
-assert.match(dimSelect.innerHTML, /value="版本" selected/);
-assert.match(dimSelect.innerHTML, /value="动力"/);
+
+// Default independent dimensions: orders -> 版本 (Pro/Max), locks -> 动力 (增程/纯电).
+assert.match(orderDimSelect.innerHTML, /value="版本" selected/);
+assert.match(orderDimSelect.innerHTML, /value="动力"/);
+assert.match(lockDimSelect.innerHTML, /value="动力" selected/);
+assert.match(orderSvg, /Pro/);
+assert.match(lockSvg, /增程/);
 
 // Both charts render stage annotations (matching both YYYY-WNN and YY-WKNN) and multi-note count pills ("2条").
 assert.match(orderSvg, /class="trend-annotation" data-annotation-period="2026-W40"/);
@@ -239,10 +250,76 @@ assert.equal(annBtn.getAttribute('aria-pressed'), 'true');
 assert.match(cards.get('orders')._body.innerHTML, /class="trend-annotation"/);
 assert.match(cards.get('locks')._body.innerHTML, /class="trend-annotation"/);
 
-// Switch dimension to 动力 and verify both charts re-render with 增程/纯电 legend.
-dimSelect.value = '动力';
-dimSelect.onchange();
+// Switch orders dimension to 动力; locks remains independently controlled.
+orderDimSelect.value = '动力';
+orderDimSelect.onchange();
 assert.match(cards.get('orders')._body.innerHTML, /增程/);
-assert.match(cards.get('locks')._body.innerHTML, /纯电/);
+assert.match(lockDimSelect.innerHTML, /value="动力" selected/);
 
-console.log('PASS: model-only filter, clickable model rows, dual overview-style trend charts, dimension switching, trend annotations (W/WK + toggle), leading-zero trim, and stock panel.');
+// Switch locks dimension to 版本; orders stays on 动力.
+lockDimSelect.value = '版本';
+lockDimSelect.onchange();
+assert.match(cards.get('locks')._body.innerHTML, /Pro/);
+assert.match(cards.get('orders')._body.innerHTML, /增程/);
+
+// Combined/summary generation: orders MUST default to 代际 even though single-generation orders pref was 动力.
+run(`
+  state.products.push(
+    { id: 'x1', brand: '享界', model: 'S9&S9T 2026款', version: '汇总', generation: '享界 S9&S9T 2026款', summary_generation: '享界 S9&S9T 2026款', active: true }
+  );
+  indexData();
+  api = async path => {
+    if (path.startsWith('/api/order-trend')) {
+      return {
+        subject: '享界 S9&S9T 2026款',
+        is_combined: true,
+        dimensions: ['代际', '版本', '动力'],
+        default_dimension: '代际',
+        orders_dimensions: ['代际', '版本', '动力'],
+        orders_default_dimension: '代际',
+        locks_dimensions: ['代际', '版本', '动力'],
+        locks_default_dimension: '动力',
+        orders: {
+          month: {
+            periods: ['2026-09', '2026-10'],
+            totals: [300, 600],
+            by_dimension: {
+              '代际': [
+                { name: '享界 S9 2026款', values: [0.33, 0.4] },
+                { name: '享界 S9T 2026款', values: [0.67, 0.6] },
+              ],
+              '版本': [{ name: 'Max', values: [1, 1] }],
+              '动力': [{ name: '增程', values: [0.7, 0.7] }, { name: '纯电', values: [0.3, 0.3] }],
+            },
+          },
+        },
+        locks: {
+          month: {
+            periods: ['2026-09', '2026-10'],
+            totals: [200, 400],
+            by_dimension: {
+              '代际': [
+                { name: '享界 S9 2026款', values: [0.5, 0.5] },
+                { name: '享界 S9T 2026款', values: [0.5, 0.5] },
+              ],
+              '版本': [{ name: 'Max', values: [1, 1] }],
+              '动力': [{ name: '增程', values: [0.6, 0.6] }, { name: '纯电', values: [0.4, 0.4] }],
+            },
+          },
+        },
+      };
+    }
+    return {};
+  };
+  brand = '享界'; model = 'S9&S9T 2026款';
+  planning();
+`);
+await new Promise(r => setTimeout(r, 20));
+assert.match(orderDimSelect.innerHTML, /value="代际" selected/);
+assert.match(cards.get('orders')._body.innerHTML, /享界 S9 2026款/);
+assert.match(cards.get('orders')._body.innerHTML, /享界 S9T 2026款/);
+// Locks preserved its own preference ('版本' chosen earlier) independently of orders.
+assert.match(lockDimSelect.innerHTML, /value="版本" selected/);
+assert.match(cards.get('locks')._body.innerHTML, /Max/);
+
+console.log('PASS: model-only filter, clickable model rows, dual overview-style trend charts, independent orders/locks dimensions, combined-generation 代际 default, trend annotations (W/WK + toggle), leading-zero trim, and stock panel.');

@@ -17,7 +17,7 @@ from .source_rules import normalize_generation
 ORDER_REPORT = "鸿蒙智行大定选配比例分析.xlsx"
 LOCK_REPORT = "鸿蒙智行锁单选配比例分析.xlsx"
 
-DIM_PRIORITY = ("版本", "动力", "电池包", "外观", "内饰", "轮毂", "门店类型", "地理区域")
+DIM_PRIORITY = ("代际", "版本", "动力", "电池包", "外观", "内饰", "轮毂", "门店类型", "地理区域")
 ORDER_KPIS = ("留存大定", "净大定", "大定")
 LOCK_KPIS = ("交车锁单",)
 GRAINS = ("day", "week", "month")
@@ -230,6 +230,43 @@ def _order_dims(dims: set[str]) -> list[str]:
     return sorted(dims, key=lambda d: (rank.get(d, len(DIM_PRIORITY)), d))
 
 
+_LEGACY_AGGREGATES = {
+    ("问界", "F2N"): "M9&M9U",
+    ("尊界", "X6M"): "V680&V800",
+    ("尚界", "SHB"): "Z7&Z7T",
+    ("享界", "X4"): "S9&S9T",
+}
+
+
+def _aggregate_members(name: str) -> list[str]:
+    clean = re.sub(r"(?:汇总|总计|合计)$", "", str(name or "").strip()).strip()
+    match = re.fullmatch(r"(\S+?界)\s*(.+?)(?:\s*(20\d{2}\s*款))?", clean)
+    if not match:
+        return []
+    brand, models, year = match.groups()
+    pair = _LEGACY_AGGREGATES.get((brand, models), models).split("&")
+    if len(pair) != 2 or not all(part.strip() for part in pair):
+        return []
+    members = []
+    for part in pair:
+        model = part.strip()
+        if brand == "问界" and model == "M9U":
+            model = "M9 Ultimate"
+        members.append(" ".join(filter(None, (brand, model, year))))
+    return members
+
+
+def _read_series_members(conn, series_id: int) -> list[str]:
+    try:
+        rows = conn.execute(
+            "SELECT name FROM op2_member WHERE series_id=? ORDER BY rowid",
+            (series_id,),
+        ).fetchall()
+        return [str(r[0]).strip() for r in rows if r and str(r[0] or "").strip()]
+    except sqlite3.OperationalError:
+        return []
+
+
 def _match_series(conn, report_id: int, grain: str, generation: str, members: tuple[str, ...]):
     rows = conn.execute(
         """SELECT series_id, scope, name FROM op2_series
@@ -239,36 +276,90 @@ def _match_series(conn, report_id: int, grain: str, generation: str, members: tu
     ).fetchall()
     by_norm = defaultdict(list)
     for sid, scope, name in rows:
-        by_norm[_norm_key(name)].append((sid, name))
+        by_norm[_norm_key(name)].append((sid, name, scope))
 
     gen_norm = _norm_key(generation) if generation else ""
     if gen_norm and gen_norm in by_norm:
-        sid, name = by_norm[gen_norm][0]
-        return [sid], name
+        sid, name, scope = by_norm[gen_norm][0]
+        if scope == "combined":
+            member_names = _read_series_members(conn, sid) or list(members) or _aggregate_members(name)
+            return [(sid, name, scope)], name, True, member_names
+        return [(sid, name, scope)], name, False, []
 
-    matched_ids = []
-    matched_names = []
+    candidates = list(members) if members else _aggregate_members(generation)
+    matched: list[tuple[int, str, str]] = []
     seen = set()
-    for member in members:
+    for member in candidates:
         m_norm = _norm_key(member)
         if not m_norm or m_norm not in by_norm:
             continue
-        sid, name = by_norm[m_norm][0]
+        sid, name, scope = by_norm[m_norm][0]
         if sid not in seen:
             seen.add(sid)
-            matched_ids.append(sid)
-            matched_names.append(name)
-    if matched_ids:
-        return matched_ids, generation or " / ".join(matched_names)
-    return [], ""
+            matched.append((sid, name, scope))
+    if matched:
+        is_combined = len(matched) >= 2 or len(members) >= 2
+        member_names = [m_name for _, m_name, _ in matched] if is_combined else []
+        return matched, generation or " / ".join(m_name for _, m_name, _ in matched), is_combined, member_names
+    return [], "", False, []
+
+
+def _load_member_kpi_totals(conn, report_id: int, grain: str, member_names: list[str], kpi_priority: tuple[str, ...]) -> list[tuple[str, dict[str, int]]]:
+    rows = conn.execute(
+        """SELECT series_id, name FROM op2_series
+           WHERE report_id=? AND grain=? AND scope IN ('generation','model')
+           ORDER BY CASE scope WHEN 'generation' THEN 0 ELSE 1 END, sort_no, series_id""",
+        (report_id, grain),
+    ).fetchall()
+    by_norm = defaultdict(list)
+    for sid, name in rows:
+        by_norm[_norm_key(name)].append((sid, name))
+
+    result: list[tuple[str, dict[str, int]]] = []
+    for m_name in member_names:
+        m_norm = _norm_key(m_name)
+        if not m_norm or m_norm not in by_norm:
+            continue
+        sid, resolved_name = by_norm[m_norm][0]
+        periods = {
+            pno: pkey
+            for pno, pkey in conn.execute(
+                "SELECT period_no, period_key FROM op2_period WHERE series_id=? AND status='observed'",
+                (sid,),
+            )
+            if _is_regular_period(pkey, grain)
+        }
+        if not periods:
+            continue
+        kpi_item_by_dim = {
+            dim: item_no
+            for item_no, dim in conn.execute(
+                "SELECT item_no, dimension FROM op2_mix_item WHERE series_id=? AND role='kpi' ORDER BY item_no",
+                (sid,),
+            )
+        }
+        chosen_kpi = next((kpi_item_by_dim[k] for k in kpi_priority if k in kpi_item_by_dim), None)
+        if chosen_kpi is None:
+            continue
+        m_totals: dict[str, int] = defaultdict(int)
+        for pno, qty in conn.execute(
+            "SELECT period_no, quantity FROM op2_mix WHERE series_id=? AND item_no=?",
+            (sid, chosen_kpi),
+        ):
+            pkey = periods.get(pno)
+            if pkey and qty is not None:
+                m_totals[pkey] += int(qty)
+        result.append((resolved_name or m_name, dict(m_totals)))
+    return result
 
 
 def _load_report_grain(conn, report_id: int, grain: str, generation: str, members: tuple[str, ...], kpi_priority: tuple[str, ...]):
-    series_ids, subject_name = _match_series(conn, report_id, grain, generation, members)
-    if not series_ids:
-        return None, "", set()
+    matched_series, subject_name, is_combined, member_names = _match_series(conn, report_id, grain, generation, members)
+    if not matched_series:
+        return None, "", set(), False
 
     totals_by_period: dict[str, int] = defaultdict(int)
+    member_kpi_rows: list[tuple[str, dict[str, int]]] = []
     # dim -> label -> period -> qty (for multi-series aggregation or direct share fallback)
     option_qty: dict[str, dict[str, dict[str, int]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(int)))
     # dim -> label -> period -> share (only used when single series provides share without quantity)
@@ -277,9 +368,9 @@ def _load_report_grain(conn, report_id: int, grain: str, generation: str, member
     option_seen: dict[str, set[str]] = defaultdict(set)
     period_set: set[str] = set()
     all_dims: set[str] = set()
-    single = len(series_ids) == 1
+    single = len(matched_series) == 1
 
-    for sid in series_ids:
+    for sid, m_name, _scope in matched_series:
         periods = {
             pno: pkey
             for pno, pkey in conn.execute(
@@ -311,6 +402,7 @@ def _load_report_grain(conn, report_id: int, grain: str, generation: str, member
         if chosen_kpi is None:
             continue
 
+        series_kpi_totals: dict[str, int] = defaultdict(int)
         mix_rows = conn.execute(
             "SELECT period_no, item_no, quantity, share FROM op2_mix WHERE series_id=?",
             (sid,),
@@ -321,7 +413,9 @@ def _load_report_grain(conn, report_id: int, grain: str, generation: str, member
                 continue
             if item_no == chosen_kpi:
                 if qty is not None:
-                    totals_by_period[pkey] += int(qty)
+                    q_int = int(qty)
+                    totals_by_period[pkey] += q_int
+                    series_kpi_totals[pkey] += q_int
                     period_set.add(pkey)
             elif item_no in opt_item_info:
                 dim, label = opt_item_info[item_no]
@@ -329,14 +423,30 @@ def _load_report_grain(conn, report_id: int, grain: str, generation: str, member
                     option_qty[dim][label][pkey] += int(qty)
                 if single and share is not None:
                     option_share[dim][label][pkey] = float(share)
+        if not single:
+            member_kpi_rows.append((m_name, dict(series_kpi_totals)))
 
     if not period_set:
-        return None, "", set()
+        return None, "", set(), is_combined
 
     filled_periods = _continuous_range(list(period_set), grain)
     totals = [int(totals_by_period.get(p, 0)) for p in filled_periods]
 
     by_dimension: dict[str, list[dict]] = {}
+    if is_combined:
+        if single and len(member_names) >= 2:
+            member_kpi_rows = _load_member_kpi_totals(conn, report_id, grain, member_names, kpi_priority)
+        if len(member_kpi_rows) >= 2:
+            denoms = [sum(m_totals.get(p, 0) for _, m_totals in member_kpi_rows) for p in filled_periods]
+            gen_series = []
+            for m_name, m_totals in member_kpi_rows:
+                vals = [
+                    0.0 if (totals[idx] <= 0 or denoms[idx] <= 0) else round(m_totals.get(p, 0) / denoms[idx], 6)
+                    for idx, p in enumerate(filled_periods)
+                ]
+                gen_series.append({"name": m_name, "values": vals})
+            by_dimension["代际"] = gen_series
+
     for dim in _order_dims(all_dims):
         labels = option_order.get(dim, [])
         if not labels:
@@ -376,7 +486,7 @@ def _load_report_grain(conn, report_id: int, grain: str, generation: str, member
         "periods": filled_periods,
         "totals": totals,
         "by_dimension": by_dimension,
-    }, subject_name, set(by_dimension.keys())
+    }, subject_name, set(by_dimension.keys()), is_combined
 
 
 def read_order_trend(source_dir, generation: str, members: tuple[str, ...] | list[str] = ()) -> dict:
@@ -397,39 +507,57 @@ def read_order_trend(source_dir, generation: str, members: tuple[str, ...] | lis
             current = catalog(conn)
             orders: dict[str, dict] = {}
             locks: dict[str, dict] = {}
-            dims: set[str] = set()
+            orders_dims: set[str] = set()
+            locks_dims: set[str] = set()
+            is_combined = False
             subject_name = ""
 
-            for key, report_name, kpi_priority, bucket in (
-                ("orders", ORDER_REPORT, ORDER_KPIS, orders),
-                ("locks", LOCK_REPORT, LOCK_KPIS, locks),
+            for key, report_name, kpi_priority, bucket, dim_bucket in (
+                ("orders", ORDER_REPORT, ORDER_KPIS, orders, orders_dims),
+                ("locks", LOCK_REPORT, LOCK_KPIS, locks, locks_dims),
             ):
                 record = current.get(report_name)
                 if not record:
                     continue
                 rid = record["report_id"]
                 for grain in GRAINS:
-                    block, matched, block_dims = _load_report_grain(
+                    block, matched, block_dims, grain_combined = _load_report_grain(
                         conn, rid, grain, generation, members_clean, kpi_priority
                     )
                     if block:
                         bucket[grain] = block
-                        dims.update(block_dims)
+                        dim_bucket.update(block_dims)
+                        if grain_combined:
+                            is_combined = True
                         if not subject_name and matched:
                             subject_name = matched
 
             if not orders and not locks:
                 return {}
 
-            ordered_dims = _order_dims(dims)
-            default_dim = "版本" if "版本" in ordered_dims else (ordered_dims[0] if ordered_dims else "")
+            ordered_orders_dims = _order_dims(orders_dims)
+            ordered_locks_dims = _order_dims(locks_dims)
+            ordered_dims = _order_dims(orders_dims | locks_dims)
+            if is_combined and "代际" in ordered_orders_dims:
+                orders_default_dim = "代际"
+            else:
+                orders_default_dim = "版本" if "版本" in ordered_orders_dims else (ordered_orders_dims[0] if ordered_orders_dims else "")
+            locks_default_dim = (
+                "动力" if "动力" in ordered_locks_dims
+                else ("版本" if "版本" in ordered_locks_dims else (ordered_locks_dims[0] if ordered_locks_dims else ""))
+            )
             resolved_subject = subject_name or generation
             stage_annotations = _read_stage_annotations(source_dir, generation, members_clean, resolved_subject)
             shared_annotations = _read_shared_annotations(source_dir, generation, members_clean, resolved_subject)
             return {
                 "subject": resolved_subject,
+                "is_combined": is_combined,
                 "dimensions": ordered_dims,
-                "default_dimension": default_dim,
+                "default_dimension": orders_default_dim,
+                "orders_dimensions": ordered_orders_dims,
+                "orders_default_dimension": orders_default_dim,
+                "locks_dimensions": ordered_locks_dims,
+                "locks_default_dimension": locks_default_dim,
                 "orders": orders,
                 "locks": locks,
                 "stage_annotations": stage_annotations,

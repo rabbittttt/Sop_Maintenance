@@ -5,7 +5,9 @@ const mountOrderTrend = (() => {
   let cached;
   let tooltipEl;
   const grainPref = 'sop-order-trend-grain';
-  const dimPref = 'sop-order-trend-dim';
+  const orderDimPref = 'sop-order-trend-dim-orders';
+  const orderCombinedDimPref = 'sop-order-trend-dim-orders-combined';
+  const lockDimPref = 'sop-order-trend-dim-locks';
   const annPref = 'sop-order-trend-annotations';
   const grainNames = { day: '日', week: '周', month: '月' };
   const grainTitles = { day: '日度', week: '周度', month: '月度' };
@@ -293,7 +295,7 @@ const mountOrderTrend = (() => {
     return response.json();
   }
 
-  function unpackOverview(board) {
+  function unpackOverview(board, isAggregate = false) {
     const read = x => (board.format === 'shared-v1' && Number.isInteger(x?.$shared) ? board.pool[x.$shared] : x);
     const views = read((board.root || board).views);
     const orders = {};
@@ -312,7 +314,10 @@ const mountOrderTrend = (() => {
         const totals = read(data.totals);
         if (periods?.length && totals?.length === periods.length) {
           const series = (read(data.series) || []).map(read).map(s => ({ name: s.name, values: read(s.values) || [] }));
-          bucket[key] = { periods, totals, by_dimension: { 版本: series } };
+          const dimName = suffix === '交车锁单趋势'
+            ? '动力'
+            : ((isAggregate || sec?.meta === '分代际留存大定占比') ? '代际' : '版本');
+          bucket[key] = { periods, totals, by_dimension: { [dimName]: series } };
         }
       }
     }
@@ -329,7 +334,19 @@ const mountOrderTrend = (() => {
       || summary
       || [...new Set(ps.flatMap(productGenerations).filter(Boolean))][0]
       || `${first.brand} ${first.model}`;
-    const result = { subject: primaryGen, dimensions: [], default_dimension: '', orders: {}, locks: {}, annotations: [] };
+    const result = {
+      subject: primaryGen,
+      is_combined: Boolean(summary),
+      dimensions: [],
+      default_dimension: '',
+      orders_dimensions: [],
+      orders_default_dimension: '',
+      locks_dimensions: [],
+      locks_default_dimension: '',
+      orders: {},
+      locks: {},
+      annotations: [],
+    };
     const rawNotes = [];
 
     // 1. Primary source: contract 2.0 SQLite via /api/order-trend (both orders & locks, all dimensions, local annotations).
@@ -339,8 +356,15 @@ const mountOrderTrend = (() => {
       const local = await api('/api/order-trend?' + params);
       if (local && (Object.keys(local.orders || {}).length || Object.keys(local.locks || {}).length)) {
         result.subject = local.subject || primaryGen;
+        if (typeof local.is_combined === 'boolean') result.is_combined = local.is_combined;
         result.dimensions = local.dimensions || [];
         result.default_dimension = local.default_dimension || result.dimensions[0] || '';
+        result.orders_dimensions = local.orders_dimensions?.length ? local.orders_dimensions : result.dimensions;
+        result.orders_default_dimension = local.orders_default_dimension
+          || (result.is_combined && result.orders_dimensions.includes('代际') ? '代际' : (result.default_dimension || result.orders_dimensions[0] || ''));
+        result.locks_dimensions = local.locks_dimensions?.length ? local.locks_dimensions : result.dimensions;
+        result.locks_default_dimension = local.locks_default_dimension
+          || (result.locks_dimensions.includes('动力') ? '动力' : (result.default_dimension || result.locks_dimensions[0] || ''));
         result.orders = local.orders || {};
         result.locks = local.locks || {};
       }
@@ -365,6 +389,7 @@ const mountOrderTrend = (() => {
       const match = candidates.map(name => eligible.find(s => norm(s.name) === norm(name))).find(Boolean)
         || candidates.map(name => subjects.find(s => s.type === 'generation' && norm(s.name) === norm(name))).find(Boolean);
       if (match) {
+        if (match.is_aggregate) result.is_combined = true;
         if (Array.isArray(match.stage_annotations)) {
           for (const item of match.stage_annotations) rawNotes.push({ date: item.date, text: item.text, source: 'stage' });
         }
@@ -376,14 +401,24 @@ const mountOrderTrend = (() => {
         }
         if ((!Object.keys(result.orders).length || !Object.keys(result.locks).length) && match.modules?.includes('overview')) {
           const query = new URLSearchParams({ dataset: catalog.dataset_id, subject: match.id, module: 'overview' });
-          const unpacked = unpackOverview(await orderJson('dashboard?' + query));
+          const unpacked = unpackOverview(await orderJson('dashboard?' + query), Boolean(match.is_aggregate));
           for (const g of Object.keys(grainNames)) {
             if (!result.orders[g] && unpacked.orders[g]) result.orders[g] = unpacked.orders[g];
             if (!result.locks[g] && unpacked.locks[g]) result.locks[g] = unpacked.locks[g];
           }
-          if (!result.dimensions.length && (Object.keys(result.orders).length || Object.keys(result.locks).length)) {
-            result.dimensions = ['版本'];
-            result.default_dimension = '版本';
+          if (!result.orders_dimensions.length && Object.keys(result.orders).length) {
+            const firstOrder = Object.values(result.orders)[0];
+            result.orders_dimensions = Object.keys(firstOrder.by_dimension || {});
+            result.orders_default_dimension = result.orders_dimensions[0] || (match.is_aggregate ? '代际' : '版本');
+          }
+          if (!result.locks_dimensions.length && Object.keys(result.locks).length) {
+            const firstLock = Object.values(result.locks)[0];
+            result.locks_dimensions = Object.keys(firstLock.by_dimension || {});
+            result.locks_default_dimension = result.locks_dimensions[0] || '动力';
+          }
+          if (!result.dimensions.length) {
+            result.dimensions = [...new Set([...result.orders_dimensions, ...result.locks_dimensions])];
+            result.default_dimension = result.orders_default_dimension || result.locks_default_dimension || '';
           }
         }
       }
@@ -413,11 +448,11 @@ const mountOrderTrend = (() => {
     return result;
   }
 
-  function seriesForBlock(block, dim) {
+  function seriesForBlock(block, dim, preferredDefault = '版本') {
     if (!block?.periods?.length) return null;
     const byDim = block.by_dimension || {};
     const dimKeys = Object.keys(byDim);
-    const chosen = dim && byDim[dim] ? dim : (byDim['版本'] ? '版本' : dimKeys[0]);
+    const chosen = dim && byDim[dim] ? dim : (preferredDefault && byDim[preferredDefault] ? preferredDefault : dimKeys[0]);
     return {
       periods: block.periods,
       totals: block.totals,
@@ -560,7 +595,9 @@ const mountOrderTrend = (() => {
 
     const preferredGrain = readBrowserPreference(grainPref);
     let grain = Object.hasOwn(grainNames, preferredGrain) ? preferredGrain : 'week';
-    let dim = readBrowserPreference(dimPref) || '版本';
+    let orderDim = '';
+    let lockDim = '';
+    let isCombinedOrders = !focusOverride && ps.some(p => p.summary_generation);
     let showAnnotations = readBrowserPreference(annPref) !== '0';
     let loaded = null;
 
@@ -580,18 +617,29 @@ const mountOrderTrend = (() => {
           ${gridDraft ? '' : '<button type="button" class="button small ghost" data-trend-reset>返回全部车型</button>'}
         </div>
         <div class="model-reports-controls">
-          <label class="trend-dim-field"><span>拆分维度</span><select data-trend-dim aria-label="拆分维度" disabled><option value="版本">版本</option></select></label>
           <button type="button" class="button small ghost trend-ann-toggle" data-trend-annotations aria-pressed="${showAnnotations}">${showAnnotations ? '隐藏批注' : '显示批注'}</button>
           <div class="trend-grains" role="group" aria-label="时间粒度">${Object.entries(grainNames).map(([k, v]) => `<button type="button" data-grain="${k}">${v}</button>`).join('')}</div>
         </div>
       </div>
       <div class="order-trend-pair">
         <section class="card order-trend" data-trend-kind="orders">
-          <header><h2>${esc(displayModel)} ${grainTitles[grain]}留存大定趋势</h2><div class="trend-nav"><button type="button" data-move="-1" aria-label="前一屏">‹</button><button type="button" data-move="1" aria-label="后一屏">›</button><button type="button" data-move="latest">最新</button></div></header>
+          <header>
+            <h2>${esc(displayModel)} ${grainTitles[grain]}留存大定趋势</h2>
+            <div class="trend-card-tools">
+              <label class="trend-dim-field compact"><span>维度</span><select data-trend-dim="orders" aria-label="留存大定拆分维度" disabled><option value="${isCombinedOrders ? '代际' : '版本'}">${isCombinedOrders ? '代际' : '版本'}</option></select></label>
+              <div class="trend-nav"><button type="button" data-move="-1" aria-label="前一屏">‹</button><button type="button" data-move="1" aria-label="后一屏">›</button><button type="button" data-move="latest">最新</button></div>
+            </div>
+          </header>
           <div class="trend-body"><div class="trend-empty">加载中…</div></div>
         </section>
         <section class="card order-trend" data-trend-kind="locks">
-          <header><h2>${esc(displayModel)} ${grainTitles[grain]}交车锁单趋势</h2><div class="trend-nav"><button type="button" data-move="-1" aria-label="前一屏">‹</button><button type="button" data-move="1" aria-label="后一屏">›</button><button type="button" data-move="latest">最新</button></div></header>
+          <header>
+            <h2>${esc(displayModel)} ${grainTitles[grain]}交车锁单趋势</h2>
+            <div class="trend-card-tools">
+              <label class="trend-dim-field compact"><span>维度</span><select data-trend-dim="locks" aria-label="交车锁单拆分维度" disabled><option value="动力">动力</option></select></label>
+              <div class="trend-nav"><button type="button" data-move="-1" aria-label="前一屏">‹</button><button type="button" data-move="1" aria-label="后一屏">›</button><button type="button" data-move="latest">最新</button></div>
+            </div>
+          </header>
           <div class="trend-body"><div class="trend-empty">加载中…</div></div>
         </section>
       </div>
@@ -600,7 +648,8 @@ const mountOrderTrend = (() => {
 
     const wrap = app.querySelector('.model-reports');
     if (!wrap) return;
-    const dimSelect = wrap.querySelector('[data-trend-dim]');
+    const orderDimSelect = wrap.querySelector('[data-trend-dim="orders"]');
+    const lockDimSelect = wrap.querySelector('[data-trend-dim="locks"]');
     const annBtn = wrap.querySelector('[data-trend-annotations]');
     const modelSelect = wrap.querySelector('[data-trend-model]');
     const resetBtn = wrap.querySelector('[data-trend-reset]');
@@ -658,19 +707,44 @@ const mountOrderTrend = (() => {
         annBtn.title = !hasNotes ? '当前车型暂无趋势批注' : '';
       }
 
-      if (dimSelect && loaded) {
-        const dims = loaded.dimensions?.length ? loaded.dimensions : [];
+      function syncDimSelect(selectEl, dims, currentDim, defaultDim) {
+        if (!selectEl || !loaded) return currentDim;
         if (dims.length) {
-          if (!dims.includes(dim)) dim = loaded.default_dimension || dims[0];
-          dimSelect.innerHTML = dims.map(d => opt(d, d, dim)).join('');
-          dimSelect.disabled = dims.length <= 1;
-        } else {
-          dimSelect.innerHTML = '<option value="">无拆分维度</option>';
-          dimSelect.disabled = true;
+          const chosen = dims.includes(currentDim) ? currentDim : (dims.includes(defaultDim) ? defaultDim : dims[0]);
+          selectEl.innerHTML = dims.map(d => opt(d, d, chosen)).join('');
+          selectEl.disabled = dims.length <= 1;
+          return chosen;
         }
+        selectEl.innerHTML = '<option value="">无拆分维度</option>';
+        selectEl.disabled = true;
+        return '';
       }
 
-      for (const [kind, label] of [['orders', '留存大定趋势'], ['locks', '交车锁单趋势']]) {
+      if (loaded) {
+        const orderDims = loaded.orders_dimensions?.length ? loaded.orders_dimensions : (loaded.dimensions || []);
+        isCombinedOrders = Boolean(loaded.is_combined || (orderDims.includes('代际') && loaded.orders_default_dimension === '代际'));
+        const orderDefault = loaded.orders_default_dimension
+          || (isCombinedOrders && orderDims.includes('代际') ? '代际' : (orderDims.includes('版本') ? '版本' : (orderDims[0] || '')));
+        if (!orderDim) {
+          const savedOrder = readBrowserPreference(isCombinedOrders ? orderCombinedDimPref : orderDimPref);
+          orderDim = savedOrder && orderDims.includes(savedOrder) ? savedOrder : orderDefault;
+        }
+        orderDim = syncDimSelect(orderDimSelect, orderDims, orderDim, orderDefault);
+
+        const lockDims = loaded.locks_dimensions?.length ? loaded.locks_dimensions : (loaded.dimensions || []);
+        const lockDefault = loaded.locks_default_dimension
+          || (lockDims.includes('动力') ? '动力' : (lockDims.includes('版本') ? '版本' : (lockDims[0] || '')));
+        if (!lockDim) {
+          const savedLock = readBrowserPreference(lockDimPref);
+          lockDim = savedLock && lockDims.includes(savedLock) ? savedLock : lockDefault;
+        }
+        lockDim = syncDimSelect(lockDimSelect, lockDims, lockDim, lockDefault);
+      }
+
+      for (const [kind, label, chosenDim, fallbackDim] of [
+        ['orders', '留存大定趋势', orderDim, isCombinedOrders ? '代际' : '版本'],
+        ['locks', '交车锁单趋势', lockDim, '动力'],
+      ]) {
         const card = wrap.querySelector(`[data-trend-kind="${kind}"]`);
         if (!card) continue;
         const heading = card.querySelector('h2');
@@ -680,7 +754,7 @@ const mountOrderTrend = (() => {
           body.innerHTML = '<div class="trend-empty">加载中…</div>';
           continue;
         }
-        let data = seriesForBlock(loaded[kind]?.[grain], dim);
+        let data = seriesForBlock(loaded[kind]?.[grain], chosenDim, fallbackDim);
         if (kind === 'orders' && data) data = trimLeadingZero(data);
         body.innerHTML = data?.periods?.length
           ? renderStackedTrendSvg(data, `${displayModel} ${grainTitles[grain]}${label}`, {
@@ -693,10 +767,17 @@ const mountOrderTrend = (() => {
       }
     }
 
-    if (dimSelect) {
-      dimSelect.onchange = () => {
-        dim = dimSelect.value;
-        writeBrowserPreference(dimPref, dim);
+    if (orderDimSelect) {
+      orderDimSelect.onchange = () => {
+        orderDim = orderDimSelect.value;
+        writeBrowserPreference(isCombinedOrders ? orderCombinedDimPref : orderDimPref, orderDim);
+        draw();
+      };
+    }
+    if (lockDimSelect) {
+      lockDimSelect.onchange = () => {
+        lockDim = lockDimSelect.value;
+        writeBrowserPreference(lockDimPref, lockDim);
         draw();
       };
     }
@@ -740,7 +821,7 @@ const mountOrderTrend = (() => {
       draw();
     }).catch(() => {
       if (wrap.isConnected) {
-        loaded = { dimensions: [], orders: {}, locks: {}, annotations: [] };
+        loaded = { dimensions: [], orders_dimensions: [], locks_dimensions: [], orders: {}, locks: {}, annotations: [] };
         draw();
       }
     });
