@@ -1585,6 +1585,21 @@ dialog:has(#operation-tag-form) { width: min(820px, calc(100vw - 24px)); }
 }
 .trend-period-hit { cursor: crosshair; }
 .trend-period-hit:hover { fill: rgba(40, 89, 245, .045); }
+.trend-annotation { cursor: pointer; }
+.trend-annotation-box { fill: #fff4e7; stroke: #c27b38; }
+.trend-annotation-label {
+  fill: #74380d;
+  font-size: 12px;
+  font-weight: 650;
+  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+}
+.trend-annotation-stem { stroke: #a45115; stroke-width: 1; stroke-dasharray: 3 2; }
+.trend-annotation-tip { fill: #a45115; }
+.trend-annotation:focus { outline: none; }
+.trend-annotation:focus .trend-annotation-box,
+.trend-annotation:hover .trend-annotation-box { stroke: var(--primary); stroke-width: 1.8; }
+.order-trend-tooltip.is-annotation { white-space: pre-line; font-weight: 500; }
+.trend-ann-toggle { min-height: 30px; }
 .legend.trend-legend {
   display: flex;
   flex-wrap: wrap;

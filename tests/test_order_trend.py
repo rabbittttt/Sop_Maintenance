@@ -12,7 +12,7 @@ from threading import Thread
 from unittest.mock import patch
 
 import server
-from sop.order_trend import LOCK_REPORT, ORDER_REPORT, read_order_trend
+from sop.order_trend import LOCK_REPORT, ORDER_REPORT, _subject_id, read_order_trend
 from sop.store import SOPStore
 
 
@@ -119,6 +119,78 @@ class TestOrderTrend(unittest.TestCase):
                 ev_series = next(s for s in agg["locks"]["month"]["by_dimension"]["动力"] if s["name"] == "纯电")
                 self.assertAlmostEqual(ev_series["values"][0], 0.3, places=4)
                 self.assertAlmostEqual(ev_series["values"][2], 0.3, places=4)
+
+    def test_stage_and_shared_annotations_loading(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_dir = root / "shared" / "订单汇总"
+            source_dir.mkdir(parents=True)
+            db_path = root / "order.sqlite3"
+            _build_contract_db(db_path)
+
+            campaigns_db = root / "campaigns.sqlite3"
+            c_conn = sqlite3.connect(campaigns_db)
+            try:
+                c_conn.executescript("""
+                    CREATE TABLE draft (id INTEGER PRIMARY KEY, published_revision INTEGER);
+                    CREATE TABLE publications (revision INTEGER PRIMARY KEY, data TEXT);
+                """)
+                payload = {
+                    "sheets": [{
+                        "name": "阶段汇总",
+                        "rows": [
+                            ["代际名", "二级代际名", "小订开始日期", "开始大定日期", "首销结束日期"],
+                            ["享界 S9 2026款", None, "2026-01-05", "2026-01-20 18:00:00", "2026-02-28"],
+                            ["问界 M9 2025款", None, "2025-03-01", "2025-03-20", "2025-04-30"],
+                        ],
+                    }]
+                }
+                c_conn.execute("INSERT INTO draft VALUES (1, 3)")
+                c_conn.execute("INSERT INTO publications VALUES (3, ?)", (json.dumps(payload, ensure_ascii=False),))
+                c_conn.commit()
+            finally:
+                c_conn.close()
+
+            ann_db = root / "annotations.sqlite3"
+            a_conn = sqlite3.connect(ann_db)
+            try:
+                a_conn.execute("""
+                    CREATE TABLE annotations (
+                        id TEXT PRIMARY KEY, date TEXT NOT NULL, subject TEXT NOT NULL,
+                        text TEXT NOT NULL, created_at TEXT NOT NULL
+                    )
+                """)
+                a_conn.executemany(
+                    "INSERT INTO annotations VALUES (?, ?, ?, ?, ?)",
+                    [
+                        ("a1", "2026-01-10", "*", "全局政策发布", "2026-01-10T00:00:00"),
+                        ("a2", "2026-02-01", _subject_id("享界", "brand"), "享界权益调整", "2026-02-01T00:00:00"),
+                        ("a3", "2026-03-05", _subject_id("享界 S9 2026款", "generation"), "S9增配版上市", "2026-03-05T00:00:00"),
+                        ("a4", "2026-03-08", _subject_id("问界 M9 2025款", "generation"), "无关车型批注", "2026-03-08T00:00:00"),
+                    ],
+                )
+                a_conn.commit()
+            finally:
+                a_conn.close()
+
+            with patch.dict(os.environ, {
+                "ORDER_PREPROCESS_DB": str(db_path),
+                "VEHICLE_CONFIG_CAMPAIGN_DB": str(campaigns_db),
+                "ORDERIQ_ANNOTATIONS_DB": str(ann_db),
+            }):
+                result = read_order_trend(source_dir, "享界 S9 2026款")
+                self.assertEqual(
+                    result["stage_annotations"],
+                    [
+                        {"date": "2026-01-05", "text": "享界 S9 2026款 小订开始", "source": "stage"},
+                        {"date": "2026-01-20", "text": "享界 S9 2026款 大定开始", "source": "stage"},
+                        {"date": "2026-02-28", "text": "享界 S9 2026款 首销结束", "source": "stage"},
+                    ],
+                )
+                self.assertEqual(
+                    [item["text"] for item in result["annotations"]],
+                    ["全局政策发布", "享界权益调整", "S9增配版上市"],
+                )
 
     def test_http_endpoint_order_trend(self):
         with TemporaryDirectory() as tmp:

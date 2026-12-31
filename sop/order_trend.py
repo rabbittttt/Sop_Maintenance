@@ -3,6 +3,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, timedelta
+import hashlib
+import json
+import os
+from pathlib import Path
 import re
 import sqlite3
 
@@ -25,6 +29,140 @@ def _norm_key(name: str) -> str:
     text = normalize_generation(name or "")
     text = re.sub(r"(总计|汇总|合计)\s*$", "", text)
     return re.sub(r"\s+", "", text).lower()
+
+
+_REMOVABLE_STAGE_WORDS = re.compile(r"鸿蒙智行|车型|款|总计|汇总|合计", re.I)
+_STAGE_SEPARATORS = re.compile(r"[\s()（）/\\_\-&]+")
+
+
+def _model_key(value: str) -> str:
+    text = str(value or "").strip().lower().replace("（", "(").replace("）", ")")
+    text = _REMOVABLE_STAGE_WORDS.sub("", text)
+    return _STAGE_SEPARATORS.sub("", text)
+
+
+def _compact_text(value: str) -> str:
+    return re.sub(r"\s+", "", str(value or "")).strip().lower()
+
+
+def _subject_id(name: str, kind: str) -> str:
+    digest = hashlib.sha1(_compact_text(name).encode("utf-8")).hexdigest()[:10]
+    return f"{kind}_{digest}"
+
+
+def _workbench_base(source_dir) -> Path:
+    return Path(source_dir).resolve().parent.parent
+
+
+def _resolve_db_path(source_dir, env_key: str, default_parts: tuple[str, ...]) -> Path:
+    base = _workbench_base(source_dir)
+    configured = os.getenv(env_key, "").strip()
+    if configured:
+        candidate = Path(configured).expanduser()
+        return candidate.resolve() if candidate.is_absolute() else (base / candidate).resolve()
+    return base.joinpath(*default_parts)
+
+
+def _parse_iso_day(value) -> str | None:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    token = raw.split(" ", 1)[0].split("T", 1)[0].replace("/", "-")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", token):
+        return None
+    try:
+        return date.fromisoformat(token).isoformat()
+    except ValueError:
+        return None
+
+
+def _read_stage_annotations(source_dir, generation: str, members: tuple[str, ...], matched_name: str) -> list[dict]:
+    db_path = _resolve_db_path(source_dir, "VEHICLE_CONFIG_CAMPAIGN_DB", ("database", "vehicle-config", "campaigns", "campaigns.sqlite3"))
+    if not db_path.is_file():
+        return []
+    targets = {_model_key(n) for n in (generation, matched_name, *members) if n}
+    targets.discard("")
+    if not targets:
+        return []
+    try:
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        try:
+            row = conn.execute(
+                "SELECT p.data FROM publications p "
+                "JOIN draft d ON d.published_revision = p.revision WHERE d.id = 1 AND p.revision > 0"
+            ).fetchone()
+        finally:
+            conn.close()
+        if not row or not row[0]:
+            return []
+        data = json.loads(row[0])
+        sheets = {s.get("name"): s for s in data.get("sheets", []) if isinstance(s, dict)}
+        summary = sheets.get("阶段汇总") or sheets.get("车型汇总")
+        rows = summary.get("rows") if isinstance(summary, dict) else None
+        if not rows or len(rows) < 2:
+            return []
+        headers = [str(v or "").strip() for v in rows[0]]
+        if "代际名" not in headers:
+            return []
+        events: set[tuple[str, str]] = set()
+        for values in rows[1:]:
+            rec = dict(zip(headers, values))
+            primary = str(rec.get("代际名") or "").strip()
+            secondary = str(rec.get("二级代际名") or "").strip()
+            if not primary and not secondary:
+                continue
+            if _model_key(primary) not in targets and _model_key(secondary) not in targets:
+                continue
+            stage_name = secondary or primary
+            for field, label in (("小订开始日期", "小订开始"), ("开始大定日期", "大定开始"), ("首销结束日期", "首销结束")):
+                iso_day = _parse_iso_day(rec.get(field))
+                if iso_day:
+                    events.add((iso_day, f"{stage_name} {label}"))
+        return [{"date": day, "text": text, "source": "stage"} for day, text in sorted(events)]
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def _read_shared_annotations(source_dir, generation: str, members: tuple[str, ...], matched_name: str) -> list[dict]:
+    db_path = _resolve_db_path(source_dir, "ORDERIQ_ANNOTATIONS_DB", ("database", "orderiq", "annotations", "annotations.sqlite3"))
+    if not db_path.is_file():
+        return []
+    allowed: set[str] = {"*", "鸿蒙智行", _compact_text("鸿蒙智行"), _subject_id("鸿蒙智行", "group")}
+    for name in (generation, matched_name, *members):
+        clean = (name or "").strip()
+        if not clean:
+            continue
+        allowed.add(clean)
+        allowed.add(_compact_text(clean))
+        allowed.add(_subject_id(clean, "generation"))
+        brand_match = re.match(r"^([\u4e00-\u9fff]{1,3}界)", clean)
+        if brand_match:
+            brand = brand_match.group(1)
+            allowed.add(brand)
+            allowed.add(_compact_text(brand))
+            allowed.add(_subject_id(brand, "brand"))
+    try:
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        try:
+            rows = conn.execute(
+                "SELECT id, date, subject, text FROM annotations ORDER BY date, created_at, id"
+            ).fetchall()
+        finally:
+            conn.close()
+        result = []
+        for ann_id, ann_date, ann_subject, ann_text in rows:
+            subj = str(ann_subject or "").strip()
+            day = _parse_iso_day(ann_date)
+            text = str(ann_text or "").strip()
+            if not day or not text:
+                continue
+            if subj in allowed or _compact_text(subj) in allowed:
+                result.append({"id": ann_id, "date": day, "subject": subj, "text": text, "source": "user"})
+        return result
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return []
 
 
 def _is_regular_period(key: str, grain: str) -> bool:
@@ -285,12 +423,17 @@ def read_order_trend(source_dir, generation: str, members: tuple[str, ...] | lis
 
             ordered_dims = _order_dims(dims)
             default_dim = "版本" if "版本" in ordered_dims else (ordered_dims[0] if ordered_dims else "")
+            resolved_subject = subject_name or generation
+            stage_annotations = _read_stage_annotations(source_dir, generation, members_clean, resolved_subject)
+            shared_annotations = _read_shared_annotations(source_dir, generation, members_clean, resolved_subject)
             return {
-                "subject": subject_name or generation,
+                "subject": resolved_subject,
                 "dimensions": ordered_dims,
                 "default_dimension": default_dim,
                 "orders": orders,
                 "locks": locks,
+                "stage_annotations": stage_annotations,
+                "annotations": shared_annotations,
             }
     except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
         return {}

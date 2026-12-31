@@ -6,14 +6,193 @@ const mountOrderTrend = (() => {
   let tooltipEl;
   const grainPref = 'sop-order-trend-grain';
   const dimPref = 'sop-order-trend-dim';
+  const annPref = 'sop-order-trend-annotations';
   const grainNames = { day: '日', week: '周', month: '月' };
   const grainTitles = { day: '日度', week: '周度', month: '月度' };
   const stackedTrendPalette = ['#FFF2CC', '#E2F0D9', '#C8E8E8', '#A8D8EA', '#A0C1E8', '#DCC5ED', '#F0C8C8', '#F8D8B0'];
   const LABEL_SCALE_HEADROOM = 1.18;
+  const DAY_MS = 86400000;
   const norm = x => String(x || '').normalize('NFKC').replace(/\s+/g, '').replace(/(总计|汇总|合计)$/, '').toLowerCase();
   const fmtNum = v => (typeof v === 'number' && Number.isFinite(v) ? new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 }).format(v) : String(v ?? ''));
   const chartMax = values => Math.max(...values.map(v => Number(v || 0)), 1) * LABEL_SCALE_HEADROOM;
   const stackedBarWidth = step => Math.min(42, step * 0.58);
+  const pad2 = v => String(v).padStart(2, '0');
+  const padYear = v => String(v).padStart(4, '0');
+
+  // Ported 1:1 from 订单分析/templates/trend_annotations.js, extended to match both YYYY-WNN and YY-WKNN weekly keys.
+  function annDateKey(value, grain) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return '';
+    const day = new Date(value + 'T00:00:00Z');
+    if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== value) return '';
+    if (grain === 'day') return value;
+    if (grain === 'month') return value.slice(0, 7);
+    if (grain !== 'week') return '';
+    day.setUTCDate(day.getUTCDate() + 4 - (day.getUTCDay() || 7));
+    const year = day.getUTCFullYear();
+    const firstDay = new Date(0);
+    firstDay.setUTCFullYear(year, 0, 1);
+    const week = Math.floor((day - firstDay) / (7 * DAY_MS)) + 1;
+    return padYear(year) + '-W' + pad2(week);
+  }
+
+  function annPeriodKey(period, grain) {
+    const value = String(period ?? '').trim();
+    if (grain === 'day') return annDateKey(value, 'day');
+    if (grain === 'week') {
+      const match = /^(\d{2}|\d{4})-?W(?:K)?(\d{1,2})$/i.exec(value);
+      if (!match || +match[2] < 1 || +match[2] > 53) return '';
+      return (match[1].length === 2 ? '20' : '') + match[1] + '-W' + pad2(match[2]);
+    }
+    if (grain === 'month') {
+      const match = /^(\d{2}|\d{4})[-/.年](\d{1,2})月?$/.exec(value);
+      if (!match || +match[2] < 1 || +match[2] > 12) return '';
+      return (match[1].length === 2 ? '20' : '') + match[1] + '-' + pad2(match[2]);
+    }
+    return '';
+  }
+
+  let measureCtx;
+  function measureLabel(text) {
+    const fontSize = 12;
+    if (typeof document !== 'undefined' && typeof getComputedStyle === 'function' && document.createElement) {
+      try {
+        if (!measureCtx) {
+          const canvas = document.createElement('canvas');
+          if (canvas?.getContext) measureCtx = canvas.getContext('2d');
+        }
+        if (measureCtx) {
+          measureCtx.font = `650 ${fontSize}px ${getComputedStyle(document.body).fontFamily}`;
+          return Math.ceil(measureCtx.measureText(text).width);
+        }
+      } catch { /* Fallback to character-width heuristic in non-canvas environments. */ }
+    }
+    return Array.from(text).reduce((w, ch) => w + (ch.codePointAt(0) > 127 ? fontSize : fontSize * 2 / 3), 0);
+  }
+
+  function compactAnnLabel(events, available) {
+    if (events.length > 1) {
+      const count = String(events.length);
+      return [count + '条', count].find(lbl => measureLabel(lbl) <= available) || '·';
+    }
+    const text = events[0].text.trim().replace(/\s+/g, ' ');
+    if (events[0].source === 'stage') {
+      const stage = text.match(/(小订开始|大定开始|首销结束)$/)?.[1];
+      if (stage) {
+        const year = text.match(/\b(20\d{2})(?!\d)/);
+        const model = year && text.slice(0, year.index).match(/[A-Za-z][A-Za-z0-9&/+.-]*\d[A-Za-z0-9&/+.-]*/);
+        const name = model ? model[0] + ' ' + year[1] : '';
+        const candidates = name ? [name + ' ' + stage, name + ' ' + stage.slice(0, 2), stage, stage.slice(0, 2)] : [text, stage, stage.slice(0, 2)];
+        return candidates.find(lbl => measureLabel(lbl) <= available) || '·';
+      }
+    }
+    if (measureLabel(text) <= available) return text;
+    let suffix = '';
+    for (const ch of Array.from(text).reverse()) {
+      if (measureLabel(ch + suffix) > available) break;
+      suffix = ch + suffix;
+    }
+    return suffix || '·';
+  }
+
+  function renderAnnotationsSvg(notes, periods, grain, { left, step, width, anchorYs }) {
+    const groups = new Map();
+    for (const note of notes || []) {
+      const key = annDateKey(note?.date, grain);
+      const text = typeof note?.text === 'string' ? note.text.trim() : '';
+      if (!key || !text) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ date: note.date, text, source: note.source });
+    }
+    if (!groups.size) return '';
+
+    const top = 4;
+    const gap = 6;
+    const paddingX = 4;
+    const markerHeight = 20;
+    const stemLength = 4;
+    const markerGap = 6;
+    const markers = [];
+    const seen = new Set();
+    periods.forEach((period, index) => {
+      const key = annPeriodKey(period, grain);
+      const events = groups.get(key);
+      if (!events || seen.has(key)) return;
+      seen.add(key);
+      events.sort((a, b) => a.date.localeCompare(b.date));
+      markers.push({
+        key,
+        events,
+        index,
+        x: left + (index + 0.5) * step,
+        anchorY: Number.isFinite(anchorYs?.[index]) ? Number(anchorYs[index]) : 44,
+        description: events.map(ev => `${ev.date} ${ev.text}`).join('\n'),
+      });
+    });
+    if (!markers.length) return '';
+
+    markers.forEach((marker, idx) => {
+      const prev = markers[idx - 1];
+      const next = markers[idx + 1];
+      const dist = Math.min(prev ? marker.x - prev.x : Infinity, next ? next.x - marker.x : Infinity);
+      const spacingW = Number.isFinite(dist) ? dist - gap : Infinity;
+      const edgeW = 2 * Math.min(marker.x - 4, width - 4 - marker.x);
+      const limit = marker.events.length === 1 && marker.events[0].source === 'stage' ? 160 : 120;
+      const maxW = Math.max(14, Math.min(limit, edgeW, spacingW));
+      const label = compactAnnLabel(marker.events, maxW - 2 * paddingX);
+      const boxWidth = Math.max(14, Math.min(maxW, measureLabel(label) + paddingX * 2));
+      const boxX = Math.max(4, Math.min(marker.x - boxWidth / 2, width - boxWidth - 4));
+      const boxY = Math.max(top, marker.anchorY - markerGap - stemLength - markerHeight);
+      const stemStart = boxY + markerHeight;
+      const stemEnd = Math.max(stemStart, marker.anchorY - markerGap);
+      Object.assign(marker, { label, boxX, boxWidth, boxY, stemStart, stemEnd });
+    });
+
+    const stems = markers.map(({ x, stemStart, stemEnd }) => {
+      const tip = stemEnd + 3;
+      return `<line class="trend-annotation-stem" x1="${x}" x2="${x}" y1="${stemStart}" y2="${stemEnd}"/>`
+        + `<path class="trend-annotation-tip" d="M ${x - 3} ${tip} h 6 l -3 3 Z"/>`;
+    }).join('');
+    const labels = markers.map(({ key, boxX, boxWidth, boxY, label, description }) => {
+      const a11y = esc(description);
+      const center = boxX + boxWidth / 2;
+      return `<g class="trend-annotation" data-annotation-period="${esc(key)}" tabindex="0" role="img" aria-label="${a11y}">`
+        + `<title>${a11y}</title>`
+        + `<rect class="trend-annotation-box" x="${boxX}" y="${boxY}" width="${boxWidth}" height="${markerHeight}" rx="10"/>`
+        + `<text class="trend-annotation-label" x="${center}" y="${boxY + markerHeight / 2}" text-anchor="middle" dominant-baseline="central">${esc(label)}</text></g>`;
+    }).join('');
+    return `<g aria-hidden="true">${stems}</g>${labels}`;
+  }
+
+  function annotationScopes(subjectId, subjects) {
+    const list = Array.isArray(subjects) ? subjects : [];
+    const byId = new Map(list.map(s => [s.id, s]));
+    const byName = new Map(list.map(s => [s.name, s]));
+    const result = new Set(['*', ...list.filter(s => s.type === 'group').map(s => s.id)]);
+    let cur = byId.get(subjectId);
+    const seen = new Set();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      result.add(cur.id);
+      cur = byId.get(cur.parent) || byName.get(cur.parent);
+    }
+    return result;
+  }
+
+  function mergeNotes(list) {
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+      const day = typeof item?.date === 'string' ? item.date.trim() : '';
+      const text = typeof item?.text === 'string' ? item.text.trim() : '';
+      if (!day || !text) continue;
+      const source = item.source === 'stage' ? 'stage' : 'user';
+      const key = `${day}\t${text}\t${source}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ date: day, text, source });
+    }
+    return out.sort((a, b) => a.date.localeCompare(b.date) || a.source.localeCompare(b.source));
+  }
 
   function avoidLabelY(baseY, occupied = [], minY = 12, maxY = 280, gap = 14) {
     let y = Math.min(Math.max(baseY, minY), maxY);
@@ -40,7 +219,7 @@ const mountOrderTrend = (() => {
     };
   }
 
-  function renderStackedTrendSvg(data, title) {
+  function renderStackedTrendSvg(data, title, opts = {}) {
     if (!data?.periods?.length) {
       return '<div class="trend-empty">暂无可绘制数据</div>';
     }
@@ -60,6 +239,7 @@ const mountOrderTrend = (() => {
     const barW = stackedBarWidth(step);
 
     const occupiedYs = periods.map((_, i) => [bottom - Number(totals[i] || 0) / maxTotal * plotH]);
+    const barTops = [];
     const values = totals.map((val, i) => {
       const baseY = bottom - Number(val || 0) / maxTotal * plotH - 10;
       const labelY = avoidLabelY(baseY, occupiedYs[i], 12, bottom - 8, 15);
@@ -70,7 +250,9 @@ const mountOrderTrend = (() => {
     const bars = periods.map((period, i) => {
       const rates = series.map(item => Math.max(0, Number(item.values?.[i] || 0)));
       const stackHeight = rates.reduce((sum, r) => sum + r, 0) * plotH;
+      const totalY = bottom - Number(totals[i] || 0) / maxTotal * plotH;
       let y = bottom - stackHeight;
+      barTops.push(Math.min(series.length ? y : totalY, totalY));
       const stacks = series.map((item, sIdx) => {
         const rate = rates[sIdx];
         const height = rate * plotH;
@@ -96,9 +278,12 @@ const mountOrderTrend = (() => {
       return `<rect class="trend-period-hit" data-trend-period="${esc(period)}" x="${left + i * step}" y="0" width="${step}" height="${bottom}" fill="transparent" tabindex="0" role="img" aria-label="${esc(details.join('\n'))}"/>`;
     }).join('');
 
+    const annSvg = opts.showAnnotations && opts.annotations?.length
+      ? renderAnnotationsSvg(opts.annotations, periods, opts.grain, { left, step, width: W, anchorYs: barTops })
+      : '';
     const legend = series.map((item, idx) => `<span><i style="background:${seriesFill(idx)}"></i>${esc(item.name)}</span>`).join('')
       + '<span><i class="line-key"></i>总计</span>';
-    return `<div class="stacked-chart" style="--trend-plot-height:${H}px" aria-label="${esc(title)}"><svg viewBox="0 0 ${W} ${H}" style="width:${W}px;height:${H}px"><g><line x1="${left}" y1="${bottom}" x2="${W - 20}" y2="${bottom}" stroke="#e6ebf1"/>${bars}<polyline points="${points}" fill="none" stroke="${trendLine}" stroke-width="2.5"/>${values}${hits}</g></svg></div><div class="legend trend-legend">${legend}</div>`;
+    return `<div class="stacked-chart" style="--trend-plot-height:${H}px" aria-label="${esc(title)}"><svg viewBox="0 0 ${W} ${H}" style="width:${W}px;height:${H}px"><g><line x1="${left}" y1="${bottom}" x2="${W - 20}" y2="${bottom}" stroke="#e6ebf1"/>${bars}<polyline points="${points}" fill="none" stroke="${trendLine}" stroke-width="2.5"/>${values}${hits}</g>${annSvg}</svg></div><div class="legend trend-legend">${legend}</div>`;
   }
 
   async function orderJson(path) {
@@ -144,9 +329,10 @@ const mountOrderTrend = (() => {
       || summary
       || [...new Set(ps.flatMap(productGenerations).filter(Boolean))][0]
       || `${first.brand} ${first.model}`;
-    const result = { subject: primaryGen, dimensions: [], default_dimension: '', orders: {}, locks: {} };
+    const result = { subject: primaryGen, dimensions: [], default_dimension: '', orders: {}, locks: {}, annotations: [] };
+    const rawNotes = [];
 
-    // 1. Primary source: contract 2.0 SQLite via /api/order-trend (both orders & locks, all dimensions).
+    // 1. Primary source: contract 2.0 SQLite via /api/order-trend (both orders & locks, all dimensions, local annotations).
     try {
       const params = new URLSearchParams({ generation: primaryGen });
       if (memberGens.length) params.set('members', memberGens.join(','));
@@ -158,16 +344,37 @@ const mountOrderTrend = (() => {
         result.orders = local.orders || {};
         result.locks = local.locks || {};
       }
+      if (Array.isArray(local?.stage_annotations)) {
+        for (const item of local.stage_annotations) rawNotes.push({ date: item.date, text: item.text, source: 'stage' });
+      }
+      if (Array.isArray(local?.annotations)) {
+        for (const item of local.annotations) rawNotes.push({ date: item.date, text: item.text, source: 'user' });
+      }
     } catch { /* Fallback to orderiq API or lock-trend below. */ }
 
-    // 2. Fallback: portal orderiq overview API if orders or locks missing.
-    if (!Object.keys(result.orders).length || !Object.keys(result.locks).length) {
-      const candidates = [primaryGen, summary, `${first.brand} ${first.model}`].filter(Boolean);
-      try {
-        const catalog = await orderJson('catalog');
-        const eligible = (catalog.subjects || []).filter(s => s.type === 'generation' && s.modules?.includes('overview'));
-        const match = candidates.map(name => eligible.find(s => norm(s.name) === norm(name))).find(Boolean);
-        if (match) {
+    // 2. Portal orderiq API: fill missing orders/locks and merge live shared + stage annotations.
+    const candidates = [primaryGen, summary, `${first.brand} ${first.model}`].filter(Boolean);
+    try {
+      const [catalogRes, annRes] = await Promise.allSettled([
+        orderJson('catalog'),
+        orderJson('annotations'),
+      ]);
+      const catalog = catalogRes.status === 'fulfilled' ? catalogRes.value : null;
+      const subjects = catalog?.subjects || [];
+      const eligible = subjects.filter(s => s.type === 'generation' && s.modules?.includes('overview'));
+      const match = candidates.map(name => eligible.find(s => norm(s.name) === norm(name))).find(Boolean)
+        || candidates.map(name => subjects.find(s => s.type === 'generation' && norm(s.name) === norm(name))).find(Boolean);
+      if (match) {
+        if (Array.isArray(match.stage_annotations)) {
+          for (const item of match.stage_annotations) rawNotes.push({ date: item.date, text: item.text, source: 'stage' });
+        }
+        if (annRes.status === 'fulfilled' && Array.isArray(annRes.value?.entries)) {
+          const scopes = annotationScopes(match.id, subjects);
+          for (const entry of annRes.value.entries) {
+            if (scopes.has(entry.subject)) rawNotes.push({ date: entry.date, text: entry.text, source: 'user' });
+          }
+        }
+        if ((!Object.keys(result.orders).length || !Object.keys(result.locks).length) && match.modules?.includes('overview')) {
           const query = new URLSearchParams({ dataset: catalog.dataset_id, subject: match.id, module: 'overview' });
           const unpacked = unpackOverview(await orderJson('dashboard?' + query));
           for (const g of Object.keys(grainNames)) {
@@ -179,8 +386,10 @@ const mountOrderTrend = (() => {
             result.default_dimension = '版本';
           }
         }
-      } catch { /* Continue to lock-trend fallback. */ }
-    }
+      }
+    } catch { /* Continue to lock-trend fallback. */ }
+
+    result.annotations = mergeNotes(rawNotes);
 
     // 3. Fallback for locks only: /api/lock-trend + state.model_sales.
     if (!Object.keys(result.locks).length || !result.locks.day || !result.locks.week || !result.locks.month) {
@@ -310,12 +519,18 @@ const mountOrderTrend = (() => {
     if (!tip || !target?.getAttribute) return;
     const raw = target.getAttribute('aria-label') || '';
     if (!raw) return;
-    const [heading, ...metrics] = raw.split('\n');
-    const cells = metrics.map(line => {
-      const [name, val] = line.split('\t');
-      return `<dt>${esc(name)}</dt><dd>${esc(val ?? '')}</dd>`;
-    }).join('');
-    tip.innerHTML = `<strong>${esc(heading)}</strong><dl>${cells}</dl>`;
+    const isAnn = target.classList?.contains('trend-annotation') || String(target.getAttribute('class') || '').includes('trend-annotation');
+    tip.classList?.toggle('is-annotation', !!isAnn);
+    if (isAnn) {
+      tip.innerHTML = esc(raw);
+    } else {
+      const [heading, ...metrics] = raw.split('\n');
+      const cells = metrics.map(line => {
+        const [name, val] = line.split('\t');
+        return `<dt>${esc(name)}</dt><dd>${esc(val ?? '')}</dd>`;
+      }).join('');
+      tip.innerHTML = `<strong>${esc(heading)}</strong><dl>${cells}</dl>`;
+    }
     tip.hidden = false;
     const box = target.getBoundingClientRect();
     const tBox = tip.getBoundingClientRect();
@@ -346,6 +561,7 @@ const mountOrderTrend = (() => {
     const preferredGrain = readBrowserPreference(grainPref);
     let grain = Object.hasOwn(grainNames, preferredGrain) ? preferredGrain : 'week';
     let dim = readBrowserPreference(dimPref) || '版本';
+    let showAnnotations = readBrowserPreference(annPref) !== '0';
     let loaded = null;
 
     const choices = gridDraft
@@ -365,6 +581,7 @@ const mountOrderTrend = (() => {
         </div>
         <div class="model-reports-controls">
           <label class="trend-dim-field"><span>拆分维度</span><select data-trend-dim aria-label="拆分维度" disabled><option value="版本">版本</option></select></label>
+          <button type="button" class="button small ghost trend-ann-toggle" data-trend-annotations aria-pressed="${showAnnotations}">${showAnnotations ? '隐藏批注' : '显示批注'}</button>
           <div class="trend-grains" role="group" aria-label="时间粒度">${Object.entries(grainNames).map(([k, v]) => `<button type="button" data-grain="${k}">${v}</button>`).join('')}</div>
         </div>
       </div>
@@ -384,6 +601,7 @@ const mountOrderTrend = (() => {
     const wrap = app.querySelector('.model-reports');
     if (!wrap) return;
     const dimSelect = wrap.querySelector('[data-trend-dim]');
+    const annBtn = wrap.querySelector('[data-trend-annotations]');
     const modelSelect = wrap.querySelector('[data-trend-model]');
     const resetBtn = wrap.querySelector('[data-trend-reset]');
     if (modelSelect) modelSelect.onchange = () => applyScopeChoice({ brand: first.brand, model: modelSelect.value });
@@ -411,14 +629,14 @@ const mountOrderTrend = (() => {
       scroller.onscroll = updateNav;
       updateNav();
       scroller.onpointerover = e => {
-        const hit = e.target.closest?.('.trend-period-hit');
+        const hit = e.target.closest?.('.trend-period-hit, .trend-annotation');
         if (hit) showTooltip(hit);
       };
       scroller.onpointerout = e => {
-        if (e.target.closest?.('.trend-period-hit')) hideTooltip();
+        if (e.target.closest?.('.trend-period-hit, .trend-annotation')) hideTooltip();
       };
       scroller.onfocusin = e => {
-        const hit = e.target.closest?.('.trend-period-hit');
+        const hit = e.target.closest?.('.trend-period-hit, .trend-annotation');
         if (hit) showTooltip(hit);
       };
       scroller.onfocusout = () => hideTooltip();
@@ -431,6 +649,14 @@ const mountOrderTrend = (() => {
         btn.setAttribute('aria-pressed', String(g === grain));
         btn.disabled = !!loaded && !(loaded.orders?.[g] || loaded.locks?.[g]);
       });
+
+      if (annBtn) {
+        const hasNotes = !loaded || Boolean(loaded.annotations?.length);
+        annBtn.setAttribute('aria-pressed', String(showAnnotations));
+        annBtn.textContent = showAnnotations ? '隐藏批注' : '显示批注';
+        annBtn.disabled = !hasNotes;
+        annBtn.title = !hasNotes ? '当前车型暂无趋势批注' : '';
+      }
 
       if (dimSelect && loaded) {
         const dims = loaded.dimensions?.length ? loaded.dimensions : [];
@@ -457,7 +683,11 @@ const mountOrderTrend = (() => {
         let data = seriesForBlock(loaded[kind]?.[grain], dim);
         if (kind === 'orders' && data) data = trimLeadingZero(data);
         body.innerHTML = data?.periods?.length
-          ? renderStackedTrendSvg(data, `${displayModel} ${grainTitles[grain]}${label}`)
+          ? renderStackedTrendSvg(data, `${displayModel} ${grainTitles[grain]}${label}`, {
+            grain,
+            annotations: loaded.annotations || [],
+            showAnnotations,
+          })
           : `<div class="trend-empty">暂无${kind === 'orders' ? '留存大定' : '交车锁单'}数据</div>`;
         bindCardInteractions(card);
       }
@@ -474,6 +704,13 @@ const mountOrderTrend = (() => {
     wrap.onclick = e => {
       const btn = e.target.closest('button');
       if (!btn) return;
+      if ('trendAnnotations' in btn.dataset) {
+        e.stopPropagation();
+        showAnnotations = !showAnnotations;
+        writeBrowserPreference(annPref, showAnnotations ? '1' : '0');
+        draw();
+        return;
+      }
       if (btn.dataset.grain && btn.dataset.grain !== grain) {
         e.stopPropagation();
         grain = btn.dataset.grain;
@@ -503,7 +740,7 @@ const mountOrderTrend = (() => {
       draw();
     }).catch(() => {
       if (wrap.isConnected) {
-        loaded = { dimensions: [], orders: {}, locks: {} };
+        loaded = { dimensions: [], orders: {}, locks: {}, annotations: [] };
         draw();
       }
     });

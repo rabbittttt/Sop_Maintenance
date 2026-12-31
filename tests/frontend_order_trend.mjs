@@ -119,10 +119,12 @@ const makeCard = kind => {
   return card;
 };
 const dimSelect = makeEl('select');
+const annBtn = makeEl('button', { dataset: { trendAnnotations: '' } });
 const grainBtns = ['day', 'week', 'month'].map(g => makeEl('button', { dataset: { grain: g } }));
 const wrap = makeEl('div');
 wrap.querySelector = s => {
   if (s === '[data-trend-dim]') return dimSelect;
+  if (s === '[data-trend-annotations]') return annBtn;
   if (s === '[data-trend-kind="orders"]') return cards.get('orders');
   if (s === '[data-trend-kind="locks"]') return cards.get('locks');
   return null;
@@ -141,6 +143,13 @@ run(`
         subject: '智界 R7 2027款',
         dimensions: ['版本', '动力'],
         default_dimension: '版本',
+        stage_annotations: [
+          { date: '2026-10-01', text: '智界 R7 2027款 大定开始', source: 'stage' },
+        ],
+        annotations: [
+          { date: '2026-10-06', text: '政策加码', source: 'user' },
+          { date: '2026-10-08', text: '门店试驾开启', source: 'user' },
+        ],
         orders: {
           week: {
             periods: ['2026-W39', '2026-W40', '2026-W41'],
@@ -159,7 +168,7 @@ run(`
         },
         locks: {
           week: {
-            periods: ['2026-W39', '2026-W40', '2026-W41'],
+            periods: ['2026-W39', '26-WK40', '2026-W41'],
             totals: [10, 90, 140],
             by_dimension: {
               '版本': [
@@ -183,9 +192,11 @@ run(`
 
 await new Promise(r => setTimeout(r, 20));
 
-// Initial markup includes left orders card, right locks card, dimension selector, and stock panel.
+// Initial markup includes left orders card, right locks card, dimension selector, annotation toggle, and stock panel.
 assert.match(appEl.appended, /data-trend-kind="orders"[^]*?留存大定趋势[^]*?data-trend-kind="locks"[^]*?交车锁单趋势/);
 assert.match(appEl.appended, /data-trend-dim/);
+assert.match(appEl.appended, /data-trend-annotations/);
+assert.match(appEl.appended, /隐藏批注/);
 assert.match(appEl.appended, /库存情况/);
 assert.match(appEl.appended, /较2026\.09 -40/);
 assert.match(appEl.appended, /280/);
@@ -204,10 +215,34 @@ assert.match(lockSvg, /2026-W39/);
 assert.match(dimSelect.innerHTML, /value="版本" selected/);
 assert.match(dimSelect.innerHTML, /value="动力"/);
 
+// Both charts render stage annotations (matching both YYYY-WNN and YY-WKNN) and multi-note count pills ("2条").
+assert.match(orderSvg, /class="trend-annotation" data-annotation-period="2026-W40"/);
+assert.match(orderSvg, /class="trend-annotation-box"/);
+assert.match(orderSvg, /class="trend-annotation-stem"/);
+assert.match(orderSvg, /class="trend-annotation-tip"/);
+assert.match(orderSvg, /大定开始/);
+assert.match(orderSvg, /2条/);
+assert.match(orderSvg, /政策加码/);
+assert.match(lockSvg, /class="trend-annotation" data-annotation-period="2026-W40"/);
+assert.match(lockSvg, /2条/);
+
+// Toggle annotations off and back on.
+wrap.onclick({ target: { closest: () => annBtn }, stopPropagation() {} });
+assert.equal(annBtn.textContent, '显示批注');
+assert.equal(annBtn.getAttribute('aria-pressed'), 'false');
+assert.doesNotMatch(cards.get('orders')._body.innerHTML, /class="trend-annotation"/);
+assert.doesNotMatch(cards.get('locks')._body.innerHTML, /class="trend-annotation"/);
+
+wrap.onclick({ target: { closest: () => annBtn }, stopPropagation() {} });
+assert.equal(annBtn.textContent, '隐藏批注');
+assert.equal(annBtn.getAttribute('aria-pressed'), 'true');
+assert.match(cards.get('orders')._body.innerHTML, /class="trend-annotation"/);
+assert.match(cards.get('locks')._body.innerHTML, /class="trend-annotation"/);
+
 // Switch dimension to 动力 and verify both charts re-render with 增程/纯电 legend.
 dimSelect.value = '动力';
 dimSelect.onchange();
 assert.match(cards.get('orders')._body.innerHTML, /增程/);
 assert.match(cards.get('locks')._body.innerHTML, /纯电/);
 
-console.log('PASS: model-only filter, clickable model rows, dual overview-style trend charts, dimension switching, leading-zero trim, and stock panel.');
+console.log('PASS: model-only filter, clickable model rows, dual overview-style trend charts, dimension switching, trend annotations (W/WK + toggle), leading-zero trim, and stock panel.');
