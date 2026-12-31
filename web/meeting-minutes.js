@@ -1,7 +1,18 @@
 // 计委会纪要工作台：基于当前 SOP 计划或历史计委决议一键生成美观纪要，支持富文本/Markdown/HTML/打印导出。
 const minutesThemeKey = 'sop-minutes-theme';
 const minutesHostKey = 'sop-minutes-host';
-const minutesModeKey = 'sop-minutes-mode';
+const minutesPresetKey = 'sop-minutes-preset';
+const minutesPresets = {
+  'l1-ppt': { mode: 'ppt', level: 1, label: '一级计委 · PPT' },
+  'l2-word': { mode: 'word', level: 2, label: '二级计委 · Word' },
+  'l3-word': { mode: 'word', level: 3, label: '三级计委 · Word' },
+};
+function minutesPresetForLevel(level) {
+  const num = Number(level);
+  if (num === 1) return 'l1-ppt';
+  if (num === 3) return 'l3-word';
+  return 'l2-word';
+}
 
 function minutesSigned(value) {
   if (value == null || !Number.isFinite(value)) return '—';
@@ -565,8 +576,8 @@ function minutesBuildFromCommittee(config) {
     modelRows.push(...(roots.length ? roots : bModels));
   }
 
-  const level = decision.level || (config.mode === 'word' ? 3 : 1);
-  const mode = config.mode === 'word' ? 'word' : config.mode === 'ppt' ? 'ppt' : (Number(level) === 3 ? 'word' : 'ppt');
+  const level = decision.level || (config.mode === 'ppt' ? 1 : 2);
+  const mode = config.mode === 'word' ? 'word' : config.mode === 'ppt' ? 'ppt' : (Number(level) === 1 ? 'ppt' : 'word');
   const brandName = decision.brand || '';
   return minutesFinalizeModel({
     source: 'committee',
@@ -1655,11 +1666,12 @@ function openMeetingMinutes(options = {}) {
   const hasDraftEdits = !isCommittee && typeof gridDraft !== 'undefined' && gridDraft && gridMonthDrafts().size > 0;
   const savedTheme = readBrowserPreference(minutesThemeKey) === 'redhead' ? 'redhead' : 'executive';
   const savedHost = readBrowserPreference(minutesHostKey) || '';
-  const savedMode = readBrowserPreference(minutesModeKey) === 'word' ? 'word' : 'ppt';
+  const savedPresetRaw = readBrowserPreference(minutesPresetKey);
+  const savedPreset = Object.hasOwn(minutesPresets, savedPresetRaw) ? savedPresetRaw : 'l2-word';
 
   const pickCommitteeBaseline = preferred => {
     if (!state?.committee?.amounts?.length) return 'none';
-    const order = [preferred, 1, 3, 2].filter((v, i, arr) => v >= 1 && v <= 3 && arr.indexOf(v) === i);
+    const order = [preferred, 2, 1, 3].filter((v, i, arr) => v >= 1 && v <= 3 && arr.indexOf(v) === i);
     for (const lvl of order) {
       if (state.committee.amounts.some(r => Number(r.level) === lvl)) return `committee:${lvl}`;
     }
@@ -1670,23 +1682,25 @@ function openMeetingMinutes(options = {}) {
     ? [...new Set([...(options.calendar?.models?.keys() || [])].map(k => committeeModelInfo(k).brand))].sort(compareBrands)
     : [...new Set(products({ applyFilters: false, includeWenjie: true, includeShangjie: true }).map(p => p.brand))].sort(compareBrands);
 
-  const initialMode = isCommittee
-    ? (Number(options.detail?.decision?.level) === 3 ? 'word' : Number(options.detail?.decision?.level) === 1 ? 'ppt' : savedMode)
-    : draftCommittee?.level === 3 || (brand && !draftCommittee?.level)
-      ? 'word'
-      : draftCommittee?.level === 1
-        ? 'ppt'
-        : savedMode;
+  const initialPreset = isCommittee
+    ? minutesPresetForLevel(options.detail?.decision?.level)
+    : draftCommittee?.level
+      ? minutesPresetForLevel(draftCommittee.level)
+      : brand
+        ? 'l3-word'
+        : savedPreset;
+
+  const initialMode = minutesPresets[initialPreset].mode;
 
   const defaultLevel = isCommittee
-    ? Number(options.detail?.decision?.level || (initialMode === 'word' ? 3 : 1))
+    ? Number(options.detail?.decision?.level || minutesPresets[initialPreset].level)
     : draftCommittee?.level
       ? Number(draftCommittee.level)
-      : (initialMode === 'word' ? 3 : 1);
+      : minutesPresets[initialPreset].level;
 
   const defaultScope = isCommittee
     ? 'all'
-    : (initialMode === 'word' ? (brand ? `brand:${brand}` : (brandPool[0] ? `brand:${brandPool[0]}` : 'current')) : 'all');
+    : (initialPreset === 'l3-word' ? (brand ? `brand:${brand}` : (brandPool[0] ? `brand:${brandPool[0]}` : 'current')) : 'all');
 
   const defaultBaseline = isCommittee
     ? 'none'
@@ -1708,6 +1722,7 @@ function openMeetingMinutes(options = {}) {
 
   const config = {
     source: isCommittee ? 'committee' : 'planning',
+    preset: initialPreset,
     mode: initialMode,
     detail: options.detail || null,
     combined: Boolean(options.combined),
@@ -1761,8 +1776,9 @@ function openMeetingMinutes(options = {}) {
       <div class="minutes-topbar-title">
         <h2 id="dialog-title">计委会会议纪要</h2>
         <div class="minutes-mode-switch" role="group" aria-label="纪要类型">
-          <button type="button" data-minutes-mode="word" aria-pressed="${config.mode === 'word'}">Word（三级计委）</button>
-          <button type="button" data-minutes-mode="ppt" aria-pressed="${config.mode === 'ppt'}">PPT（一级计委）</button>
+          ${Object.entries(minutesPresets).map(([key, item]) =>
+            `<button type="button" data-minutes-preset="${key}" aria-pressed="${config.preset === key}">${item.label}</button>`
+          ).join('')}
         </div>
         <span class="minutes-studio-badge">${isCommittee ? '历史决议' : hasDraftEdits ? '含未保存改动' : '实时SOP'}</span>
       </div>
@@ -1828,24 +1844,32 @@ function openMeetingMinutes(options = {}) {
     copyBtn.textContent = config.mode === 'ppt' ? '复制摘要' : '复制富文本';
   };
 
-  $$('[data-minutes-mode]', root).forEach(btn => {
+  const syncPresetButtons = () => {
+    $$('[data-minutes-preset]', root).forEach(other =>
+      other.setAttribute('aria-pressed', String(other.dataset.minutesPreset === config.preset))
+    );
+  };
+
+  $$('[data-minutes-preset]', root).forEach(btn => {
     btn.onclick = () => {
-      const next = btn.dataset.minutesMode;
-      if (next === config.mode) return;
-      config.mode = next;
-      writeBrowserPreference(minutesModeKey, next);
-      $$('[data-minutes-mode]', root).forEach(other => other.setAttribute('aria-pressed', String(other === btn)));
+      const key = btn.dataset.minutesPreset;
+      const spec = minutesPresets[key];
+      if (!spec || key === config.preset) return;
+      config.preset = key;
+      config.mode = spec.mode;
+      writeBrowserPreference(minutesPresetKey, key);
+      syncPresetButtons();
       if (!isCommittee) {
-        if (next === 'word') {
-          config.level = 3;
+        config.level = spec.level;
+        if (key === 'l3-word') {
           if (!config.brandScope.startsWith('brand:')) {
             config.brandScope = brand ? `brand:${brand}` : (brandPool[0] ? `brand:${brandPool[0]}` : 'current');
           }
-          if (!hasDraftEdits && state?.committee?.amounts?.some(r => Number(r.level) === 3)) config.baseline = 'committee:3';
         } else {
-          config.level = 1;
           config.brandScope = 'all';
-          if (!hasDraftEdits && state?.committee?.amounts?.some(r => Number(r.level) === 1)) config.baseline = 'committee:1';
+        }
+        if (!hasDraftEdits && state?.committee?.amounts?.some(r => Number(r.level) === spec.level)) {
+          config.baseline = `committee:${spec.level}`;
         }
         $('#min-level', root).value = String(config.level);
         $('#min-scope', root).value = config.brandScope;
@@ -1866,7 +1890,17 @@ function openMeetingMinutes(options = {}) {
   });
 
   $('#min-title', root).oninput = e => { config.title = e.target.value; render(); };
-  $('#min-level', root).onchange = e => { config.level = Number(e.target.value); render(); };
+  $('#min-level', root).onchange = e => {
+    const level = Number(e.target.value);
+    config.level = level;
+    if ([1, 2, 3].includes(level)) {
+      const key = minutesPresetForLevel(level);
+      config.preset = key;
+      config.mode = minutesPresets[key].mode;
+      syncPresetButtons();
+    }
+    render();
+  };
   $('#min-no', root).oninput = e => { const n = Number(e.target.value); config.meetingNo = n >= 1 ? Math.floor(n) : 1; render(); };
   $('#min-period', root).onchange = e => { config.period = e.target.value || state.current_month; render(); };
   $('#min-date', root).onchange = e => { config.meetingDate = e.target.value; render(); };

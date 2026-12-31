@@ -704,7 +704,7 @@
   border-radius: 2px;
 }
 
-/* Mode Switcher (Word 三级计委 / PPT 一级计委) */
+/* Mode Switcher (一级计委 · PPT / 二级计委 · Word / 三级计委 · Word) */
 .minutes-mode-switch {
   display: inline-flex;
   padding: 2px;
@@ -716,20 +716,21 @@
 .minutes-mode-switch button {
   border: 0;
   background: transparent;
-  padding: 4px 11px;
+  padding: 4px 10px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 650;
   color: #506078;
   line-height: 1.4;
   white-space: nowrap;
 }
-.minutes-mode-switch button[data-minutes-mode="word"][aria-pressed="true"] {
+.minutes-mode-switch button[data-minutes-preset="l2-word"][aria-pressed="true"],
+.minutes-mode-switch button[data-minutes-preset="l3-word"][aria-pressed="true"] {
   background: #ffffff;
   color: #1d56b8;
   box-shadow: 0 1px 3px rgba(29, 86, 184, .18);
 }
-.minutes-mode-switch button[data-minutes-mode="ppt"][aria-pressed="true"] {
+.minutes-mode-switch button[data-minutes-preset="l1-ppt"][aria-pressed="true"] {
   background: #ffffff;
   color: #c43e1c;
   box-shadow: 0 1px 3px rgba(196, 62, 28, .18);

@@ -166,7 +166,19 @@ assert.equal(committeeModel.grandTotal,1850,'Summary member must not double coun
 assert.equal(committeeModel.grandBase,1700);
 assert.equal(committeeModel.grandDelta,150);
 
-// 6. Dual-format modes: Word (三级计委) & PPT (一级计委 16:9 deck preview + pagination + payload serialization).
+// 6. Three presets: 一级计委 · PPT, 二级计委 · Word, 三级计委 · Word + 16:9 deck pagination + payload serialization.
+assert.equal(committeeModel.mode,'word','Archived level-2 committee decision must default to Word mode.');
+assert.equal(run("minutesPresetForLevel(1)"),'l1-ppt');
+assert.equal(run("minutesPresetForLevel(2)"),'l2-word');
+assert.equal(run("minutesPresetForLevel(3)"),'l3-word');
+
+const l2WordMode=plain(run(`buildMinutesModel({source:'planning',mode:'word',level:2,brandScope:'all',monthPreset:'next_3',baseline:'committee:2',period:'2026-10'})`));
+assert.equal(l2WordMode.mode,'word');
+assert.equal(l2WordMode.level,2);
+assert.equal(l2WordMode.brandRows.length,2);
+assert.match(l2WordMode.title,/二级计委会议纪要/);
+assert.match(run(`renderMinutesDocument(${JSON.stringify(l2WordMode)})`),/二级计委/);
+
 const wordMode=plain(run(`buildMinutesModel({source:'planning',mode:'word',brandScope:'brand:智界',monthPreset:'next_3',baseline:'committee:2',period:'2026-10'})`));
 assert.equal(wordMode.mode,'word');
 assert.equal(wordMode.level,3);
