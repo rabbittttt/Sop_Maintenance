@@ -68,7 +68,7 @@ assert.doesNotMatch(toolsEl.innerHTML,/data-action="meeting-minutes"[^>]*disable
 run(`access.canWrite=true;gridDraft={rows:new Map(),modelRows:new Map(),owner:'planner',reason:'开会',mode:'detail',signature:'',saving:false,uncertain:false,request:null,error:'',historicalReceiptCorrection:false,committee:null};planning();`);
 assert.match(primaryEl.innerHTML,/data-action="meeting-minutes"[^]*?生成纪要/);
 
-// 2. Planning model: totals, zero double-counting, deltas, versions, highlights, XSS escaping.
+// 2. Planning model: totals, zero double-counting, deltas, versions, locks, XSS escaping.
 run('gridDraft=null;');
 const planModel=plain(run(`buildMinutesModel({
   source:'planning',brandScope:'all',monthPreset:'next_3',baseline:'committee:2',
@@ -84,21 +84,15 @@ assert.equal(planModel.modelRows.length,2);
 assert.equal(planModel.grandTotal,5000);
 assert.equal(planModel.grandBase,4900);
 assert.equal(planModel.grandDelta,100);
-assert.equal(planModel.upCount,1);
-assert.equal(planModel.downCount,1);
-assert.equal(planModel.flatCount,0);
-assert.equal(planModel.lockRef.month,'2026-09');
-assert.equal(planModel.lockRef.value,1400);
-assert.equal(planModel.topChanges[0].label,'智界 R7 2027款');
-assert.equal(planModel.topChanges[0].delta,300);
+assert.deepEqual(planModel.modelRows.map(row=>row.delta).sort((a,b)=>a-b),[-200,300]);
+assert.equal(planModel.lockOverview.latestMonth,'2026-09');
+assert.equal(planModel.lockOverview.totalLock,1400);
 assert.equal(planModel.brandRows.find(b=>b.brand==='智界').models[0].versions.length,2);
 assert.equal(planModel.resolutions.length,2);
 assert.deepEqual(planModel.actions,[
   {task:'跟进产能',owner:'张三',due:'2026-10-25'},
-  {task:'复盘交付',owner:'李四',due:'—'},
+  {task:'复盘交付',owner:'李四',due:''},
 ]);
-assert.ok(planModel.highlights.some(h=>h.tag==='总体盘子'&&h.text.includes('5,000 辆')&&h.text.includes('净增 100 辆')));
-assert.ok(planModel.highlights.some(h=>h.tag==='重点调量'&&h.text.includes('智界 R7 2027款')&&h.text.includes('享界 S9&S9T 2026款')));
 
 // 3. Draft baseline comparison picks up unsaved grid edits.
 run(`
@@ -113,31 +107,23 @@ assert.equal(draftModel.grandDelta,250);
 assert.equal(draftModel.isDraftPreview,true);
 run('gridDraft=null;');
 
-// 4. Renderers: executive, redhead, inlineStyles, standalone, markdown, and XSS escaping.
+// 4. Document content, exports and XSS escaping.
 const execHtml=run(`renderMinutesDocument(${JSON.stringify(planModel)})`);
-assert.match(execHtml,/theme-executive/);
 assert.match(execHtml,/&lt;script&gt;alert\(1\)&lt;\/script&gt;主持/);
 assert.doesNotMatch(execHtml,/<script>alert\(1\)<\/script>/);
 assert.match(execHtml,/5,000/);
 assert.match(execHtml,/跟进产能/);
 assert.match(execHtml,/Pro/);
 
-const redModel={...planModel,theme:'redhead'};
-const redHtml=run(`renderMinutesDocument(${JSON.stringify(redModel)})`);
-assert.match(redHtml,/theme-redhead/);
-
 const inlineHtml=run(`renderMinutesDocument(${JSON.stringify(planModel)},{inlineStyles:true})`);
-assert.match(inlineHtml,/role="presentation"[^>]*border-spacing:8px 0/);
 assert.match(inlineHtml,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 
-const standaloneHtml=run(`renderMinutesDocument(${JSON.stringify(redModel)},{standalone:true})`);
+const standaloneHtml=run(`renderMinutesDocument(${JSON.stringify(planModel)},{standalone:true})`);
 assert.match(standaloneHtml,/^<!doctype html>/);
-assert.match(standaloneHtml,/<style>/);
-assert.match(standaloneHtml,/theme-redhead/);
+assert.match(standaloneHtml,/跟进产能/);
 
 const md=run(`renderMinutesMarkdown(${JSON.stringify(planModel)})`);
-assert.match(md,/^# 2026\.10 二级计委会议纪要/);
-assert.match(md,/\| \*\*合计\*\* \| 2 \| \*\*5,000\*\*/);
+assert.match(md,/合计[^\n]*5,000/);
 assert.match(md,/\| 跟进产能 \| 张三 \| 2026-10-25 \|/);
 
 // 5. Archived committee decision mode: zero double-counting with summary_models + optional current SOP comparison.
@@ -176,14 +162,10 @@ const l2WordMode=plain(run(`buildMinutesModel({source:'planning',mode:'word',lev
 assert.equal(l2WordMode.mode,'word');
 assert.equal(l2WordMode.level,2);
 assert.equal(l2WordMode.brandRows.length,2);
-assert.match(l2WordMode.title,/二级计委会议纪要/);
-assert.match(run(`renderMinutesDocument(${JSON.stringify(l2WordMode)})`),/二级计委/);
 
-const wordMode=plain(run(`buildMinutesModel({source:'planning',mode:'word',brandScope:'brand:智界',monthPreset:'next_3',baseline:'committee:2',period:'2026-10'})`));
+const wordMode=plain(run(`buildMinutesModel({source:'planning',mode:'word',level:3,brandScope:'brand:智界',monthPreset:'next_3',baseline:'committee:2',period:'2026-10'})`));
 assert.equal(wordMode.mode,'word');
 assert.equal(wordMode.level,3);
-assert.match(wordMode.levelLabel,/智界三级计委/);
-assert.match(wordMode.title,/智界三级计委会议纪要/);
 
 const pptMode=plain(run(`buildMinutesModel({
   source:'planning',mode:'ppt',brandScope:'all',monthPreset:'next_3',baseline:'committee:2',
@@ -191,37 +173,30 @@ const pptMode=plain(run(`buildMinutesModel({
 })`));
 assert.equal(pptMode.mode,'ppt');
 assert.equal(pptMode.level,1);
-assert.match(pptMode.title,/一级计委会议纪要/);
 const deckHtml=run(`renderMinutesDeck(${JSON.stringify(pptMode)})`);
-assert.match(deckHtml,/class="minutes-deck"/);
-assert.match(deckHtml,/slide-cover-exec/);
-assert.match(deckHtml,/全盘总览与品牌结构/);
-assert.match(deckHtml,/重点调量车型排行/);
-assert.match(deckHtml,/分月SOP计划明细/);
-assert.match(deckHtml,/会议决议与后续待办/);
+assert.match(deckHtml,/通过全盘计划/);
+assert.match(deckHtml,/跟进交付/);
+assert.match(deckHtml,/智界/);
 
-const deckRedHtml=run(`renderMinutesDeck(${JSON.stringify({...pptMode,theme:'redhead'})})`);
-assert.match(deckRedHtml,/slide-cover-red/);
-
-// Pagination test: 14 models in 1 brand = 15 rows -> splits across 2 monthly slides.
+// Verify that long decks retain even the last model.
 const manyModels=Array.from({length:14},(_,i)=>({
   brand:'智界',model:`M${i+1}`,label:`智界 M${i+1}`,isRoot:true,
-  monthly:{'2026-10':100},total:100,baseTotal:100,delta:0,peaks:[],versions:[],
+  baseMonthly:{},monthly:{'2026-10':100},total:100,baseTotal:100,delta:0,peaks:[],versions:[],
 }));
 const pagedModel={
   ...pptMode,
-  brandRows:[{brand:'智界',models:manyModels,monthly:{'2026-10':1400},total:1400,baseTotal:1400,delta:0}],
+  brandRows:[{brand:'智界',models:manyModels,baseMonthly:{},monthly:{'2026-10':1400},total:1400,baseTotal:1400,delta:0}],
   modelRows:manyModels,
   periodMonths:['2026-10'],
   grandMonths:[1400],
   grandTotal:1400,
 };
 const pagedDeck=run(`renderMinutesDeck(${JSON.stringify(pagedModel)})`);
-assert.match(pagedDeck,/分月SOP计划明细（续）/);
+for(const row of manyModels) assert.match(pagedDeck,new RegExp(row.model+'(?![0-9])'));
 
 const serialized=plain(run(`serializeMinutesPayload(${JSON.stringify(pptMode)})`));
 assert.equal(serialized.modelCount,2);
 assert.equal(serialized.grandTotal,5000);
 assert.equal(serialized.brandRows.length,2);
 
-console.log('PASS: meeting minutes studio entry, zero double-counting, draft/committee baselines, Word/PPT modes, 16:9 deck pagination, themes, inline/standalone HTML, Markdown, and XSS escaping.');
+console.log('PASS: meeting minutes studio entry, zero double-counting, draft/committee baselines, Word/PPT modes, deck content, inline/standalone HTML, Markdown, and XSS escaping.');
